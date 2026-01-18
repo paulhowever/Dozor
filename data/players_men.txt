@@ -1,0 +1,66 @@
+# Zenit Men's Team Players 2024
+# Goalkeepers
+Латышенок
+Latyshonok
+Адамов
+Adamov
+Керчаков
+Kerzhakov
+Щичанин
+Shichanin
+Гойло
+Goylo
+
+# Defenders
+Дуглас Сантос
+Douglas Santos
+Горшков
+Gorshkov
+Дркушич
+Drkusic
+Караваев
+Karavaev
+Эракович
+Erakovic
+Алип
+Alip
+Нино
+Nino
+Терентьев
+Terentjev
+Вега
+Vega
+
+# Midfielders
+Барриос
+Barrios
+Вендел
+Wendel
+Жерсон
+Gerson
+Глушенков
+Glushenkov
+Здьелар
+Zdjelar
+Мостовой
+Mostovoy
+Михайлов
+Mikhaylov
+Ерохин
+Erokhin
+Мантуан
+Mantuan
+Луиш Энрике
+Luiz Henrique
+
+# Forwards
+Кассьерра
+Cassierra
+Педро
+Pedro
+Соболев
+Sobolev
+Гондоу
+Gondou
+Шилов
+Shilov

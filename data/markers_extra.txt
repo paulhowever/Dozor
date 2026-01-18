@@ -1,0 +1,33 @@
+# Extra markers for Zenit news detection
+# Club names
+зенит
+fc zenit
+фк зенит
+fczenit
+жфк зенит
+zenit women
+zenit st. petersburg
+
+# Stadium
+газпром арена
+gazprom arena
+зенит арена
+
+# Nicknames
+сине-бело-голубые
+
+# Hashtags
+#зенит
+#fczenit
+#zenit
+#жфкзенит
+
+# Staff / Coach
+семак
+semak
+медведев (председатель)
+medvedev
+timoshchuk
+тимощук
+оливейра
+oliveira

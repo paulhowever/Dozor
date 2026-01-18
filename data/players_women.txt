@@ -1,0 +1,54 @@
+# Zenit Women's Team Players 2024
+# Goalkeepers
+Гриченко
+Grichenko
+Селихова
+Selikhova
+Воскобович
+Voskobovich
+
+# Defenders
+Джиникашвили
+Dzhinikashvili
+Гживинска
+Grzywińska
+Мирзалиева
+Mirzalieva
+Симановская
+Simanovskaya
+Цыбутович
+Tsybutovich
+Жаркова
+Zharkova
+
+# Midfielders
+Чинчилья
+Chinchilla
+Гомес
+Gomes
+Ишмухаметова
+Ishmukhametova
+Хохлова
+Khokhlova
+Куропаткина
+Kuropatina
+Сорокина
+Sorokina
+Трофимова
+Trofimova
+
+# Forwards
+Андреева
+Andreeva
+Эстрада
+Estrada
+Голик
+Golik
+Кики
+Kiki
+Матеич
+Mateic
+Пантюхина
+Pantyukhina
+Поздеева
+Pozdeeva
