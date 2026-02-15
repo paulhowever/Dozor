@@ -100,6 +100,8 @@ def is_zenit_relevant(title: str) -> bool:
     1. Must contain Zenit keyword.
     2. Must NOT contain any blocklist keyword.
     """
+    if not title or not title.strip():
+        return False
     title_lower = title.lower()
     
     # Check blocklist first (fast fail)
@@ -113,7 +115,7 @@ def is_zenit_relevant(title: str) -> bool:
 def calculate_importance(title: str) -> tuple[int, str]:
     """
     Calculate importance score.
-    
+
     Returns (score, emoji):
     - 4: 🔥 Zenit is SUBJECT + keyword (ALERT)
     - 3: 🔥 Player + keyword (ALERT)
@@ -121,6 +123,8 @@ def calculate_importance(title: str) -> tuple[int, str]:
     - 1: 👤 Zenit/player mentioned (digest)
     - 0: • Not relevant
     """
+    if not title or not title.strip():
+        return 0, "•"
     title_lower = title.lower()
     
     importance_kw = get_importance_keywords()
