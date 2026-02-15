@@ -1,7 +1,9 @@
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncAttrs
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
-from sqlalchemy import String, Float, Integer, Boolean, Text
+from sqlalchemy import String, Float, Integer, Boolean
 import time
+
+from app.core.config import settings
 
 class Base(AsyncAttrs, DeclarativeBase):
     pass
@@ -27,7 +29,10 @@ class DigestHistory(Base):
     dt_created: Mapped[float] = mapped_column(Float, default=time.time)
     items_count: Mapped[int] = mapped_column(Integer)
 
-engine = create_async_engine("sqlite+aiosqlite:///data/zenit.db", echo=False)
+engine = create_async_engine(
+    f"sqlite+aiosqlite:///{settings.DATA_DIR}/zenit.db",
+    echo=False,
+)
 async_session = async_sessionmaker(engine, expire_on_commit=False)
 
 async def init_db():

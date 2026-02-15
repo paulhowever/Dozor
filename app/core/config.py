@@ -50,13 +50,27 @@ class Settings(BaseSettings):
     MARKERS_WOMEN_FILE: str = "data/players_women.txt"
     MARKERS_EXTRA_FILE: str = "data/markers_extra.txt"
 
-    # Admin
-    ADMIN_IDS_STR: str = Field("123456789,987654321", validation_alias="ADMIN_IDS")
+    # Paths (relative to CWD; set in env for deployment)
+    DATA_DIR: str = "data"
+    LOG_DIR: str = "logs"
+
+    # Admin (set ADMIN_IDS in .env, e.g. "123,456"; no default for security)
+    ADMIN_IDS_STR: str = Field("", validation_alias="ADMIN_IDS")
 
     @property
     def ADMIN_IDS(self) -> List[int]:
-        if not self.ADMIN_IDS_STR: return []
-        return [int(x.strip()) for x in self.ADMIN_IDS_STR.split(",") if x.strip()]
+        if not self.ADMIN_IDS_STR:
+            return []
+        out = []
+        for x in self.ADMIN_IDS_STR.split(","):
+            x = x.strip()
+            if not x:
+                continue
+            try:
+                out.append(int(x))
+            except ValueError:
+                continue
+        return out
 
     # Misc
     TZ: str = "Europe/Moscow"

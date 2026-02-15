@@ -12,21 +12,20 @@ from app.core.server import start_server
 
 def setup_logging():
     """Configure logging with rotation and console output."""
-    # Create logs directory if it doesn't exist
-    log_dir = "logs"
+    log_dir = settings.LOG_DIR
     os.makedirs(log_dir, exist_ok=True)
-    
+
     log_format = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
-    
+
     # Root logger
     root_logger = logging.getLogger()
     root_logger.setLevel(settings.LOG_LEVEL)
-    
+
     # Console handler
     console_handler = logging.StreamHandler()
     console_handler.setFormatter(logging.Formatter(log_format))
     root_logger.addHandler(console_handler)
-    
+
     # File handler with rotation (max 5MB, keep 3 backups)
     file_handler = RotatingFileHandler(
         filename=os.path.join(log_dir, "zenit.log"),
