@@ -9,6 +9,7 @@ from sqlalchemy import select
 from app.core.database import async_session, NewsItem, DigestHistory
 from app.core.config import settings
 from app.core.loader import bot
+from app.core.constants import get_source_emoji
 from app.services import relevance
 
 class DigestService:
@@ -116,11 +117,9 @@ class DigestService:
                 lines.append(f"🔔 <i>Важных новостей: {important_count}</i>")
                 lines.append("")
 
-            emoji_map = {"X": "🐦", "Championat": "🏆", "SportExpress": "📰", "Sportsdaily": "📋", "Sovsport": "⚽"}
-
             for source in sorted(groups.keys()):
                 source_items = groups[source]
-                emoji = emoji_map.get(source, "🔹")
+                emoji = get_source_emoji(source)
                 lines.append(f"{emoji} <b>{source}</b>")
                 
                 for item, score, prefix in source_items:

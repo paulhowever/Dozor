@@ -2,47 +2,46 @@ from aiogram import Router, F
 from aiogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
 from aiogram.filters import Command
 from app.core.config import settings
+from app.core.constants import get_source_emoji
 from app.services.digest import DigestService
 from app.core.database import async_session, NewsItem, DigestHistory
 from sqlalchemy import select, func
 import time
-from datetime import datetime, timedelta
+from datetime import datetime
 
 router = Router()
 
+# Reusable keyboard for admin panel
+ADMIN_KB = InlineKeyboardMarkup(inline_keyboard=[
+    [InlineKeyboardButton(text="📢 Отправить дайджест", callback_data="admin_force_digest")],
+    [InlineKeyboardButton(text="🧹 Очистить нерелевантные", callback_data="admin_cleanup")],
+    [InlineKeyboardButton(text="🔄 Обновить статистику", callback_data="admin_refresh")],
+])
+
+
 def is_admin(user_id: int) -> bool:
-    """Check if user is in admin list"""
+    """Check if user is in admin list."""
     return user_id in settings.ADMIN_IDS
 
-@router.message(Command("admin"))
-async def cmd_admin(message: Message):
-    if not is_admin(message.from_user.id):
-        return
 
+async def build_admin_panel() -> tuple[str, InlineKeyboardMarkup]:
+    """Build admin panel text and keyboard (shared for /admin and refresh)."""
     digest_service = DigestService()
-    
     async with async_session() as session:
-        # Total stats
         total_news = await session.scalar(select(func.count(NewsItem.id)))
         total_digests = await session.scalar(select(func.count(DigestHistory.id)))
-        last_digest_row = await session.scalar(select(DigestHistory).order_by(DigestHistory.dt_created.desc()).limit(1))
-        
-        # Pending items (not in digest)
+        last_digest_row = await session.scalar(
+            select(DigestHistory).order_by(DigestHistory.dt_created.desc()).limit(1)
+        )
         pending_all = await session.scalar(select(func.count(NewsItem.id)).where(NewsItem.in_digest == False))
-        
-        # Get pending items and filter Zenit-relevant
         pending_stmt = select(NewsItem).where(NewsItem.in_digest == False)
         pending_result = await session.execute(pending_stmt)
         pending_items = pending_result.scalars().all()
         pending_zenit = sum(1 for item in pending_items if digest_service.is_zenit_relevant(item.title))
-        
-        # News today
         today_start = datetime.now().replace(hour=0, minute=0, second=0).timestamp()
         news_today = await session.scalar(
             select(func.count(NewsItem.id)).where(NewsItem.dt_detect_utc > today_start)
         )
-        
-        # News by source
         sources_stmt = select(NewsItem.source, func.count(NewsItem.id)).group_by(NewsItem.source)
         sources_result = await session.execute(sources_stmt)
         sources_stats = dict(sources_result.fetchall())
@@ -50,17 +49,11 @@ async def cmd_admin(message: Message):
     last_digest_time = "Никогда"
     if last_digest_row:
         last_digest_time = time.strftime("%d.%m.%Y %H:%M", time.localtime(last_digest_row.dt_created))
-
-    # Night mode check
     night_status = "🌙 Ночной режим" if digest_service.is_night_mode() else "☀️ Дневной режим"
-
-    # Format sources
-    sources_text = ""
-    emoji_map = {"Championat": "🏆", "SportExpress": "📰", "Sportsdaily": "📋", "Sovsport": "⚽", "X": "🐦"}
-    for source, count in sources_stats.items():
-        emoji = emoji_map.get(source, "🔹")
-        sources_text += f"  {emoji} {source}: {count}\n"
-
+    sources_text = "".join(
+        f"  {get_source_emoji(source)} {source}: {count}\n"
+        for source, count in sources_stats.items()
+    )
     text = (
         f"🔧 <b>Панель администратора</b>\n\n"
         f"📊 <b>Статистика:</b>\n"
@@ -74,20 +67,27 @@ async def cmd_admin(message: Message):
         f"📡 <b>Источники:</b>\n{sources_text}\n"
         f"⏰ <b>Режим:</b> {night_status}\n"
     )
+    return text, ADMIN_KB
 
-    kb = InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text="📢 Отправить дайджест", callback_data="admin_force_digest")],
-        [InlineKeyboardButton(text="🧹 Очистить нерелевантные", callback_data="admin_cleanup")],
-        [InlineKeyboardButton(text="🔄 Обновить статистику", callback_data="admin_refresh")]
-    ])
 
+@router.message(Command("admin"))
+async def cmd_admin(message: Message):
+    if not message.from_user or not is_admin(message.from_user.id):
+        return
+    text, kb = await build_admin_panel()
     await message.answer(text, reply_markup=kb)
+
 
 @router.callback_query(F.data == "admin_refresh")
 async def cb_refresh(callback: CallbackQuery):
     await callback.answer("Обновляю...")
-    # Re-send the admin panel
-    await cmd_admin(callback.message)
+    text, kb = await build_admin_panel()
+    msg = callback.message
+    if msg:
+        try:
+            await msg.edit_text(text, reply_markup=kb)
+        except Exception:
+            await msg.answer(text, reply_markup=kb)
 
 @router.callback_query(F.data == "admin_force_digest")
 async def cb_force_digest(callback: CallbackQuery):
