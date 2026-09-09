@@ -5,7 +5,7 @@ Uses RelevanceService for scoring logic.
 import logging
 from app.core.config import settings
 from app.core.loader import bot
-from app.services import relevance
+from app.services import importance
 
 class AlertService:
     """Service for sending instant alerts for important news."""
@@ -15,7 +15,7 @@ class AlertService:
 
     async def send_alert(self, source: str, title: str, url: str):
         """Send instant alert to channel"""
-        score, _ = relevance.calculate_importance(title)
+        score, _ = importance.score(title)
         
         if score == 4:
             header = "🔥 <b>СРОЧНО!</b>"

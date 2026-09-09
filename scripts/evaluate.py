@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("BOT_TOKEN", "123456789:AAEevaluatePlaceholderTokenXXXXXXX")
 os.environ.setdefault("TELEGRAM_CHANNEL", "@placeholder")
 
-from app.services import relevance  # noqa: E402
+from app.services import relevance, importance  # noqa: E402
 
 
 def load(paths):
@@ -104,7 +104,7 @@ def main():
         print(f"Без метки relevant: {unlabeled}")
 
     report("РЕЛЕВАНТНОСТЬ (про Зенит?)", score(rows, "relevant", relevance.is_zenit_relevant), args.errors)
-    report("ВАЖНОСТЬ (слать алерт?)", score(rows, "important", relevance.should_alert), args.errors)
+    report("ВАЖНОСТЬ (слать алерт?)", score(rows, "important", importance.should_alert), args.errors)
 
     print("\nЭто бейзлайн правил. Любая модель должна сравниваться с ним,")
     print("а не с ощущением «стало лучше».")

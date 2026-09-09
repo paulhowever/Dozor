@@ -1,0 +1,139 @@
+#!/usr/bin/env python
+"""
+Обучить модель важности на размеченном корпусе.
+
+Логистическая регрессия на мешке лемм, чистый Python: ни torch, ни sklearn.
+Для нескольких сотен коротких заголовков этого достаточно, а бот остаётся
+лёгким — см. app/services/importance.py, там же объяснено, почему не BERT.
+
+Запуск:
+    .venv/bin/python scripts/train_importance.py data/corpus/*.jsonl
+    .venv/bin/python scripts/train_importance.py data/corpus/*.jsonl --force
+
+Скрипт ОТКАЗЫВАЕТСЯ обучаться на малой выборке. Это не перестраховка: на
+десятке положительных примеров модель запоминает конкретные фамилии, показывает
+прекрасные метрики на своей же выборке и разваливается на живом потоке.
+"""
+import argparse
+import glob
+import json
+import math
+import os
+import random
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+os.environ.setdefault("BOT_TOKEN", "123456789:AAEtrainImportancePlaceholderXXXX")
+os.environ.setdefault("TELEGRAM_CHANNEL", "@placeholder")
+
+from app.services import importance, relevance  # noqa: E402
+
+# Минимумы, ниже которых обучение бессмысленно.
+MIN_POSITIVES = 80
+MIN_EXAMPLES = 400
+
+LEARNING_RATE = 0.5
+EPOCHS = 300
+L2 = 0.01
+
+
+def load(patterns):
+    rows = []
+    for pattern in patterns:
+        for path in sorted(glob.glob(pattern)) or [pattern]:
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line:
+                        rows.append(json.loads(line))
+    return [r for r in rows if isinstance(r.get("important"), bool)]
+
+
+def train(rows, seed=0):
+    """Логистическая регрессия с L2. Возвращает (веса, смещение)."""
+    data = [(importance.features(r["title"]), 1.0 if r["important"] else 0.0) for r in rows]
+    weights, bias = {}, 0.0
+
+    # Положительный класс редкий: без веса модель выучивает «всегда нет».
+    positives = sum(1 for _, y in data if y)
+    positive_weight = (len(data) - positives) / positives if positives else 1.0
+
+    rng = random.Random(seed)
+    order = list(range(len(data)))
+    for _ in range(EPOCHS):
+        rng.shuffle(order)
+        for index in order:
+            feats, y = data[index]
+            z = bias + sum(weights.get(f, 0.0) for f in feats)
+            prediction = 1.0 / (1.0 + math.exp(-max(-30.0, min(30.0, z))))
+            error = (prediction - y) * (positive_weight if y else 1.0)
+            bias -= LEARNING_RATE * error
+            for f in feats:
+                current = weights.get(f, 0.0)
+                weights[f] = current - LEARNING_RATE * (error + L2 * current)
+
+    return {f: round(w, 6) for f, w in weights.items() if abs(w) > 1e-4}, round(bias, 6)
+
+
+def evaluate(rows, predict):
+    tp = fp = fn = 0
+    for r in rows:
+        guess, truth = predict(r["title"]), r["important"]
+        tp += guess and truth
+        fp += guess and not truth
+        fn += not guess and truth
+    precision = tp / (tp + fp) if tp + fp else 0.0
+    recall = tp / (tp + fn) if tp + fn else 0.0
+    f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+    return precision, recall, f1
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("corpus", nargs="+")
+    ap.add_argument("--out", default=importance.MODEL_PATH)
+    ap.add_argument("--force", action="store_true", help="обучить вопреки нехватке данных")
+    args = ap.parse_args()
+
+    rows = load(args.corpus)
+    positives = sum(1 for r in rows if r["important"])
+    print(f"Размечено примеров: {len(rows)}, из них важных: {positives}")
+
+    if (positives < MIN_POSITIVES or len(rows) < MIN_EXAMPLES) and not args.force:
+        print(
+            f"\nОтказываюсь обучать: нужно минимум {MIN_EXAMPLES} примеров и "
+            f"{MIN_POSITIVES} положительных.\n"
+            "На меньшем модель запоминает фамилии из выборки и разваливается\n"
+            "на живом потоке. Пополните корпус:\n"
+            "    .venv/bin/python scripts/collect_corpus.py\n"
+            "и разметьте новые строки. Обучить вопреки — флаг --force."
+        )
+        return 1
+
+    # Базовая точка отсчёта: правила на тех же данных.
+    rules = evaluate(rows, relevance.should_alert)
+    print(f"Правила:  precision {rules[0]:.3f}  recall {rules[1]:.3f}  F1 {rules[2]:.3f}")
+
+    weights, bias = train(rows)
+    model = {
+        "weights": weights, "bias": bias,
+        "threshold": importance.DEFAULT_PROBABILITY,
+        "trained_on": len(rows), "positives": positives,
+    }
+    os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
+    with open(args.out, "w", encoding="utf-8") as f:
+        json.dump(model, f, ensure_ascii=False, indent=1, sort_keys=True)
+
+    importance.MODEL_PATH = args.out
+    importance.reset_model_cache()
+    model_scores = evaluate(rows, importance.should_alert)
+    print(f"С моделью: precision {model_scores[0]:.3f}  recall {model_scores[1]:.3f}  F1 {model_scores[2]:.3f}")
+    print(f"\nМодель сохранена: {args.out} ({len(weights)} признаков)")
+    print("ВНИМАНИЕ: метрики выше посчитаны на обучающей выборке и завышены.")
+    print("Настоящую оценку даст свежий корпус, собранный после обучения.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

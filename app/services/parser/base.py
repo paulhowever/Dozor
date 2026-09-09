@@ -11,6 +11,7 @@ from app.core.database import async_session, NewsItem
 from app.core.config import settings
 from app.core.utils import normalize_url
 from app.services import relevance
+from app.services import importance
 from app.services.alerts import alert_service
 
 # Sources whose existing backlog has already been ingested by this process.
@@ -119,7 +120,7 @@ class BaseParser(ABC):
                     continue
 
                 # Check if should alert
-                should_alert = relevance.should_alert(title)
+                should_alert = importance.should_alert(title)
 
                 # Create new item (save normalized URL)
                 item = NewsItem(

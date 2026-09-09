@@ -13,6 +13,7 @@ from app.core.loader import bot
 from app.core.constants import get_source_emoji
 from app.services import relevance
 from app.services import dedup
+from app.services import importance
 
 class DigestService:
     def __init__(self):
@@ -85,7 +86,7 @@ class DigestService:
             # Sort by importance
             scored_items = []
             for item in items:
-                score, prefix = relevance.calculate_importance(item.title)
+                score, prefix = importance.score(item.title)
                 scored_items.append((item, score, prefix))
             
             scored_items.sort(key=lambda x: -x[1])
