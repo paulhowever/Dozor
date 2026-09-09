@@ -128,7 +128,8 @@ def test_should_alert_matches_threshold():
 
 def test_keyword_loaders_are_non_empty():
     """Пустой набор ключевиков = бот молча не сохраняет ничего."""
-    assert relevance.get_zenit_keywords()
+    assert relevance.get_club_markers()
     assert relevance.get_player_names()
+    assert relevance.get_rival_clubs()
     assert relevance.get_importance_keywords()
     assert relevance.get_blocklist()

@@ -21,16 +21,6 @@ os.environ.setdefault("ADMIN_IDS", "")
 
 sys.path.insert(0, str(REPO_ROOT))
 
-_CACHE_NAMES = (
-    "_zenit_keywords_cache",
-    "_player_names_cache",
-    "_importance_keywords_cache",
-    "_blocklist_cache",
-    "_club_markers_cache",
-    "_rival_clubs_cache",
-)
-
-
 @pytest.fixture(autouse=True)
 def _run_from_repo_root(monkeypatch):
     """relevance.py читает data/*.txt по путям относительно CWD."""
@@ -39,11 +29,9 @@ def _run_from_repo_root(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _reset_relevance_caches():
-    """Кэши в relevance.py — модульные глобалы; сбрасываем между тестами."""
+    """Словари ключевиков кэшируются в модуле — сбрасываем между тестами."""
     from app.services import relevance
 
-    for name in _CACHE_NAMES:
-        setattr(relevance, name, None)
+    relevance.reset_caches()
     yield
-    for name in _CACHE_NAMES:
-        setattr(relevance, name, None)
+    relevance.reset_caches()

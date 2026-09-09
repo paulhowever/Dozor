@@ -5,6 +5,7 @@ Used by AlertService, DigestService, and BaseParser.
 import logging
 import os
 import re
+import threading
 from functools import lru_cache
 from app.core.config import settings
 
@@ -21,14 +22,25 @@ log = logging.getLogger("RelevanceService")
 # form maps back to the dictionary form. Costs ~0.5 ms per headline.
 
 _TOKEN_RE = re.compile(r"[а-яёa-z]+")
+
+# Multi-word keywords must not match across a sentence boundary. Dropping all
+# punctuation would glue "…была единая. Лига Европы…" into ("единый", "лига")
+# and the blocklist phrase "единая лига" would silently kill a headline that
+# names Zenit outright. A sentinel that can never equal a lemma separates them.
+_SEGMENT_RE = re.compile(r"[.!?;:\n\r]+")
+_BREAK = "\x00"
+
 _morph = None
+_morph_lock = threading.Lock()
 
 
 def _analyzer():
     global _morph
     if _morph is None:
-        import pymorphy3
-        _morph = pymorphy3.MorphAnalyzer()
+        with _morph_lock:
+            if _morph is None:
+                import pymorphy3
+                _morph = pymorphy3.MorphAnalyzer()
     return _morph
 
 
@@ -38,8 +50,21 @@ def _lemma(word: str) -> str:
 
 
 def lemmatize(text: str) -> tuple:
-    """Text -> tuple of lemmas, in order. Punctuation and digits are dropped."""
-    return tuple(_lemma(w) for w in _TOKEN_RE.findall((text or "").lower()))
+    """
+    Text -> tuple of lemmas, in order, with _BREAK between sentences.
+
+    Digits and punctuation are dropped; sentence terminators become a separator
+    so that a multi-word keyword cannot be assembled from two unrelated clauses.
+    """
+    out = []
+    for segment in _SEGMENT_RE.split((text or "").lower()):
+        words = _TOKEN_RE.findall(segment)
+        if not words:
+            continue
+        if out:
+            out.append(_BREAK)
+        out.extend(_lemma(w) for w in words)
+    return tuple(out)
 
 
 @lru_cache(maxsize=4096)
@@ -48,8 +73,18 @@ def _phrase(keyword: str) -> tuple:
     return lemmatize(keyword)
 
 
-def _phrases(keywords) -> frozenset:
-    return frozenset(p for p in (_phrase(k) for k in keywords) if p)
+# Keyword sets change only when the caches above are reset, so their lemma form
+# is memoised per loader instead of being rebuilt for every headline.
+_phrase_sets = {}
+
+
+def _phrases(loader) -> frozenset:
+    """Lemma phrases for a keyword loader, e.g. _phrases(get_blocklist)."""
+    cached = _phrase_sets.get(loader)
+    if cached is None:
+        cached = frozenset(p for p in (_phrase(k) for k in loader()) if p)
+        _phrase_sets[loader] = cached
+    return cached
 
 
 def _contains(lemmas: tuple, phrase: tuple) -> bool:
@@ -68,9 +103,10 @@ def _matches_any(lemmas: tuple, phrases) -> bool:
 # Core Zenit identifiers (for subject detection)
 ZENIT_CORE = {"зенит", "zenit", "семак", "semak", "газпром арена"}
 
-# How many leading words count as the headline's subject zone. Roughly the
-# first 50 characters the substring implementation looked at.
-SUBJECT_ZONE_LEMMAS = 7
+# The club counts as the headline's subject when it is named in the opening.
+# Kept in characters, exactly as the substring implementation had it: counting
+# lemmas instead would shift the window on headlines full of short words.
+SUBJECT_ZONE_CHARS = 50
 
 # Base importance keywords (extended from markers_extra.txt)
 _BASE_IMPORTANCE_KEYWORDS = {
@@ -95,12 +131,28 @@ OTHER_CLUBS_FILE = "data/other_clubs.txt"
 
 # ============== CACHES ==============
 
-_zenit_keywords_cache = None
 _player_names_cache = None
 _importance_keywords_cache = None
 _blocklist_cache = None
 _club_markers_cache = None
 _rival_clubs_cache = None
+
+def reset_caches():
+    """
+    Drop every cached keyword set, including the derived lemma phrases.
+
+    Resetting the string caches alone is not enough: _phrase_sets is built from
+    them and would keep serving the previous vocabulary.
+    """
+    global _player_names_cache, _importance_keywords_cache
+    global _blocklist_cache, _club_markers_cache, _rival_clubs_cache
+    _player_names_cache = None
+    _importance_keywords_cache = None
+    _blocklist_cache = None
+    _club_markers_cache = None
+    _rival_clubs_cache = None
+    _phrase_sets.clear()
+
 
 def _load_from_files(file_paths: list, min_length: int = 2) -> set:
     """Load keywords from multiple files"""
@@ -124,28 +176,11 @@ def get_blocklist() -> set:
         _blocklist_cache = _load_from_files([BLOCKLIST_FILE], min_length=2)
     return _blocklist_cache
 
-def get_zenit_keywords() -> set:
-    """Get all Zenit-related keywords (cached)"""
-    global _zenit_keywords_cache
-    if _zenit_keywords_cache is None:
-        _zenit_keywords_cache = ZENIT_CORE.copy()
-        _zenit_keywords_cache.update(_load_from_files([
-            settings.MARKERS_MEN_FILE,
-            settings.MARKERS_WOMEN_FILE,
-            settings.MARKERS_EXTRA_FILE,
-        ], min_length=2))
-        
-        # Also include keywords from X config to prevent filtering issues
-        if settings.X_KEYWORDS:
-            _zenit_keywords_cache.update([k.lower() for k in settings.X_KEYWORDS])
-            
-    return _zenit_keywords_cache
-
 def get_club_markers() -> set:
     """
     Markers that name the club itself — not its players.
 
-    Kept apart from get_zenit_keywords() because a player surname is a much
+    Kept apart from the player list because a surname is a much
     weaker signal: surnames have namesakes, club names do not.
     """
     global _club_markers_cache
@@ -154,6 +189,11 @@ def get_club_markers() -> set:
         if settings.X_KEYWORDS:
             _club_markers_cache.update(k.lower() for k in settings.X_KEYWORDS)
     return _club_markers_cache
+
+
+def _zenit_core() -> set:
+    """ZENIT_CORE as a loader, so _phrases() can memoise it like the others."""
+    return ZENIT_CORE
 
 
 def get_rival_clubs() -> set:
@@ -206,19 +246,19 @@ def is_zenit_relevant(title: str) -> bool:
     lemmas = lemmatize(title)
 
     # Check blocklist first (fast fail)
-    if _matches_any(lemmas, _phrases(get_blocklist())):
+    if _matches_any(lemmas, _phrases(get_blocklist)):
         return False
 
     # A club marker (name, stadium, coach) is unambiguous — accept at once.
-    if _matches_any(lemmas, _phrases(get_club_markers())):
+    if _matches_any(lemmas, _phrases(get_club_markers)):
         return True
 
     # Only a player surname matched. Surnames have namesakes: "Соболев" is in
     # the Zenit roster, but "Леонид Соболев — о стадионе «Торпедо»" is about
     # someone else entirely. If another club is named and ours is not, the news
     # belongs to that club.
-    if _matches_any(lemmas, _phrases(get_player_names())):
-        return not _matches_any(lemmas, _phrases(get_rival_clubs()))
+    if _matches_any(lemmas, _phrases(get_player_names)):
+        return not _matches_any(lemmas, _phrases(get_rival_clubs))
 
     return False
 
@@ -237,13 +277,13 @@ def calculate_importance(title: str) -> tuple[int, str]:
         return 0, "•"
 
     lemmas = lemmatize(title)
-    zenit_core = _phrases(ZENIT_CORE)
+    zenit_core = _phrases(_zenit_core)
 
-    has_keyword = _matches_any(lemmas, _phrases(get_importance_keywords()))
+    has_keyword = _matches_any(lemmas, _phrases(get_importance_keywords))
     # "Subject" means the club is what the headline is about, so look only at
     # its opening — roughly the first 50 characters the substring version used.
-    zenit_is_subject = _matches_any(lemmas[:SUBJECT_ZONE_LEMMAS], zenit_core)
-    has_player = _matches_any(lemmas, _phrases(get_player_names()))
+    zenit_is_subject = _matches_any(lemmatize(title[:SUBJECT_ZONE_CHARS]), zenit_core)
+    has_player = _matches_any(lemmas, _phrases(get_player_names))
     has_zenit = _matches_any(lemmas, zenit_core)
     
     if has_keyword and zenit_is_subject:

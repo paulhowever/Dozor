@@ -77,6 +77,47 @@ def test_inflected_importance_keyword_matches():
     assert score >= 3
 
 
+# ---------- границы предложений ----------
+
+def test_multiword_phrase_does_not_span_a_sentence_break():
+    """
+    Регрессия: пунктуация выбрасывалась целиком, и «…была единая. Лига Европы…»
+    склеивалось в ('единый', 'лига') — фразу из блоклиста. Блоклист проверяется
+    первым, поэтому заголовок с прямым упоминанием «Зенит» молча отбрасывался.
+    """
+    title = "Зенит объявил: наша позиция была единая. Лига Европы важна для команды"
+    assert relevance.is_zenit_relevant(title) is True
+
+
+def test_real_multiword_blocklist_entry_still_matches():
+    """Починка границ не должна ослабить сам блоклист."""
+    assert relevance.is_zenit_relevant("Зенит в Единой лиге ВТБ уступил") is False
+
+
+def test_lemmatize_marks_sentence_boundaries():
+    lemmas = relevance.lemmatize("Первое предложение. Второе")
+    assert relevance._BREAK in lemmas
+    assert lemmas.index(relevance._BREAK) == 2
+
+
+def test_multiword_keyword_still_matches_inside_one_sentence():
+    """«газпром арена» — двусловный ключевик, он обязан работать."""
+    assert relevance.is_zenit_relevant("На Газпром Арене прошёл матч") is True
+
+
+# ---------- сброс кэшей ----------
+
+def test_reset_caches_clears_derived_phrases():
+    """Фразы выводятся из словарей — сброс обязан чистить и их."""
+    relevance.get_blocklist()
+    relevance.is_zenit_relevant("Зенит подписал контракт")
+    assert relevance._phrase_sets
+
+    relevance.reset_caches()
+    assert relevance._phrase_sets == {}
+    assert relevance._blocklist_cache is None
+
+
 # ---------- омонимия фамилий ----------
 
 def test_player_surname_with_rival_club_is_rejected():
