@@ -8,15 +8,12 @@ class SportExpressParser(BaseParser):
     SportExpress parser using curl_cffi to bypass Cloudflare.
     curl_cffi mimics browser TLS fingerprints (JA3/JA4).
     """
+    BASE_URL = "https://m.sport-express.ru"
+
     URLS = [
         "https://m.sport-express.ru/football/",
         "https://m.sport-express.ru/search/?search_request=%D0%97%D0%B5%D0%BD%D0%B8%D1%82",
     ]
-
-    def _norm(self, href: str) -> str:
-        if href.startswith("//"): return "https:" + href
-        if href.startswith("/"):  return "https://m.sport-express.ru" + href
-        return href
 
     async def poll(self):
         items = []
@@ -70,13 +67,5 @@ class SportExpressParser(BaseParser):
                         
                 except Exception as e:
                     self.log.error(f"Error polling SportExpress ({url}): {e}")
-        
-        # Deduplicate by URL
-        seen = set()
-        unique_items = []
-        for item in items:
-            if item[0] not in seen:
-                seen.add(item[0])
-                unique_items.append(item)
-        
-        return unique_items
+
+        return self._dedupe(items)

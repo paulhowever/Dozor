@@ -17,23 +17,15 @@ class DigestService:
     def __init__(self):
         self.log = logging.getLogger("DigestService")
 
-    def is_zenit_relevant(self, title: str) -> bool:
-        """Delegate to RelevanceService"""
-        return relevance.is_zenit_relevant(title)
-
-    def calculate_importance(self, title: str) -> tuple[int, str]:
-        """Delegate to RelevanceService"""
-        return relevance.calculate_importance(title)
-
     async def cleanup_irrelevant_news(self):
         """Remove all non-Zenit news from database"""
         async with async_session() as session:
             result = await session.execute(select(NewsItem))
             all_items = result.scalars().all()
-            
+
             deleted = 0
             for item in all_items:
-                if not self.is_zenit_relevant(item.title):
+                if not relevance.is_zenit_relevant(item.title):
                     await session.delete(item)
                     deleted += 1
             
@@ -65,12 +57,12 @@ class DigestService:
             result = await session.execute(stmt)
             all_items = result.scalars().all()
 
-            # Filter only Zenit-relevant news
-            items = [item for item in all_items if self.is_zenit_relevant(item.title)]
-            
-            # Mark non-relevant as already in digest
+            # Keep Zenit-relevant news, retire the rest in the same pass
+            items = []
             for item in all_items:
-                if not self.is_zenit_relevant(item.title):
+                if relevance.is_zenit_relevant(item.title):
+                    items.append(item)
+                else:
                     item.in_digest = True
             await session.commit()
 
@@ -81,7 +73,7 @@ class DigestService:
             # Sort by importance
             scored_items = []
             for item in items:
-                score, prefix = self.calculate_importance(item.title)
+                score, prefix = relevance.calculate_importance(item.title)
                 scored_items.append((item, score, prefix))
             
             scored_items.sort(key=lambda x: -x[1])

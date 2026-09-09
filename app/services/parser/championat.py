@@ -40,12 +40,5 @@ class ChampionatParser(BaseParser):
             except Exception as e:
                 self.log.error(f"Error polling Championat ({rss_url}): {e}")
 
-        # Deduplicate by URL
-        seen = set()
-        unique_items = []
-        for item in items:
-            if item[0] not in seen:
-                seen.add(item[0])
-                unique_items.append(item)
 
-        return unique_items
+        return self._dedupe(items)

@@ -9,6 +9,8 @@ class SovsportParser(BaseParser):
     Sovsport.ru (Советский Спорт) HTML parser.
     Parses football and RPL news.
     """
+    BASE_URL = "https://www.sovsport.ru"
+
     URLS = [
         "https://www.sovsport.ru/football",
         "https://www.sovsport.ru/football/10015-rpl",  # RPL section
@@ -19,11 +21,6 @@ class SovsportParser(BaseParser):
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
     }
-
-    def _norm(self, href: str) -> str:
-        if href.startswith("//"): return "https:" + href
-        if href.startswith("/"):  return "https://www.sovsport.ru" + href
-        return href
 
     async def poll(self):
         items = []
@@ -60,13 +57,5 @@ class SovsportParser(BaseParser):
                         
                 except Exception as e:
                     self.log.error(f"Error polling Sovsport ({url}): {e}")
-        
-        # Deduplicate
-        seen = set()
-        unique = []
-        for item in items:
-            if item[0] not in seen:
-                seen.add(item[0])
-                unique.append(item)
-        
-        return unique
+
+        return self._dedupe(items)

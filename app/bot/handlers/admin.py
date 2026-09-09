@@ -4,6 +4,7 @@ from aiogram.filters import Command
 from app.core.config import settings
 from app.core.constants import get_source_emoji
 from app.services.digest import DigestService
+from app.services import relevance
 from app.core.database import async_session, NewsItem, DigestHistory
 from sqlalchemy import select, func
 import time
@@ -51,7 +52,7 @@ async def build_admin_panel() -> tuple[str, InlineKeyboardMarkup]:
         pending_stmt = select(NewsItem).where(NewsItem.in_digest == False)
         pending_result = await session.execute(pending_stmt)
         pending_items = pending_result.scalars().all()
-        pending_zenit = sum(1 for item in pending_items if digest_service.is_zenit_relevant(item.title))
+        pending_zenit = sum(1 for item in pending_items if relevance.is_zenit_relevant(item.title))
         today_start = datetime.now().replace(hour=0, minute=0, second=0).timestamp()
         news_today = await session.scalar(
             select(func.count(NewsItem.id)).where(NewsItem.dt_detect_utc > today_start)

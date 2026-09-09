@@ -9,6 +9,8 @@ class SportsdailyParser(BaseParser):
     Sportsdaily.ru HTML parser.
     Parses football news from the main football section.
     """
+    BASE_URL = "https://www.sportsdaily.ru"
+
     URLS = [
         "https://www.sportsdaily.ru/football/",
         "https://www.sportsdaily.ru/news/",
@@ -19,11 +21,6 @@ class SportsdailyParser(BaseParser):
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
     }
-
-    def _norm(self, href: str) -> str:
-        if href.startswith("//"): return "https:" + href
-        if href.startswith("/"):  return "https://www.sportsdaily.ru" + href
-        return href
 
     async def poll(self):
         items = []
@@ -53,13 +50,5 @@ class SportsdailyParser(BaseParser):
                         
                 except Exception as e:
                     self.log.error(f"Error polling Sportsdaily ({url}): {e}")
-        
-        # Deduplicate
-        seen = set()
-        unique = []
-        for item in items:
-            if item[0] not in seen:
-                seen.add(item[0])
-                unique.append(item)
-        
-        return unique
+
+        return self._dedupe(items)

@@ -13,17 +13,9 @@ class AlertService:
     def __init__(self):
         self.log = logging.getLogger("AlertService")
 
-    def calculate_importance(self, title: str) -> tuple[int, str]:
-        """Delegate to RelevanceService"""
-        return relevance.calculate_importance(title)
-
-    def should_alert(self, title: str) -> bool:
-        """Delegate to RelevanceService"""
-        return relevance.should_alert(title)
-
     async def send_alert(self, source: str, title: str, url: str):
         """Send instant alert to channel"""
-        score, emoji = self.calculate_importance(title)
+        score, _ = relevance.calculate_importance(title)
         
         if score == 4:
             header = "🔥 <b>СРОЧНО!</b>"

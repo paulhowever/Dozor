@@ -21,12 +21,31 @@ _seeded_sources: set[str] = set()
 class BaseParser(ABC):
     MAX_NEWS_AGE_HOURS = 24
 
+    # Origin used to expand site-relative hrefs; set by HTML parsers.
+    BASE_URL: str = ""
+
     def __init__(self):
         self.log = logging.getLogger(self.__class__.__name__)
 
-    def is_zenit_relevant(self, title: str) -> bool:
-        """Delegate to RelevanceService"""
-        return relevance.is_zenit_relevant(title)
+    def _norm(self, href: str) -> str:
+        """Expand a protocol- or site-relative href into an absolute URL."""
+        if href.startswith("//"):
+            return "https:" + href
+        if href.startswith("/"):
+            return self.BASE_URL + href
+        return href
+
+    @staticmethod
+    def _dedupe(items: List[Tuple[str, str, datetime]]) -> List[Tuple[str, str, datetime]]:
+        """Drop repeated links, keeping the first occurrence and page order."""
+        seen = set()
+        unique = []
+        for item in items:
+            if item[0] in seen:
+                continue
+            seen.add(item[0])
+            unique.append(item)
+        return unique
 
     def is_news_too_old(self, dt: datetime) -> bool:
         """Check if news is too old (older than MAX_NEWS_AGE_HOURS)"""
@@ -83,7 +102,7 @@ class BaseParser(ABC):
                     continue
 
                 # Check Zenit relevance
-                if not self.is_zenit_relevant(title):
+                if not relevance.is_zenit_relevant(title):
                     skipped_irrelevant += 1
                     continue
 

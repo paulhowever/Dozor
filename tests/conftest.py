@@ -13,7 +13,9 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-os.environ.setdefault("BOT_TOKEN", "test-token")
+# aiogram валидирует формат токена прямо в конструкторе Bot (loader.py),
+# поэтому заглушка должна выглядеть как настоящий токен: <id>:<строка>.
+os.environ.setdefault("BOT_TOKEN", "123456789:AAEtRtEsTtOkEnFoRtEsTsOnLyNoTrEaL00")
 os.environ.setdefault("TELEGRAM_CHANNEL", "@test_channel")
 os.environ.setdefault("ADMIN_IDS", "")
 
