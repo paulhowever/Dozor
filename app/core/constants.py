@@ -8,6 +8,8 @@ SOURCE_EMOJI_MAP = {
     "SportExpress": "📰",
     "Sportsdaily": "📋",
     "Sovsport": "⚽",
+    "SportsRu": "🥅",
+    "Sport24": "🕐",
     "X": "🐦",
 }
 

@@ -8,13 +8,14 @@ Telegram-бот, который следит за новостями о ФК «�
 
 ```
 парсеры  →  релевантность  →  SQLite  →  дайджест каждые N минут  →  канал
-(5 шт.)     (ключевики,       (дедуп       + мгновенный алерт
+(7 шт.)     (ключевики,       (дедуп       + мгновенный алерт
              блоклист)         по URL)       для важного
 ```
 
-1. **Парсеры** опрашивают источники по расписанию: Championat и SportExpress
-   (RSS, с настоящими датами публикации), Sportsdaily и Sovsport (HTML),
-   X/Twitter (API, опционально).
+1. **Парсеры** опрашивают источники по расписанию: Championat, SportExpress,
+   Sports.ru и Sport24 (RSS, с настоящими датами публикации), Sportsdaily и
+   Sovsport (HTML), X/Twitter (API, опционально). Все RSS-источники — тонкие
+   наследники `RssParser`: отличаются только адресом фида и фильтром раздела.
 2. **Релевантность** (`app/services/relevance.py`) решает две отдельные вещи:
    *относится ли новость к Зениту* (ключевики + блоклист) и *насколько она
    важна* (0–4). Порог алерта — 3.
@@ -87,7 +88,7 @@ app/
     digest.py          сборка и отправка дайджеста
     alerts.py          мгновенные алерты
     scheduler.py       APScheduler: парсеры, дайджест, утренний крон
-    parser/            BaseParser + 5 источников
+    parser/            BaseParser, RssParser + 7 источников
   bot/handlers/        /start и /admin
 data/                  ключевики, блоклист, БД
 tests/                 pytest
@@ -111,8 +112,10 @@ tests/                 pytest
 
 ## Как добавить источник
 
-1. Создать `app/services/parser/<name>.py` с наследником `BaseParser` и
-   методом `poll()`, возвращающим `list[(link, title, dt_utc)]`.
+1. Если у источника есть RSS — наследник `RssParser` с `FEED_URLS` (и, если
+   фид общий по сайту, `SECTION`); это буквально десяток строк. Иначе —
+   наследник `BaseParser` с методом `poll()`, возвращающим
+   `list[(link, title, dt_utc)]`.
 2. Зарегистрировать в `app/services/scheduler.py` с флагом `ENABLE_*` и
    интервалом в `app/core/config.py`.
 3. Добавить эмодзи в `SOURCE_EMOJI_MAP` (`app/core/constants.py`).

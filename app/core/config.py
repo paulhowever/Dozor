@@ -32,10 +32,14 @@ class Settings(BaseSettings):
     ENABLE_SPORTEXPRESS: bool = True
     ENABLE_SPORTSDAILY: bool = True
     ENABLE_SOVSPORT: bool = True
+    ENABLE_SPORTSRU: bool = True
+    ENABLE_SPORT24: bool = True
     CHAMPIONAT_INTERVAL: int = 60
     SPORTEXPRESS_INTERVAL: int = 60
     SPORTSDAILY_INTERVAL: int = 60
     SOVSPORT_INTERVAL: int = 60
+    SPORTSRU_INTERVAL: int = 60
+    SPORT24_INTERVAL: int = 60
 
     # Digest
     DIGEST_WINDOW_MINUTES: int = 30

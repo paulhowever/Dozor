@@ -6,6 +6,8 @@ from app.services.parser.championat import ChampionatParser
 from app.services.parser.sportexpress import SportExpressParser
 from app.services.parser.sportsdaily import SportsdailyParser
 from app.services.parser.sovsport import SovsportParser
+from app.services.parser.sportsru import SportsRuParser
+from app.services.parser.sport24 import Sport24Parser
 from app.services.parser.x_collector import XParser
 from app.services.digest import DigestService
 import logging
@@ -69,6 +71,12 @@ def setup_scheduler():
     if settings.ENABLE_SOVSPORT:
         scheduler.add_job(run_parser, "interval", seconds=settings.SOVSPORT_INTERVAL, args=[SovsportParser, "Sovsport"])
         
+    if settings.ENABLE_SPORTSRU:
+        scheduler.add_job(run_parser, "interval", seconds=settings.SPORTSRU_INTERVAL, args=[SportsRuParser, "SportsRu"])
+
+    if settings.ENABLE_SPORT24:
+        scheduler.add_job(run_parser, "interval", seconds=settings.SPORT24_INTERVAL, args=[Sport24Parser, "Sport24"])
+
     if settings.X_BEARER:
         scheduler.add_job(run_parser, "interval", seconds=settings.X_INTERVAL, args=[XParser, "X"])
 
