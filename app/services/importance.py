@@ -67,12 +67,12 @@ def reset_model_cache():
     _model, _model_loaded = None, False
 
 
-def features(title: str) -> set:
+def features(title: str) -> set[str]:
     """Признаки заголовка — мешок лемм. Та же нормализация, что в фильтре."""
     return {min(forms) for forms in relevance.lemmatize(title) if forms}
 
 
-def model_probability(title: str):
+def model_probability(title: str) -> float | None:
     """
     Вероятность «важно» по обученной модели или None, если модели нет.
 
@@ -87,7 +87,7 @@ def model_probability(title: str):
     return 1.0 / (1.0 + math.exp(-max(-30.0, min(30.0, z))))
 
 
-def score(title: str) -> tuple:
+def score(title: str) -> tuple[int, str]:
     """
     Важность новости: (0..4, эмодзи).
 
