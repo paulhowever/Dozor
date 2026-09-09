@@ -1,0 +1,114 @@
+#!/usr/bin/env python
+"""
+Померить текущие правила на размеченном корпусе.
+
+Это бейзлайн, с которым надо сравнивать любую будущую модель. Без него нельзя
+сказать, помогла она или навредила.
+
+Запуск:
+    .venv/bin/python scripts/evaluate.py data/corpus/2026-09-09.jsonl
+    .venv/bin/python scripts/evaluate.py data/corpus/*.jsonl --errors 20
+
+Печатает precision / recall / F1 отдельно для релевантности и важности, а
+также сами ошибки — по ним видно, что чинить.
+"""
+import argparse
+import glob
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+os.environ.setdefault("BOT_TOKEN", "123456789:AAEevaluatePlaceholderTokenXXXXXXX")
+os.environ.setdefault("TELEGRAM_CHANNEL", "@placeholder")
+
+from app.services import relevance  # noqa: E402
+
+
+def load(paths):
+    rows = []
+    for pattern in paths:
+        for path in sorted(glob.glob(pattern)) or [pattern]:
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line:
+                        rows.append(json.loads(line))
+    return rows
+
+
+def score(rows, label_key, predict):
+    """Считаем по размеченным строкам; неразмеченные пропускаем."""
+    labeled = [r for r in rows if isinstance(r.get(label_key), bool)]
+    tp = fp = fn = tn = 0
+    errors = {"fp": [], "fn": []}
+
+    for r in labeled:
+        truth = r[label_key]
+        guess = predict(r["title"])
+        if guess and truth:
+            tp += 1
+        elif guess and not truth:
+            fp += 1
+            errors["fp"].append(r)
+        elif not guess and truth:
+            fn += 1
+            errors["fn"].append(r)
+        else:
+            tn += 1
+
+    precision = tp / (tp + fp) if tp + fp else 0.0
+    recall = tp / (tp + fn) if tp + fn else 0.0
+    f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+    return {
+        "labeled": len(labeled), "positives": tp + fn,
+        "tp": tp, "fp": fp, "fn": fn, "tn": tn,
+        "precision": precision, "recall": recall, "f1": f1,
+        "errors": errors,
+    }
+
+
+def report(name, s, show_errors):
+    print(f"\n=== {name} ===")
+    if not s["labeled"]:
+        print("  нет размеченных строк — проставьте метки в корпусе")
+        return
+    print(f"  размечено: {s['labeled']}  (положительных: {s['positives']})")
+    print(f"  TP {s['tp']}   FP {s['fp']}   FN {s['fn']}   TN {s['tn']}")
+    print(f"  precision {s['precision']:.3f}   recall {s['recall']:.3f}   F1 {s['f1']:.3f}")
+
+    for kind, title in (("fp", "Ложные срабатывания (лишнее пропустили)"),
+                        ("fn", "Пропуски (нужное отбросили)")):
+        rows = s["errors"][kind]
+        if not rows:
+            continue
+        print(f"\n  {title}: {len(rows)}")
+        for r in rows[:show_errors]:
+            print(f"    [{r['source']}] {r['title'][:88]}")
+        if len(rows) > show_errors:
+            print(f"    … ещё {len(rows) - show_errors}")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("corpus", nargs="+", help="файлы .jsonl (можно с масками)")
+    ap.add_argument("--errors", type=int, default=10, help="сколько ошибок печатать (по умолчанию 10)")
+    args = ap.parse_args()
+
+    rows = load(args.corpus)
+    print(f"Строк в корпусе: {len(rows)}")
+
+    unlabeled = sum(1 for r in rows if not isinstance(r.get("relevant"), bool))
+    if unlabeled:
+        print(f"Без метки relevant: {unlabeled}")
+
+    report("РЕЛЕВАНТНОСТЬ (про Зенит?)", score(rows, "relevant", relevance.is_zenit_relevant), args.errors)
+    report("ВАЖНОСТЬ (слать алерт?)", score(rows, "important", relevance.should_alert), args.errors)
+
+    print("\nЭто бейзлайн правил. Любая модель должна сравниваться с ним,")
+    print("а не с ощущением «стало лучше».")
+
+
+if __name__ == "__main__":
+    main()

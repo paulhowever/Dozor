@@ -15,12 +15,25 @@ from app.services import relevance
 # ---------- лемматизация ----------
 
 def test_lemmatize_normalizes_inflections():
-    assert relevance.lemmatize("Зенита") == ("зенит",)
-    assert relevance.lemmatize("В Зените рассказали") == ("в", "зенит", "рассказать")
+    """Каждая позиция — множество нормальных форм: разбор бывает неоднозначным."""
+    assert relevance.lemmatize("Зенита") == (frozenset({"зенит"}),)
+    lemmas = relevance.lemmatize("В Зените рассказали")
+    assert [sorted(s)[0] if len(s) == 1 else s for s in lemmas][1] == "зенит"
+    assert "рассказать" in lemmas[2]
 
 
 def test_lemmatize_drops_punctuation_and_digits():
-    assert relevance.lemmatize("«Зенит» — 2:0!") == ("зенит",)
+    assert relevance.lemmatize("«Зенит» — 2:0!") == (frozenset({"зенит"}),)
+
+
+def test_lemmatize_keeps_all_parses_for_surnames():
+    """
+    pymorphy3 не знает фамилий: для «Семаке» лучший разбор даёт «семаке»
+    (score 0.06), верный «семак» лежит третьим. Поэтому берём все формы.
+    """
+    lemmas = relevance.lemmatize("Бубнов о Семаке")
+    assert "семак" in lemmas[-1]
+    assert relevance.is_zenit_relevant("Бубнов — о Семаке: фартовый тренер") is True
 
 
 def test_lemmatize_handles_empty_input():

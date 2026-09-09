@@ -28,7 +28,7 @@ _TOKEN_RE = re.compile(r"[а-яёa-z]+")
 # and the blocklist phrase "единая лига" would silently kill a headline that
 # names Zenit outright. A sentinel that can never equal a lemma separates them.
 _SEGMENT_RE = re.compile(r"[.!?;:\n\r]+")
-_BREAK = "\x00"
+_BREAK = frozenset()  # пустое множество не пересечётся ни с чем
 
 _morph = None
 _morph_lock = threading.Lock()
@@ -45,13 +45,21 @@ def _analyzer():
 
 
 @lru_cache(maxsize=8192)
-def _lemma(word: str) -> str:
-    return _analyzer().parse(word)[0].normal_form
+def _lemma(word: str) -> frozenset:
+    """
+    Все нормальные формы слова, а не только лучшая.
+
+    pymorphy3 не знает фамилий и на редких промахивается: для «Семаке» лучший
+    разбор даёт «семаке» (score 0.06), а верный «семак» лежит третьим. По той
+    же причине «Венделом» превращалось в «вендело». Сравнение по множеству
+    форм возвращает такие заголовки в выборку.
+    """
+    return frozenset(p.normal_form for p in _analyzer().parse(word))
 
 
 def lemmatize(text: str) -> tuple:
     """
-    Text -> tuple of lemmas, in order, with _BREAK between sentences.
+    Text -> tuple of lemma sets, in order, with _BREAK between sentences.
 
     Digits and punctuation are dropped; sentence terminators become a separator
     so that a multi-word keyword cannot be assembled from two unrelated clauses.
@@ -88,11 +96,19 @@ def _phrases(loader) -> frozenset:
 
 
 def _contains(lemmas: tuple, phrase: tuple) -> bool:
-    """Is `phrase` a contiguous run inside `lemmas`?"""
+    """
+    Is `phrase` a contiguous run inside `lemmas`?
+
+    Positions match when their lemma sets intersect: both sides may be
+    ambiguous, and one shared normal form is enough.
+    """
     n = len(phrase)
     if not n or n > len(lemmas):
         return False
-    return any(lemmas[i:i + n] == phrase for i in range(len(lemmas) - n + 1))
+    return any(
+        all(lemmas[i + j] & phrase[j] for j in range(n))
+        for i in range(len(lemmas) - n + 1)
+    )
 
 
 def _matches_any(lemmas: tuple, phrases) -> bool:
