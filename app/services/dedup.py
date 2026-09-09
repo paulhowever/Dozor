@@ -20,6 +20,7 @@ Near-duplicate detection across sources.
 """
 import math
 from collections import Counter
+from typing import NamedTuple
 
 from app.services import relevance
 
@@ -38,10 +39,20 @@ MIN_TOKEN_LENGTH = 3
 # На 0.55 ошибок столько же, сколько на 0.65, а полезных склеек больше.
 DEFAULT_THRESHOLD = 0.55
 
-# Ниже этого числа заголовков веса IDF бессмысленны: на десятке новостей даже
-# «лига чемпионов» выглядит редким словом, и анонсы разных матчей склеиваются.
-# На свежей базе дедупликация просто не работает, пока не накопится история.
-MIN_IDF_DOCS = 50
+# Ниже этого числа ЗАГОЛОВКОВ веса IDF бессмысленны: пока история короткая,
+# даже «лига чемпионов» выглядит редким словом. Замерено на корпусе — пара
+# заведомо разных анонсов ЛЧ даёт сходство 0.74-0.77 вплоть до 75 заголовков
+# и падает до нуля только около сотни:
+#   8 док. -> 0.76    50 -> 0.74    75 -> 0.77    100 -> 0.00    224 -> 0.00
+# Считать надо именно документы: словарь набирает полсотни слов уже на
+# восьмом заголовке, и гейт по его размеру ничего не защищает.
+MIN_IDF_DOCS = 100
+
+
+class Idf(NamedTuple):
+    """Веса слов и объём истории, по которой они посчитаны."""
+    weights: dict
+    documents: int
 
 
 def tokens(title: str) -> frozenset:
@@ -66,11 +77,12 @@ def build_idf(titles) -> dict:
     bags = [tokens(t) for t in titles]
     total = len(bags)
     if not total:
-        return {}
+        return Idf({}, 0)
     freq = Counter()
     for bag in bags:
         freq.update(bag)
-    return {word: math.log(total / (1 + count)) + 1.0 for word, count in freq.items()}
+    weights = {word: math.log(total / (1 + count)) + 1.0 for word, count in freq.items()}
+    return Idf(weights, total)
 
 
 def default_weight(idf: dict) -> float:
@@ -82,7 +94,7 @@ def default_weight(idf: dict) -> float:
     единица, и незнакомые слова считались шаблонными: два одинаковых
     заголовка про свежее событие получали сходство 0.
     """
-    return max(idf.values()) if idf else 1.0
+    return max(idf.weights.values()) if idf.weights else 1.0
 
 
 def rare_cutoff(idf: dict) -> float:
@@ -97,9 +109,9 @@ def rare_cutoff(idf: dict) -> float:
     Ниже границы лежит шаблонная лексика источника («матч», «лига»,
     «смотреть»), выше — имена, клубы, топонимы.
     """
-    if not idf:
+    if not idf.weights:
         return 0.0
-    weights = sorted(idf.values())
+    weights = sorted(idf.weights.values())
     hapax_weight = weights[-1]
     shareable = [w for w in weights if w < hapax_weight] or weights
     return shareable[len(shareable) // 2]
@@ -122,13 +134,13 @@ def similarity(a: frozenset, b: frozenset, idf: dict, cutoff: float = None) -> f
     if cutoff is None:
         cutoff = rare_cutoff(idf)
     fallback = default_weight(idf)
-    if not any(idf.get(w, fallback) >= cutoff for w in shared):
+    if not any(idf.weights.get(w, fallback) >= cutoff for w in shared):
         return 0.0
 
     def norm(bag):
-        return math.sqrt(sum(idf.get(w, fallback) ** 2 for w in bag))
+        return math.sqrt(sum(idf.weights.get(w, fallback) ** 2 for w in bag))
 
-    numerator = sum(idf.get(w, fallback) ** 2 for w in shared)
+    numerator = sum(idf.weights.get(w, fallback) ** 2 for w in shared)
     denominator = norm(a) * norm(b)
     return numerator / denominator if denominator else 0.0
 
@@ -148,8 +160,8 @@ def cluster(items, idf: dict, threshold: float = DEFAULT_THRESHOLD, key=str):
     работают хабом: на корпусе из 224 заголовков один такой стянул в общую
     группу 17 новостей про разные матчи.
     """
-    if len(idf) < MIN_IDF_DOCS:
-        # Словарь слишком беден, чтобы отличить шаблон от сути события.
+    if idf.documents < MIN_IDF_DOCS:
+        # Истории слишком мало, чтобы отличить шаблон от сути события.
         return [[item] for item in items]
 
     bags = [tokens(key(item)) for item in items]

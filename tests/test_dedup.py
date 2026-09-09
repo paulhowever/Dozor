@@ -127,14 +127,48 @@ def test_cluster_of_nothing(idf):
     assert dedup.cluster([], idf) == []
 
 
+# ---------- короткая история ----------
+
+@pytest.mark.parametrize("history_size", [8, 20, 50, 75])
+def test_short_history_disables_clustering(history_size):
+    """
+    Регрессия: гейт сравнивал MIN_IDF_DOCS с размером СЛОВАРЯ, а тот набирает
+    полсотни слов уже на восьмом заголовке. В окне 8-99 новостей веса IDF ещё
+    не отличают шаблон от сути, и анонсы разных матчей ЛЧ схлопывались в одну
+    строку дайджеста, а второй матч молча помечался отправленным.
+    """
+    a = "«Барселона» — «Фейеноорд»: во сколько начало матча Лиги чемпионов, где смотреть"
+    b = "«Наполи» — «Арсенал»: во сколько начало матча Лиги чемпионов, где смотреть"
+
+    idf = dedup.build_idf(_corpus_titles()[:history_size])
+    assert len(idf.weights) >= 50, "словарь уже большой — иначе тест ничего не проверяет"
+
+    groups = dedup.cluster([a, b], idf)
+    assert len(groups) == 2, "на короткой истории склеивать нельзя"
+
+
+def test_full_history_enables_clustering():
+    """На накопленной истории дедупликация обязана работать."""
+    a, b = DUPLICATES[0]
+    groups = dedup.cluster([a, b], dedup.build_idf(_corpus_titles()))
+    assert len(groups) == 1
+
+
+def test_idf_reports_document_count_not_vocabulary_size():
+    idf = dedup.build_idf(_corpus_titles()[:30])
+    assert idf.documents == 30
+    assert len(idf.weights) > 30, "словарь всегда больше числа документов"
+
+
 # ---------- IDF ----------
 
 def test_build_idf_scores_common_words_lower():
     titles = ["Зенит обыграл Спартак", "Зенит обыграл ЦСКА", "Зенит обыграл Динамо"]
     idf = dedup.build_idf(titles)
-    assert idf["зенит"] < idf["спартак"], "слово из каждого заголовка весит меньше редкого"
+    assert idf.weights["зенит"] < idf.weights["спартак"], "слово из каждого заголовка весит меньше редкого"
 
 
 def test_build_idf_on_empty_input():
-    assert dedup.build_idf([]) == {}
-    assert dedup.rare_cutoff({}) == 0.0
+    assert dedup.build_idf([]).weights == {}
+    assert dedup.build_idf([]).documents == 0
+    assert dedup.rare_cutoff(dedup.Idf({}, 0)) == 0.0
