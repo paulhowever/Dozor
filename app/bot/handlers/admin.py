@@ -24,6 +24,20 @@ def is_admin(user_id: int) -> bool:
     return user_id in settings.ADMIN_IDS
 
 
+async def deny_if_not_admin(callback: CallbackQuery) -> bool:
+    """
+    Guard for admin callbacks. Returns True if the press must be ignored.
+
+    The admin panel keyboard travels with the message, so anyone who can see
+    that message (e.g. every member of a group where /admin was used) can press
+    its buttons. Callbacks must re-check the sender, not trust the keyboard.
+    """
+    if not callback.from_user or not is_admin(callback.from_user.id):
+        await callback.answer("Недостаточно прав.", show_alert=True)
+        return True
+    return False
+
+
 async def build_admin_panel() -> tuple[str, InlineKeyboardMarkup]:
     """Build admin panel text and keyboard (shared for /admin and refresh)."""
     digest_service = DigestService()
@@ -80,6 +94,8 @@ async def cmd_admin(message: Message):
 
 @router.callback_query(F.data == "admin_refresh")
 async def cb_refresh(callback: CallbackQuery):
+    if await deny_if_not_admin(callback):
+        return
     await callback.answer("Обновляю...")
     text, kb = await build_admin_panel()
     msg = callback.message
@@ -91,22 +107,32 @@ async def cb_refresh(callback: CallbackQuery):
 
 @router.callback_query(F.data == "admin_force_digest")
 async def cb_force_digest(callback: CallbackQuery):
+    if await deny_if_not_admin(callback):
+        return
     await callback.answer("Генерирую дайджест...")
-    
+
     async with async_session() as session:
         pending = await session.scalar(select(func.count(NewsItem.id)).where(NewsItem.in_digest == False))
-    
-    if pending == 0:
-        await callback.message.answer("❌ Нет новых новостей для дайджеста.")
+
+    msg = callback.message
+    if not msg:
         return
-        
+
+    if pending == 0:
+        await msg.answer("❌ Нет новых новостей для дайджеста.")
+        return
+
     service = DigestService()
     await service.generate_digest(force=True)
-    await callback.message.answer(f"✅ Дайджест отправлен!")
+    await msg.answer("✅ Дайджест отправлен!")
 
 @router.callback_query(F.data == "admin_cleanup")
 async def cb_cleanup(callback: CallbackQuery):
+    if await deny_if_not_admin(callback):
+        return
     await callback.answer("Очищаю...")
     service = DigestService()
     deleted = await service.cleanup_irrelevant_news()
-    await callback.message.answer(f"🧹 Удалено {deleted} нерелевантных новостей")
+    msg = callback.message
+    if msg:
+        await msg.answer(f"🧹 Удалено {deleted} нерелевантных новостей")
