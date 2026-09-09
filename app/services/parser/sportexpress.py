@@ -1,4 +1,3 @@
-import asyncio
 from datetime import datetime, timezone
 from selectolax.parser import HTMLParser
 from app.services.parser.base import BaseParser

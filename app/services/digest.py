@@ -135,7 +135,7 @@ class DigestService:
             lines.append(f"📊 Всего: {len(sent_items)} новостей")
             if excess_items:
                 lines.append(f"➕ Ещё {len(excess_items)} менее важных не поместились")
-            lines.append(f"#Digest #Zenit")
+            lines.append("#Digest #Zenit")
 
             text = "\n".join(lines)
 

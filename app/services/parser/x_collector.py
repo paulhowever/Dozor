@@ -1,6 +1,5 @@
 import httpx
-from datetime import datetime, timezone
-from typing import List
+from datetime import datetime
 from app.services.parser.base import BaseParser
 from app.core.config import settings
 
