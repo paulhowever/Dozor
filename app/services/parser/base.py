@@ -3,19 +3,20 @@ Base Parser - Abstract class for news parsers.
 Uses RelevanceService for Zenit filtering.
 """
 import logging
-import time
 from abc import ABC, abstractmethod
 from typing import List, Tuple
 from datetime import datetime, timezone, timedelta
-from sqlalchemy import select
+from sqlalchemy import select, func
 from app.core.database import async_session, NewsItem
 from app.core.config import settings
 from app.core.utils import normalize_url
 from app.services import relevance
 from app.services.alerts import alert_service
 
-# Track bot startup time to filter old news
-BOT_STARTUP_TIME = time.time()
+# Sources whose existing backlog has already been ingested by this process.
+# A source met for the first time with nothing in the DB dumps its entire
+# listing page at once — that is a backlog, not breaking news.
+_seeded_sources: set[str] = set()
 
 class BaseParser(ABC):
     MAX_NEWS_AGE_HOURS = 24
@@ -56,6 +57,20 @@ class BaseParser(ABC):
         # tracking params). Without this set both would be added and the unique
         # constraint on url would abort the whole commit.
         seen_in_batch = set()
+
+        # Cold start: on the very first batch from a source we have never stored
+        # anything for, the whole listing page looks new. Store it silently —
+        # otherwise every restart on a fresh DB floods the channel with alerts.
+        seeding = False
+        if source not in _seeded_sources:
+            _seeded_sources.add(source)
+            async with async_session() as probe:
+                known = await probe.scalar(
+                    select(func.count(NewsItem.id)).where(NewsItem.source == source)
+                )
+            seeding = not known
+            if seeding:
+                self.log.info(f"Cold start for {source}: storing backlog without alerts")
 
         async with async_session() as session:
             for link, title, dt in items:
@@ -100,7 +115,7 @@ class BaseParser(ABC):
                 saved_count += 1
                 self.log.info(f"✅ New Zenit news: {title[:60]}...")
 
-                if should_alert and settings.ENABLE_INSTANT_ALERTS:
+                if should_alert and settings.ENABLE_INSTANT_ALERTS and not seeding:
                     pending_alerts.append((title, normalized_link))
 
             try:
