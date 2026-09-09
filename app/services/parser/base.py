@@ -49,11 +49,19 @@ class BaseParser(ABC):
         skipped_duplicate = 0
         skipped_old = 0
 
+        # Alerts are queued and sent only after a successful commit: sending first
+        # would spam the channel again on the next poll if the commit failed.
+        pending_alerts = []
+        # Two raw links in one batch can normalize to the same URL (trailing slash,
+        # tracking params). Without this set both would be added and the unique
+        # constraint on url would abort the whole commit.
+        seen_in_batch = set()
+
         async with async_session() as session:
             for link, title, dt in items:
                 # Normalize URL to prevent duplicates from tracking params
                 normalized_link = normalize_url(link)
-                
+
                 # Skip old news
                 if self.is_news_too_old(dt):
                     skipped_old += 1
@@ -63,7 +71,12 @@ class BaseParser(ABC):
                 if not self.is_zenit_relevant(title):
                     skipped_irrelevant += 1
                     continue
-                
+
+                # Already queued earlier in this same batch
+                if normalized_link in seen_in_batch:
+                    skipped_duplicate += 1
+                    continue
+
                 # Check if exists in DB (using normalized URL)
                 stmt = select(NewsItem).where(NewsItem.url == normalized_link)
                 result = await session.execute(stmt)
@@ -83,14 +96,22 @@ class BaseParser(ABC):
                     is_strict=should_alert
                 )
                 session.add(item)
+                seen_in_batch.add(normalized_link)
                 saved_count += 1
                 self.log.info(f"✅ New Zenit news: {title[:60]}...")
 
-                # Send instant alert for important news
                 if should_alert and settings.ENABLE_INSTANT_ALERTS:
-                    await alert_service.send_alert(source, title, link)
-            
-            await session.commit()
-        
+                    pending_alerts.append((title, normalized_link))
+
+            try:
+                await session.commit()
+            except Exception as e:
+                await session.rollback()
+                self.log.error(f"Parser {source}: failed to save batch, no alerts sent: {e}")
+                return
+
+        for title, url in pending_alerts:
+            await alert_service.send_alert(source, title, url)
+
         if saved_count > 0 or skipped_irrelevant > 0 or skipped_old > 0:
             self.log.info(f"Parser {source}: saved={saved_count}, old={skipped_old}, irrelevant={skipped_irrelevant}, duplicates={skipped_duplicate}")
