@@ -26,6 +26,8 @@ _CACHE_NAMES = (
     "_player_names_cache",
     "_importance_keywords_cache",
     "_blocklist_cache",
+    "_club_markers_cache",
+    "_rival_clubs_cache",
 )
 
 

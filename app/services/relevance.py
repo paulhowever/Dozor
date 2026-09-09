@@ -4,14 +4,73 @@ Used by AlertService, DigestService, and BaseParser.
 """
 import logging
 import os
+import re
+from functools import lru_cache
 from app.core.config import settings
 
 log = logging.getLogger("RelevanceService")
+
+# ============== MORPHOLOGY ==============
+#
+# Matching used to be a plain substring test, which fails in both directions on
+# Russian:
+#   ложные срабатывания — "вега" (фамилия) находится внутри "Лас-Вегасе",
+#                         "гол" внутри "голосование";
+#   пропуски            — "хоккей" из блоклиста не находится в "хоккею".
+# Comparing lemmas fixes both: words are matched as words, and any inflected
+# form maps back to the dictionary form. Costs ~0.5 ms per headline.
+
+_TOKEN_RE = re.compile(r"[а-яёa-z]+")
+_morph = None
+
+
+def _analyzer():
+    global _morph
+    if _morph is None:
+        import pymorphy3
+        _morph = pymorphy3.MorphAnalyzer()
+    return _morph
+
+
+@lru_cache(maxsize=8192)
+def _lemma(word: str) -> str:
+    return _analyzer().parse(word)[0].normal_form
+
+
+def lemmatize(text: str) -> tuple:
+    """Text -> tuple of lemmas, in order. Punctuation and digits are dropped."""
+    return tuple(_lemma(w) for w in _TOKEN_RE.findall((text or "").lower()))
+
+
+@lru_cache(maxsize=4096)
+def _phrase(keyword: str) -> tuple:
+    """A keyword as a lemma sequence — multi-word entries stay sequences."""
+    return lemmatize(keyword)
+
+
+def _phrases(keywords) -> frozenset:
+    return frozenset(p for p in (_phrase(k) for k in keywords) if p)
+
+
+def _contains(lemmas: tuple, phrase: tuple) -> bool:
+    """Is `phrase` a contiguous run inside `lemmas`?"""
+    n = len(phrase)
+    if not n or n > len(lemmas):
+        return False
+    return any(lemmas[i:i + n] == phrase for i in range(len(lemmas) - n + 1))
+
+
+def _matches_any(lemmas: tuple, phrases) -> bool:
+    return any(_contains(lemmas, p) for p in phrases)
 
 # ============== CORE KEYWORDS ==============
 
 # Core Zenit identifiers (for subject detection)
 ZENIT_CORE = {"зенит", "zenit", "семак", "semak", "газпром арена"}
+
+# How many leading words count as the headline's subject zone. Roughly the
+# first 50 characters the substring implementation looked at.
+SUBJECT_ZONE_LEMMAS = 7
 
 # Base importance keywords (extended from markers_extra.txt)
 _BASE_IMPORTANCE_KEYWORDS = {
@@ -31,12 +90,17 @@ BLOCKLIST_FILE = "data/blocklist.txt"
 # player names or other identity markers, see get_importance_keywords().
 IMPORTANCE_EXTRA_FILE = "data/importance_extra.txt"
 
+# Rival clubs, used to tell a Zenit player from his namesake elsewhere.
+OTHER_CLUBS_FILE = "data/other_clubs.txt"
+
 # ============== CACHES ==============
 
 _zenit_keywords_cache = None
 _player_names_cache = None
 _importance_keywords_cache = None
 _blocklist_cache = None
+_club_markers_cache = None
+_rival_clubs_cache = None
 
 def _load_from_files(file_paths: list, min_length: int = 2) -> set:
     """Load keywords from multiple files"""
@@ -77,6 +141,29 @@ def get_zenit_keywords() -> set:
             
     return _zenit_keywords_cache
 
+def get_club_markers() -> set:
+    """
+    Markers that name the club itself — not its players.
+
+    Kept apart from get_zenit_keywords() because a player surname is a much
+    weaker signal: surnames have namesakes, club names do not.
+    """
+    global _club_markers_cache
+    if _club_markers_cache is None:
+        _club_markers_cache = ZENIT_CORE | _load_from_files([settings.MARKERS_EXTRA_FILE], min_length=2)
+        if settings.X_KEYWORDS:
+            _club_markers_cache.update(k.lower() for k in settings.X_KEYWORDS)
+    return _club_markers_cache
+
+
+def get_rival_clubs() -> set:
+    """Other clubs (cached) — see OTHER_CLUBS_FILE for what they are for."""
+    global _rival_clubs_cache
+    if _rival_clubs_cache is None:
+        _rival_clubs_cache = _load_from_files([OTHER_CLUBS_FILE], min_length=2)
+    return _rival_clubs_cache
+
+
 def get_player_names() -> set:
     """Get player names only (cached)"""
     global _player_names_cache
@@ -115,15 +202,25 @@ def is_zenit_relevant(title: str) -> bool:
     """
     if not title or not title.strip():
         return False
-    title_lower = title.lower()
-    
+
+    lemmas = lemmatize(title)
+
     # Check blocklist first (fast fail)
-    for blocked in get_blocklist():
-        if blocked in title_lower:
-            return False
-            
-    # Check positive keywords
-    return any(kw in title_lower for kw in get_zenit_keywords())
+    if _matches_any(lemmas, _phrases(get_blocklist())):
+        return False
+
+    # A club marker (name, stadium, coach) is unambiguous — accept at once.
+    if _matches_any(lemmas, _phrases(get_club_markers())):
+        return True
+
+    # Only a player surname matched. Surnames have namesakes: "Соболев" is in
+    # the Zenit roster, but "Леонид Соболев — о стадионе «Торпедо»" is about
+    # someone else entirely. If another club is named and ours is not, the news
+    # belongs to that club.
+    if _matches_any(lemmas, _phrases(get_player_names())):
+        return not _matches_any(lemmas, _phrases(get_rival_clubs()))
+
+    return False
 
 def calculate_importance(title: str) -> tuple[int, str]:
     """
@@ -138,13 +235,16 @@ def calculate_importance(title: str) -> tuple[int, str]:
     """
     if not title or not title.strip():
         return 0, "•"
-    title_lower = title.lower()
-    
-    importance_kw = get_importance_keywords()
-    has_keyword = any(kw in title_lower for kw in importance_kw)
-    zenit_is_subject = any(kw in title_lower[:50] for kw in ZENIT_CORE)
-    has_player = any(name in title_lower for name in get_player_names())
-    has_zenit = any(kw in title_lower for kw in ZENIT_CORE)
+
+    lemmas = lemmatize(title)
+    zenit_core = _phrases(ZENIT_CORE)
+
+    has_keyword = _matches_any(lemmas, _phrases(get_importance_keywords()))
+    # "Subject" means the club is what the headline is about, so look only at
+    # its opening — roughly the first 50 characters the substring version used.
+    zenit_is_subject = _matches_any(lemmas[:SUBJECT_ZONE_LEMMAS], zenit_core)
+    has_player = _matches_any(lemmas, _phrases(get_player_names()))
+    has_zenit = _matches_any(lemmas, zenit_core)
     
     if has_keyword and zenit_is_subject:
         return 4, "🔥"

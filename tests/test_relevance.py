@@ -47,14 +47,20 @@ def test_blocklist_wins_over_zenit_keyword():
     assert relevance.is_zenit_relevant("Зенит баскетбол уступил в матче") is False
 
 
-@pytest.mark.xfail(
-    reason="Блоклист матчит подстроку, поэтому склонения не ловятся: "
-           "'хоккей' не входит в 'хоккею'. Нужен стемминг или формы в data/blocklist.txt.",
-    strict=True,
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Зенит по хоккею проиграл матч",   # хоккей -> хоккею
+        "Зенит в баскетболе уступил",      # баскетбол -> баскетболе
+        "Зенит по волейболу выиграл",      # волейбол -> волейболу
+    ],
 )
-def test_blocklist_catches_inflected_forms():
-    """Известный пробел фильтрации — зафиксирован, чтобы не потерять."""
-    assert relevance.is_zenit_relevant("Зенит по хоккею проиграл матч") is False
+def test_blocklist_catches_inflected_forms(title):
+    """
+    Раньше блоклист сравнивал подстроку и склонения не ловил: 'хоккей' не
+    входит в 'хоккею'. Сравнение лемм это закрывает.
+    """
+    assert relevance.is_zenit_relevant(title) is False
 
 
 # ---------- calculate_importance ----------
