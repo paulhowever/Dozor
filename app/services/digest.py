@@ -12,10 +12,22 @@ from app.core.config import settings
 from app.core.loader import bot
 from app.core.constants import get_source_emoji
 from app.services import relevance
+from app.services import dedup
 
 class DigestService:
     def __init__(self):
         self.log = logging.getLogger("DigestService")
+
+    async def _recent_titles(self, session, limit: int = 1000):
+        """
+        Заголовки для расчёта весов IDF.
+
+        Считать редкость по одной пачке дайджеста нельзя: в ней десятки
+        строк, и любое слово выглядит редким. Берём накопленную историю.
+        """
+        stmt = select(NewsItem.title).order_by(NewsItem.dt_detect_utc.desc()).limit(limit)
+        result = await session.execute(stmt)
+        return [row[0] for row in result.all()]
 
     async def cleanup_irrelevant_news(self):
         """Remove all non-Zenit news from database"""
@@ -78,6 +90,26 @@ class DigestService:
             
             scored_items.sort(key=lambda x: -x[1])
             
+            # Схлопываем дубли между источниками. Ссылки у них разные, поэтому
+            # уникальный url их не ловит: об одном трансфере пишут все сразу.
+            # Представителем группы становится первый, а список отсортирован по
+            # важности — то есть самая весомая формулировка события.
+            idf = dedup.build_idf(await self._recent_titles(session))
+            clusters = dedup.cluster(scored_items, idf, key=lambda triple: triple[0].title)
+            duplicates = {}
+            deduped = []
+            for group in clusters:
+                head = group[0]
+                deduped.append(head)
+                others = [it for it, _, _ in group[1:]]
+                if others:
+                    duplicates[head[0].id] = others
+            if len(deduped) < len(scored_items):
+                self.log.info(
+                    f"Dedup: {len(scored_items)} items collapsed into {len(deduped)} events"
+                )
+            scored_items = deduped
+
             # Apply limit - excess is dropped, but only marked as sent once the
             # digest actually goes out (see below). Marking it here would lose
             # those items for good if send_message failed.
@@ -120,7 +152,12 @@ class DigestService:
                     if len(clean_title) > 100:
                         clean_title = clean_title[:97] + "..."
                     
-                    lines.append(f"{prefix} <a href='{item.url}'>{clean_title}</a>")
+                    line = f"{prefix} <a href='{item.url}'>{clean_title}</a>"
+                    also = duplicates.get(item.id)
+                    if also:
+                        names = ", ".join(sorted({other.source for other in also}))
+                        line += f" <i>(также: {names})</i>"
+                    lines.append(line)
                 
                 lines.append("")
 
@@ -142,7 +179,8 @@ class DigestService:
                 self.log.error(f"Failed to send digest: {e}")
                 return
 
-            for item in sent_items + excess_items:
+            collapsed = [other for group in duplicates.values() for other in group]
+            for item in sent_items + excess_items + collapsed:
                 item.in_digest = True
 
             history = DigestHistory(items_count=len(sent_items))
