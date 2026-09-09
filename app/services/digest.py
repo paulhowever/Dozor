@@ -4,6 +4,7 @@ Uses RelevanceService for relevance checks and scoring.
 """
 import logging
 import time
+import pytz
 from datetime import datetime
 from sqlalchemy import select
 from app.core.database import async_session, NewsItem, DigestHistory
@@ -42,7 +43,6 @@ class DigestService:
 
     def is_night_mode(self) -> bool:
         """Check if current time is in night mode (01:00-08:00 MSK)"""
-        import pytz
         tz = pytz.timezone(settings.TZ)
         now = datetime.now(tz)
         return 1 <= now.hour < 8
@@ -86,29 +86,30 @@ class DigestService:
             
             scored_items.sort(key=lambda x: -x[1])
             
-            # Apply limit - if too many items, mark excess as sent
+            # Apply limit - excess is dropped, but only marked as sent once the
+            # digest actually goes out (see below). Marking it here would lose
+            # those items for good if send_message failed.
             max_items = settings.MAX_DIGEST_ITEMS
+            excess_items = []
             if len(scored_items) > max_items:
                 self.log.warning(f"Too many items ({len(scored_items)}), limiting to {max_items}")
-                excess_items = scored_items[max_items:]
+                excess_items = [item for item, _, _ in scored_items[max_items:]]
                 scored_items = scored_items[:max_items]
-                
-                # Mark excess items as already in digest
-                for item, _, _ in excess_items:
-                    item.in_digest = True
-                await session.commit()
-                self.log.info(f"Marked {len(excess_items)} excess items as sent")
 
             # Group by source
             groups = {}
             for item, score, prefix in scored_items:
                 groups.setdefault(item.source, []).append((item, score, prefix))
 
-            # Format message
+            # Format message. Window is derived from what actually goes out, and
+            # rendered in the configured timezone rather than the host's.
             lines = []
-            start_time = datetime.fromtimestamp(items[0].dt_pub_utc).strftime("%H:%M")
-            end_time = datetime.fromtimestamp(items[-1].dt_pub_utc).strftime("%H:%M")
-            
+            sent_items = [item for item, _, _ in scored_items]
+            tz = pytz.timezone(settings.TZ)
+            pub_times = sorted(item.dt_pub_utc for item in sent_items)
+            start_time = datetime.fromtimestamp(pub_times[0], tz).strftime("%H:%M")
+            end_time = datetime.fromtimestamp(pub_times[-1], tz).strftime("%H:%M")
+
             lines.append(f"📰 <b>Дайджест новостей о Зените</b> ({start_time} — {end_time})")
             lines.append("")
 
@@ -131,25 +132,32 @@ class DigestService:
                 
                 lines.append("")
 
-            lines.append(f"📊 Всего: {len(items)} новостей")
+            lines.append(f"📊 Всего: {len(sent_items)} новостей")
+            if excess_items:
+                lines.append(f"➕ Ещё {len(excess_items)} менее важных не поместились")
             lines.append(f"#Digest #Zenit")
 
             text = "\n".join(lines)
 
             try:
                 await bot.send_message(
-                    chat_id=settings.TELEGRAM_CHANNEL, 
-                    text=text, 
+                    chat_id=settings.TELEGRAM_CHANNEL,
+                    text=text,
                     disable_web_page_preview=True
                 )
-                
-                for item in items:
-                    item.in_digest = True
-                
-                history = DigestHistory(items_count=len(items))
-                session.add(history)
-                await session.commit()
-                
-                self.log.info(f"Digest sent with {len(items)} Zenit items.")
             except Exception as e:
+                # Nothing is marked as sent, so the next run retries these items.
                 self.log.error(f"Failed to send digest: {e}")
+                return
+
+            for item in sent_items + excess_items:
+                item.in_digest = True
+
+            history = DigestHistory(items_count=len(sent_items))
+            session.add(history)
+            await session.commit()
+
+            self.log.info(
+                f"Digest sent with {len(sent_items)} Zenit items "
+                f"({len(excess_items)} dropped as excess)."
+            )

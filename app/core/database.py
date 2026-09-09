@@ -1,6 +1,7 @@
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncAttrs
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy import String, Float, Integer, Boolean
+from pathlib import Path
 import time
 
 from app.core.config import settings
@@ -29,8 +30,14 @@ class DigestHistory(Base):
     dt_created: Mapped[float] = mapped_column(Float, default=time.time)
     items_count: Mapped[int] = mapped_column(Integer)
 
+# SQLite needs the directory to exist. On a fresh deploy (or an empty mounted
+# volume) data/ may be missing and the engine would fail with "unable to open
+# database file" only at the first query.
+DB_PATH = Path(settings.DATA_DIR) / "zenit.db"
+DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+
 engine = create_async_engine(
-    f"sqlite+aiosqlite:///{settings.DATA_DIR}/zenit.db",
+    f"sqlite+aiosqlite:///{DB_PATH.as_posix()}",
     echo=False,
 )
 async_session = async_sessionmaker(engine, expire_on_commit=False)
