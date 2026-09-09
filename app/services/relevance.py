@@ -47,14 +47,28 @@ def _analyzer():
 @lru_cache(maxsize=8192)
 def _lemma(word: str) -> frozenset:
     """
-    Все нормальные формы слова, а не только лучшая.
+    Все нормальные формы слова из ТЕКСТА.
 
     pymorphy3 не знает фамилий и на редких промахивается: для «Семаке» лучший
     разбор даёт «семаке» (score 0.06), а верный «семак» лежит третьим. По той
-    же причине «Венделом» превращалось в «вендело». Сравнение по множеству
-    форм возвращает такие заголовки в выборку.
+    же причине «Венделом» превращалось в «вендело». Поэтому со стороны текста
+    берём все формы.
     """
     return frozenset(p.normal_form for p in _analyzer().parse(word))
+
+
+@lru_cache(maxsize=8192)
+def _canonical(word: str) -> frozenset:
+    """
+    Одна форма слова из СЛОВАРЯ ключевиков.
+
+    Асимметрия намеренная. Ключевик человек пишет в начальной форме, и
+    разворачивать его во все разборы вредно: «гол» имеет низкоскоровый разбор
+    как краткое прилагательное «голый», после чего «голым составом» начинало
+    считаться важной новостью, а «Ростов» с формой «рост» превращал «рост
+    результативности» в упоминание чужого клуба.
+    """
+    return frozenset({_analyzer().parse(word)[0].normal_form})
 
 
 def lemmatize(text: str) -> tuple:
@@ -78,7 +92,7 @@ def lemmatize(text: str) -> tuple:
 @lru_cache(maxsize=4096)
 def _phrase(keyword: str) -> tuple:
     """A keyword as a lemma sequence — multi-word entries stay sequences."""
-    return lemmatize(keyword)
+    return tuple(_canonical(w) for w in _TOKEN_RE.findall(keyword.lower()))
 
 
 # Keyword sets change only when the caches above are reset, so their lemma form
