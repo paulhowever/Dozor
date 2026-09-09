@@ -80,8 +80,12 @@ def main():
     ap.add_argument("--out", default=None, help="куда писать (по умолчанию data/corpus/<дата>.jsonl)")
     args = ap.parse_args()
 
+    # Тот же файл, куда пишет боевой сборщик (app/services/corpus.py): сырое
+    # отдельно от размеченного. Размеченные выборки лежат рядом как
+    # labeled-<дата>.jsonl, и дописывать в них сырьё нельзя — однажды так уже
+    # затесались 33 строки без меток.
     out = args.out or os.path.join(
-        "data", "corpus", f"{datetime.now(timezone.utc):%Y-%m-%d}.jsonl"
+        "data", "corpus", f"auto-{datetime.now(timezone.utc):%Y-%m-%d}.jsonl"
     )
     os.makedirs(os.path.dirname(out), exist_ok=True)
 

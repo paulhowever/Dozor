@@ -1,12 +1,12 @@
 # Бейзлайн правил
 
-Замер от 9 сентября 2026 на корпусе `data/corpus/2026-09-09.jsonl` —
+Замер от 9 сентября 2026 на корпусе `data/corpus/labeled-2026-09-09.jsonl` —
 224 заголовка, собранные со всех шести источников за один прогон.
 
 Воспроизвести:
 
 ```bash
-.venv/bin/python scripts/evaluate.py data/corpus/2026-09-09.jsonl
+.venv/bin/python scripts/evaluate.py data/corpus/labeled-2026-09-09.jsonl
 ```
 
 ## Цифры

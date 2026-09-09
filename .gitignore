@@ -11,6 +11,10 @@ __pycache__/
 venv/
 .venv/
 
+# Сырой корпус из боевого потока: пересобирается сам, растёт каждый день.
+# Размеченные выборки лежат рядом как labeled-*.jsonl и версионируются.
+data/corpus/auto-*.jsonl
+
 # App runtime
 logs/
 data/zenit.db

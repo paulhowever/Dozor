@@ -1,0 +1,113 @@
+"""
+Сбор корпуса из боевого потока.
+
+Зачем. Бот выбрасывает нерелевантные заголовки, они не доходят до БД. Значит по
+его базе нельзя посчитать recall: там нет ни отрицательных примеров, ни
+пропусков фильтра. Без этого невозможно честно сказать, стало лучше или хуже
+после очередной правки — и тем более обучить модель.
+
+Поэтому пишем сюда всё, что видел парсер: и принятое, и отклонённое. Метки
+relevant/important остаются пустыми, их проставляют руками, а дальше файл
+годится и для scripts/evaluate.py, и для scripts/train_importance.py — формат
+тот же, что у ручного scripts/collect_corpus.py.
+
+Важно про дедупликацию. Проверка релевантности в save_items идёт РАНЬШЕ
+проверки дубликата по URL, поэтому отклонённый заголовок переоценивается
+каждый цикл опроса. Без собственной дедупликации одна новость попала бы в файл
+больше тысячи раз за сутки и перекосила бы любую метрику.
+"""
+import json
+import logging
+import os
+from datetime import datetime, timezone
+
+from app.core.config import settings
+
+log = logging.getLogger("CorpusRecorder")
+
+CORPUS_DIR = "data/corpus"
+
+# Дневной предел на случай, если источник начнёт отдавать мусор пачками.
+MAX_RECORDS_PER_DAY = 5000
+
+_seen_urls = set()
+_current_day = None
+_records_today = 0
+
+
+def _path_for(day: str) -> str:
+    return os.path.join(CORPUS_DIR, f"auto-{day}.jsonl")
+
+
+def _rollover(day: str):
+    """
+    Переключиться на файл нового дня и вспомнить, что в нём уже записано.
+
+    Перечитывание нужно после перезапуска бота: иначе он заново запишет всё,
+    что уже собрал сегодня.
+    """
+    global _seen_urls, _current_day, _records_today
+    _current_day = day
+    _seen_urls = set()
+    _records_today = 0
+
+    path = _path_for(day)
+    if not os.path.exists(path):
+        return
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    _seen_urls.add(json.loads(line)["url"])
+        _records_today = len(_seen_urls)
+    except Exception as e:
+        log.error(f"Failed to read {path}, corpus may get duplicates: {e}")
+
+
+def reset():
+    """Сбросить состояние — для тестов."""
+    global _seen_urls, _current_day, _records_today
+    _seen_urls, _current_day, _records_today = set(), None, 0
+
+
+def record(source: str, url: str, title: str, published: datetime = None):
+    """
+    Записать заголовок в корпус за сегодня, если он там ещё не был.
+
+    Никогда не бросает: сбор данных не должен мешать боту сохранять новости.
+    """
+    global _records_today
+
+    if not settings.ENABLE_CORPUS_RECORDING:
+        return
+    if not url or not title:
+        return
+
+    try:
+        day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        if day != _current_day:
+            _rollover(day)
+
+        if url in _seen_urls:
+            return
+        if _records_today >= MAX_RECORDS_PER_DAY:
+            return
+
+        row = {
+            "source": source,
+            "url": url,
+            "title": title,
+            "published": (published or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(),
+            # Проставляются руками: true / false.
+            "relevant": None,
+            "important": None,
+        }
+        os.makedirs(CORPUS_DIR, exist_ok=True)
+        with open(_path_for(day), "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+        _seen_urls.add(url)
+        _records_today += 1
+    except Exception as e:
+        log.error(f"Failed to record a corpus row: {e}")

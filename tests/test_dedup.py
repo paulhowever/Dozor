@@ -12,7 +12,7 @@ import pytest
 
 from app.services import dedup
 
-# Реальные заголовки из корпуса data/corpus/2026-09-09.jsonl
+# Реальные заголовки из корпуса data/corpus/labeled-2026-09-09.jsonl
 DUPLICATES = [
     ("РФС снял с «Ростова» трансферный бан («РБ Спорт»)",
      "РФС снял трансферный бан с «Ростова» — «РБ Спорт»"),
@@ -39,7 +39,7 @@ ALL_TITLES = [t for pair in DUPLICATES + NOT_DUPLICATES for t in pair]
 # Веса IDF имеют смысл только на достаточной истории: на десятке заголовков
 # «лига чемпионов» выглядит редким словом. Берём настоящий корпус — так же,
 # как в проде, где веса считаются по накопленным новостям.
-CORPUS_PATH = Path(__file__).resolve().parent.parent / "data" / "corpus" / "2026-09-09.jsonl"
+CORPUS_PATH = Path(__file__).resolve().parent.parent / "data" / "corpus" / "labeled-2026-09-09.jsonl"
 
 
 def _corpus_titles():

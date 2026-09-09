@@ -49,6 +49,11 @@ class Settings(BaseSettings):
     # Instant Alerts
     ENABLE_INSTANT_ALERTS: bool = True
 
+    # Записывать увиденные заголовки в data/corpus/auto-<дата>.jsonl.
+    # Нужно для замеров: по БД recall не посчитать, туда попадает только то,
+    # что прошло фильтр.
+    ENABLE_CORPUS_RECORDING: bool = True
+
     # Markers
     MARKERS_MEN_FILE: str = "data/players_men.txt"
     MARKERS_WOMEN_FILE: str = "data/players_women.txt"

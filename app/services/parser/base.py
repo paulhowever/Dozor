@@ -12,6 +12,7 @@ from app.core.config import settings
 from app.core.utils import normalize_url
 from app.services import relevance
 from app.services import importance
+from app.services import corpus
 from app.services.alerts import alert_service
 
 # Sources whose existing backlog has already been ingested by this process.
@@ -101,6 +102,11 @@ class BaseParser(ABC):
                 if self.is_news_too_old(dt):
                     skipped_old += 1
                     continue
+
+                # В корпус попадает всё, что дошло сюда, — и то, что фильтр
+                # сейчас отбросит. Иначе в выборке не будет пропусков и recall
+                # посчитать нечем. Сборщик сам дедуплицирует по URL.
+                corpus.record(source, normalized_link, title, dt)
 
                 # Check Zenit relevance
                 if not relevance.is_zenit_relevant(title):
