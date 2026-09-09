@@ -1,5 +1,6 @@
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+from collections import Counter
 from app.core.config import settings
 from app.services.parser.championat import ChampionatParser
 from app.services.parser.sportexpress import SportExpressParser
@@ -12,10 +13,40 @@ import logging
 scheduler = AsyncIOScheduler(timezone=settings.TZ)
 log = logging.getLogger("Scheduler")
 
+# Consecutive polls that returned nothing, per source. A working source always
+# returns something (its listing page is never empty), so a growing counter here
+# means the source is broken — a dead feed URL, a 403, changed markup. Without
+# this a source can stay silent for months and look exactly like quiet news.
+_empty_polls = Counter()
+
+# How many empty polls in a row before we shout about it.
+EMPTY_POLL_THRESHOLD = 5
+
+
+def source_health() -> dict:
+    """Sources that returned nothing recently, as {source: consecutive empty polls}."""
+    return {source: n for source, n in _empty_polls.items() if n}
+
+
 async def run_parser(parser_cls, source_name):
     parser = parser_cls()
     log.info(f"Starting poll for {source_name}")
     items = await parser.poll()
+
+    if items:
+        missed = _empty_polls.pop(source_name, 0)
+        if missed >= EMPTY_POLL_THRESHOLD:
+            log.info(f"{source_name} is back: got {len(items)} items after {missed} empty polls")
+    else:
+        _empty_polls[source_name] += 1
+        missed = _empty_polls[source_name]
+        # Shout at the threshold, then once per threshold, so logs stay readable.
+        if missed >= EMPTY_POLL_THRESHOLD and missed % EMPTY_POLL_THRESHOLD == 0:
+            log.error(
+                f"{source_name} returned nothing {missed} polls in a row — "
+                f"the source is most likely broken (dead URL, 403 or changed markup)"
+            )
+
     await parser.save_items(source_name, items)
 
 async def morning_digest():

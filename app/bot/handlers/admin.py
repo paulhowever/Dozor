@@ -5,6 +5,7 @@ from app.core.config import settings
 from app.core.constants import get_source_emoji
 from app.services.digest import DigestService
 from app.services import relevance
+from app.services.scheduler import source_health
 from app.core.database import async_session, NewsItem, DigestHistory
 from sqlalchemy import select, func
 import time
@@ -69,6 +70,15 @@ async def build_admin_panel() -> tuple[str, InlineKeyboardMarkup]:
         f"  {get_source_emoji(source)} {source}: {count}\n"
         for source, count in sources_stats.items()
     )
+
+    # Молчащий источник по статистике неотличим от затишья в новостях —
+    # показываем его отдельно, иначе поломку замечают спустя месяцы.
+    silent = source_health()
+    if silent:
+        sources_text += "\n⚠️ <b>Молчат:</b>\n" + "".join(
+            f"  {get_source_emoji(source)} {source}: {n} пустых опросов подряд\n"
+            for source, n in sorted(silent.items(), key=lambda kv: -kv[1])
+        )
     text = (
         f"🔧 <b>Панель администратора</b>\n\n"
         f"📊 <b>Статистика:</b>\n"
