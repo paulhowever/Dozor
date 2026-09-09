@@ -39,6 +39,8 @@ def setup_logging():
 
 async def on_startup():
     logging.info("Starting Zenit Watcher v2...")
+    if not settings.ADMIN_IDS:
+        logging.warning("ADMIN_IDS is empty — /admin will not work. Set ADMIN_IDS in .env (e.g. 123456789).")
     await init_db()
     setup_scheduler()
     logging.info("Scheduler started.")
