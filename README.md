@@ -1,1 +1,126 @@
-# dozor
+# Zenit Watcher
+
+Telegram-бот, который следит за новостями о ФК «Зенит»: собирает их из
+нескольких источников, отсеивает нерелевантное, шлёт мгновенные алерты по
+важному и периодические дайджесты в канал.
+
+## Как это работает
+
+```
+парсеры  →  релевантность  →  SQLite  →  дайджест каждые N минут  →  канал
+(5 шт.)     (ключевики,       (дедуп       + мгновенный алерт
+             блоклист)         по URL)       для важного
+```
+
+1. **Парсеры** опрашивают источники по расписанию: Championat (RSS),
+   SportExpress (через `curl_cffi` — обход Cloudflare), Sportsdaily, Sovsport
+   (HTML) и X/Twitter (API, опционально).
+2. **Релевантность** (`app/services/relevance.py`) решает две отдельные вещи:
+   *относится ли новость к Зениту* (ключевики + блоклист) и *насколько она
+   важна* (0–4). Порог алерта — 3.
+3. **Дедупликация** — по нормализованному URL (без utm-меток, якорей и слеша
+   на конце), поле `url` уникально в БД.
+4. **Дайджест** собирается раз в `DIGEST_WINDOW_MINUTES`, ночью (01:00–08:00)
+   не отправляется — накопленное уходит утренним дайджестом в
+   `MORNING_DIGEST_HOUR`.
+
+## Требования
+
+- Python 3.11+
+- Telegram-бот и канал, куда он может писать
+
+## Запуск локально
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+cp .env.example .env      # заполнить BOT_TOKEN и TELEGRAM_CHANNEL
+python -m app.main
+```
+
+Минимальный `.env`:
+
+```
+BOT_TOKEN=<токен от @BotFather>
+TELEGRAM_CHANNEL=@your_channel
+ADMIN_IDS=123456789
+```
+
+`.env` в git не хранится. Без `ADMIN_IDS` команда `/admin` работать не будет —
+бот предупредит об этом в логе при старте.
+
+## Запуск в Docker
+
+```bash
+docker build -t zenit-watcher .
+docker run --env-file .env -v "$PWD/data:/app/data" zenit-watcher
+```
+
+Том на `/app/data` обязателен — там лежит SQLite-база `zenit.db`.
+Если задана переменная `PORT`, поднимается health-check сервер на `/` и
+`/health`; без неё бот работает без HTTP-сервера.
+
+## Тесты
+
+```bash
+pip install -e ".[dev]"
+pytest
+```
+
+Покрыты нормализация URL и сервис релевантности — то, от чего зависят
+дедупликация и решение «слать алерт или нет».
+
+## Структура
+
+```
+app/
+  main.py              точка входа: логи, БД, роутеры, планировщик, polling
+  core/
+    config.py          настройки через pydantic-settings (.env)
+    database.py        модели NewsItem / DigestHistory, async-движок
+    constants.py       эмодзи источников
+    utils.py           normalize_url
+    server.py          health-check на aiohttp
+    loader.py          bot и dispatcher
+  services/
+    relevance.py       релевантность и скоринг важности — ядро логики
+    digest.py          сборка и отправка дайджеста
+    alerts.py          мгновенные алерты
+    scheduler.py       APScheduler: парсеры, дайджест, утренний крон
+    parser/            BaseParser + 5 источников
+  bot/handlers/        /start и /admin
+data/                  ключевики, блоклист, БД
+tests/                 pytest
+```
+
+## Настройка фильтрации
+
+| Файл | Что содержит |
+|---|---|
+| `data/markers_extra.txt` | маркеры принадлежности: клуб, стадион, тренеры, хэштеги |
+| `data/players_men.txt`, `players_women.txt` | фамилии игроков |
+| `data/importance_extra.txt` | слова, делающие новость **важной** (события) |
+| `data/blocklist.txt` | стоп-слова: другие виды спорта и т.п. |
+
+⚠️ Не смешивайте маркеры принадлежности со словами важности: если «зенит»
+попадёт в `importance_extra.txt`, важной станет каждая новость и мгновенные
+алерты потеряют смысл.
+
+Сравнение идёт по подстроке без учёта регистра, поэтому склонения нужно
+добавлять отдельными строками («хоккей» не покрывает «хоккею»).
+
+## Как добавить источник
+
+1. Создать `app/services/parser/<name>.py` с наследником `BaseParser` и
+   методом `poll()`, возвращающим `list[(link, title, dt_utc)]`.
+2. Зарегистрировать в `app/services/scheduler.py` с флагом `ENABLE_*` и
+   интервалом в `app/core/config.py`.
+3. Добавить эмодзи в `SOURCE_EMOJI_MAP` (`app/core/constants.py`).
+
+Фильтрация, дедупликация и алерты уже в `BaseParser.save_items()` — их
+переопределять не нужно.
+
+## Переменные окружения
+
+Полный список с комментариями — в [`.env.example`](.env.example).
+Обязательны только `BOT_TOKEN` и `TELEGRAM_CHANNEL`.
