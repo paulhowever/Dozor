@@ -26,6 +26,11 @@ _BASE_IMPORTANCE_KEYWORDS = {
 # Additional files
 BLOCKLIST_FILE = "data/blocklist.txt"
 
+# Optional user-supplied importance words (one per line, '#' for comments).
+# Must contain only words that make a news item *important* — never club names,
+# player names or other identity markers, see get_importance_keywords().
+IMPORTANCE_EXTRA_FILE = "data/importance_extra.txt"
+
 # ============== CACHES ==============
 
 _zenit_keywords_cache = None
@@ -83,13 +88,21 @@ def get_player_names() -> set:
     return _player_names_cache
 
 def get_importance_keywords() -> set:
-    """Get importance keywords - base + loaded from markers_extra.txt (cached)"""
+    """
+    Get importance keywords - base + optional data/importance_extra.txt (cached).
+
+    NOTE: markers_extra.txt is deliberately NOT loaded here. It holds identity
+    markers ("зенит", "газпром арена", "семак"), so mixing it in made every
+    Zenit headline score 4 and fire an instant "СРОЧНО!" alert — even
+    "Зенит рассказал о погоде". Importance must be a separate signal from
+    relevance, otherwise calculate_importance() cannot rank anything.
+    """
     global _importance_keywords_cache
     if _importance_keywords_cache is None:
         _importance_keywords_cache = _BASE_IMPORTANCE_KEYWORDS.copy()
-        # Also load from extra file (it contains importance keywords too)
-        extra = _load_from_files([settings.MARKERS_EXTRA_FILE], min_length=2)
-        _importance_keywords_cache.update(extra)
+        _importance_keywords_cache.update(
+            _load_from_files([IMPORTANCE_EXTRA_FILE], min_length=2)
+        )
     return _importance_keywords_cache
 
 # ============== RELEVANCE CHECKS ==============
