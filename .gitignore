@@ -1,0 +1,16 @@
+# Local env (tokens, secrets) — never commit
+.env
+.env.local
+*.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+venv/
+.venv/
+
+# App runtime
+logs/
+data/zenit.db
