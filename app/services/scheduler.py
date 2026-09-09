@@ -1,6 +1,7 @@
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from collections import Counter
+from datetime import datetime
 from app.core.config import settings
 from app.services.parser.championat import ChampionatParser
 from app.services.parser.sportexpress import SportExpressParser
@@ -12,7 +13,17 @@ from app.services.parser.x_collector import XParser
 from app.services.digest import DigestService
 import logging
 
-scheduler = AsyncIOScheduler(timezone=settings.TZ)
+# coalesce: если бот стоял, не догонять пропущенные запуски пачкой — хватит
+#   одного, новости всё равно берутся из свежей выдачи источника.
+# misfire_grace_time: запуск, опоздавший больше чем на это, отменяется, а не
+#   выполняется невпопад.
+# max_instances: два одновременных опроса одного источника ловили бы друг у
+#   друга дубликаты; по умолчанию APScheduler молча пропускал такой запуск,
+#   теперь это хотя бы видно в логах как предупреждение библиотеки.
+scheduler = AsyncIOScheduler(
+    timezone=settings.TZ,
+    job_defaults={"coalesce": True, "misfire_grace_time": 30, "max_instances": 1},
+)
 log = logging.getLogger("Scheduler")
 
 # Consecutive polls that returned nothing, per source. A working source always
@@ -60,25 +71,25 @@ async def morning_digest():
 def setup_scheduler():
     # Parsers (interval-based)
     if settings.ENABLE_CHAMPIONAT:
-        scheduler.add_job(run_parser, "interval", seconds=settings.CHAMPIONAT_INTERVAL, args=[ChampionatParser, "Championat"])
+        scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(), seconds=settings.CHAMPIONAT_INTERVAL, args=[ChampionatParser, "Championat"])
     
     if settings.ENABLE_SPORTEXPRESS:
-        scheduler.add_job(run_parser, "interval", seconds=settings.SPORTEXPRESS_INTERVAL, args=[SportExpressParser, "SportExpress"])
+        scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(), seconds=settings.SPORTEXPRESS_INTERVAL, args=[SportExpressParser, "SportExpress"])
     
     if settings.ENABLE_SPORTSDAILY:
-        scheduler.add_job(run_parser, "interval", seconds=settings.SPORTSDAILY_INTERVAL, args=[SportsdailyParser, "Sportsdaily"])
+        scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(), seconds=settings.SPORTSDAILY_INTERVAL, args=[SportsdailyParser, "Sportsdaily"])
     
     if settings.ENABLE_SOVSPORT:
-        scheduler.add_job(run_parser, "interval", seconds=settings.SOVSPORT_INTERVAL, args=[SovsportParser, "Sovsport"])
+        scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(), seconds=settings.SOVSPORT_INTERVAL, args=[SovsportParser, "Sovsport"])
         
     if settings.ENABLE_SPORTSRU:
-        scheduler.add_job(run_parser, "interval", seconds=settings.SPORTSRU_INTERVAL, args=[SportsRuParser, "SportsRu"])
+        scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(), seconds=settings.SPORTSRU_INTERVAL, args=[SportsRuParser, "SportsRu"])
 
     if settings.ENABLE_SPORT24:
-        scheduler.add_job(run_parser, "interval", seconds=settings.SPORT24_INTERVAL, args=[Sport24Parser, "Sport24"])
+        scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(), seconds=settings.SPORT24_INTERVAL, args=[Sport24Parser, "Sport24"])
 
     if settings.X_BEARER:
-        scheduler.add_job(run_parser, "interval", seconds=settings.X_INTERVAL, args=[XParser, "X"])
+        scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(), seconds=settings.X_INTERVAL, args=[XParser, "X"])
 
     # Regular digest (interval)
     digest_service = DigestService()

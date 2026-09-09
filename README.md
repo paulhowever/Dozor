@@ -33,6 +33,17 @@ Telegram-бот, который следит за новостями о ФК «�
 ## Запуск локально
 
 ```bash
+./start.sh
+```
+
+Скрипт сам создаёт окружение, доставляет зависимости (только если
+`requirements.txt` менялся) и проверяет `.env` — при первом запуске создаст его
+из примера и скажет, что заполнить. Остановка — `Ctrl+C`, бот гасит планировщик
+и закрывает соединения сам.
+
+Если хочется вручную:
+
+```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env      # заполнить BOT_TOKEN и TELEGRAM_CHANNEL
