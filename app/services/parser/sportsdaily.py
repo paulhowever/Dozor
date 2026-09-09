@@ -1,13 +1,21 @@
+import re
 import httpx
+import pytz
 from datetime import datetime, timezone
 from selectolax.parser import HTMLParser
+from app.core.config import settings
 from app.services.parser.base import BaseParser
 
 
 class SportsdailyParser(BaseParser):
     """
     Sportsdaily.ru HTML parser.
-    Parses football news from the main football section.
+
+    Each article is an <a class="articleCard_articleCard__*"> holding the title
+    and the publication time in separate nodes. Reading them separately matters:
+    taking the anchor's whole text glues title, time and section together
+    ("...что известно\n17:30 · 07.09.2026Футбол"), and that glued string used to
+    be stored as the news title and matched against the keyword lists.
     """
     BASE_URL = "https://www.sportsdaily.ru"
 
@@ -22,33 +30,87 @@ class SportsdailyParser(BaseParser):
         "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
     }
 
+    # "17:30 · 07.09.2026" — local Moscow time, no timezone in the markup.
+    DATE_RE = re.compile(r"(\d{1,2}):(\d{2})\s*[·•]\s*(\d{1,2})\.(\d{1,2})\.(\d{4})")
+
+    # The listing mixes two card layouts: a large one with a cover image, whose
+    # title sits in .articleCardTitle and which also shows the publication time,
+    # and a compact text-only one with the title in .articleCardTextTitle and no
+    # date at all.
+    TITLE_SELECTORS = (
+        "div[class*='articleCardTextTitle']",
+        "div[class*='articleCardTitle']",
+    )
+
+    def _extract_title(self, card) -> str:
+        for selector in self.TITLE_SELECTORS:
+            node = card.css_first(selector)
+            if node:
+                title = (node.text() or "").strip()
+                if title:
+                    return title
+
+        # The cover image repeats the title as its alt text.
+        img = card.css_first("img[alt]")
+        if img:
+            title = (img.attributes.get("alt") or "").strip()
+            if title:
+                return title
+
+        # Last resort: the anchor's own text, with the trailing
+        # "17:30 · 07.09.2026Футбол" tail cut off.
+        return self.DATE_RE.split((card.text() or "").strip())[0].strip()
+
+    def _parse_published(self, text: str):
+        """Return the publication moment in UTC, or None if it is not there."""
+        m = self.DATE_RE.search(text or "")
+        if not m:
+            return None
+        hh, mm, day, month, year = (int(g) for g in m.groups())
+        try:
+            naive = datetime(year, month, day, hh, mm)
+        except ValueError:
+            return None
+        return pytz.timezone(settings.TZ).localize(naive).astimezone(timezone.utc)
+
     async def poll(self):
         items = []
+        undated = 0
         async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
             for url in self.URLS:
                 try:
                     r = await client.get(url, headers=self.HEADERS)
                     r.raise_for_status()
-                    
+
                     html = HTMLParser(r.text)
-                    
-                    # Find article links - sportsdaily uses various link structures
-                    for a in html.css("a[href*='/articles/'], a[href*='/news/']"):
-                        href = a.attributes.get("href", "")
-                        title = (a.text() or "").strip()
-                        
-                        if not href or not title:
+
+                    # Article cards only — this also drops the navigation links
+                    # that the old length-based heuristic had to guess away.
+                    for card in html.css("a[class*='articleCard_articleCard']"):
+                        href = card.attributes.get("href", "")
+                        if not href:
                             continue
-                        if len(title) < 15:  # Skip navigation links
+
+                        title = self._extract_title(card)
+                        if len(title) < 15:
                             continue
-                        
+
+                        info = card.css_first("div[class*='articleCardInfoBottom']")
+                        dt = self._parse_published(info.text() if info else "")
+                        if dt is None:
+                            undated += 1
+                            dt = datetime.now(timezone.utc)
+
                         href = self._norm(href)
                         if "sportsdaily.ru" not in href:
                             continue
-                        
-                        items.append((href, title, datetime.now(timezone.utc)))
-                        
+
+                        items.append((href, title, dt))
+
                 except Exception as e:
                     self.log.error(f"Error polling Sportsdaily ({url}): {e}")
+
+        if undated:
+            self.log.info(f"Sportsdaily: {undated} items without a parsable date, fell back to now()")
 
         return self._dedupe(items)
