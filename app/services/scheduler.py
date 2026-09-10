@@ -1,7 +1,9 @@
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
+import asyncio
 from collections import Counter
 from datetime import datetime
+from zoneinfo import ZoneInfo
 from app.core.config import settings
 from app.services.parser.championat import ChampionatParser
 from app.services.parser.sportexpress import SportExpressParser
@@ -41,7 +43,38 @@ def source_health() -> dict:
     return {source: n for source, n in _empty_polls.items() if n}
 
 
+# Опросы, выполняющиеся прямо сейчас. Нужны при остановке: у AsyncIOScheduler
+# shutdown(wait=True) — пустышка, в исходниках APScheduler так и написано
+# («There is no way to honor wait=True without converting this method into a
+# coroutine method»), и вместо ожидания он ОТМЕНЯЕТ корутину. А отмена опасна
+# в конкретном месте: save_items сначала коммитит новости, и только потом, уже
+# вне сессии, рассылает алерты. Отмена между этими шагами оставила бы новость
+# в базе с is_strict=True, но без отправленного алерта — навсегда.
+_running_polls = set()
+
+
+async def wait_for_polls(timeout: float = 20.0):
+    """Дождаться опросов, начатых до остановки. По таймауту — сдаться."""
+    pending = set(_running_polls)
+    if not pending:
+        return
+    log.info(f"Waiting for {len(pending)} poll(s) in flight...")
+    _, still_running = await asyncio.wait(pending, timeout=timeout)
+    if still_running:
+        log.warning(f"{len(still_running)} poll(s) did not finish in {timeout}s, dropping them")
+
+
 async def run_parser(parser_cls, source_name):
+    task = asyncio.current_task()
+    if task is not None:
+        _running_polls.add(task)
+    try:
+        await _poll_and_save(parser_cls, source_name)
+    finally:
+        _running_polls.discard(task)
+
+
+async def _poll_and_save(parser_cls, source_name):
     parser = parser_cls()
     log.info(f"Starting poll for {source_name}")
     items = await parser.poll()
@@ -71,25 +104,25 @@ async def morning_digest():
 def setup_scheduler():
     # Parsers (interval-based)
     if settings.ENABLE_CHAMPIONAT:
-        scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(), seconds=settings.CHAMPIONAT_INTERVAL, args=[ChampionatParser, "Championat"])
+        scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(ZoneInfo(settings.TZ)), seconds=settings.CHAMPIONAT_INTERVAL, args=[ChampionatParser, "Championat"])
     
     if settings.ENABLE_SPORTEXPRESS:
-        scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(), seconds=settings.SPORTEXPRESS_INTERVAL, args=[SportExpressParser, "SportExpress"])
+        scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(ZoneInfo(settings.TZ)), seconds=settings.SPORTEXPRESS_INTERVAL, args=[SportExpressParser, "SportExpress"])
     
     if settings.ENABLE_SPORTSDAILY:
-        scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(), seconds=settings.SPORTSDAILY_INTERVAL, args=[SportsdailyParser, "Sportsdaily"])
+        scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(ZoneInfo(settings.TZ)), seconds=settings.SPORTSDAILY_INTERVAL, args=[SportsdailyParser, "Sportsdaily"])
     
     if settings.ENABLE_SOVSPORT:
-        scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(), seconds=settings.SOVSPORT_INTERVAL, args=[SovsportParser, "Sovsport"])
+        scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(ZoneInfo(settings.TZ)), seconds=settings.SOVSPORT_INTERVAL, args=[SovsportParser, "Sovsport"])
         
     if settings.ENABLE_SPORTSRU:
-        scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(), seconds=settings.SPORTSRU_INTERVAL, args=[SportsRuParser, "SportsRu"])
+        scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(ZoneInfo(settings.TZ)), seconds=settings.SPORTSRU_INTERVAL, args=[SportsRuParser, "SportsRu"])
 
     if settings.ENABLE_SPORT24:
-        scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(), seconds=settings.SPORT24_INTERVAL, args=[Sport24Parser, "Sport24"])
+        scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(ZoneInfo(settings.TZ)), seconds=settings.SPORT24_INTERVAL, args=[Sport24Parser, "Sport24"])
 
     if settings.X_BEARER:
-        scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(), seconds=settings.X_INTERVAL, args=[XParser, "X"])
+        scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(ZoneInfo(settings.TZ)), seconds=settings.X_INTERVAL, args=[XParser, "X"])
 
     # Regular digest (interval)
     digest_service = DigestService()

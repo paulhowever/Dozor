@@ -38,18 +38,42 @@ if [ ! -f .env ]; then
     die "Создал .env из примера. Впишите BOT_TOKEN и TELEGRAM_CHANNEL и запустите снова."
 fi
 
-missing=""
-for key in BOT_TOKEN TELEGRAM_CHANNEL; do
-    value="$(grep -E "^${key}=" .env | head -1 | cut -d= -f2- || true)"
-    [ -z "$value" ] && missing="$missing $key"
-done
-[ -n "$missing" ] && die "В .env не заполнено:$missing"
+# Разбираем .env тем же кодом, что и приложение. Ручной grep обходился
+# кавычками (TELEGRAM_CHANNEL="https://t.me/x" не ловился как ссылка) и
+# спотыкался о пробелы вокруг «=».
+env_check="$("$PYTHON" - <<'PY'
+from dotenv import dotenv_values
 
-if grep -qE '^TELEGRAM_CHANNEL=https?://' .env; then
-    die "TELEGRAM_CHANNEL должен быть вида @channel или числовой chat_id, а не ссылка."
-fi
+values = dotenv_values(".env")
+problems, warnings = [], []
 
-grep -qE '^ADMIN_IDS=.+' .env || warn "ADMIN_IDS пуст — команда /admin работать не будет."
+for key in ("BOT_TOKEN", "TELEGRAM_CHANNEL"):
+    if not (values.get(key) or "").strip():
+        problems.append(f"В .env не заполнено: {key}")
+
+channel = (values.get("TELEGRAM_CHANNEL") or "").strip()
+if channel.startswith(("http://", "https://", "t.me/")):
+    problems.append(
+        "TELEGRAM_CHANNEL должен быть вида @channel или числовой chat_id, а не ссылка."
+    )
+
+if not (values.get("ADMIN_IDS") or "").strip():
+    warnings.append("ADMIN_IDS пуст — команда /admin работать не будет.")
+
+for line in warnings:
+    print(f"WARN {line}")
+for line in problems:
+    print(f"FAIL {line}")
+PY
+)"
+
+# `|| true` обязателен: без совпадений grep возвращает 1, а set -e тогда молча
+# убивает скрипт — причём ровно до того, как будет напечатана сама ошибка.
+warnings="$(printf '%s\n' "$env_check" | grep '^WARN ' | sed 's/^WARN //' || true)"
+[ -n "$warnings" ] && warn "$warnings"
+
+failures="$(printf '%s\n' "$env_check" | grep '^FAIL ' | sed 's/^FAIL //' || true)"
+[ -n "$failures" ] && die "$failures"
 
 # --- запуск ------------------------------------------------------------------
 say "Запускаю Zenit Watcher. Остановить — Ctrl+C."

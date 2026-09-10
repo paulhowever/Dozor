@@ -68,6 +68,67 @@ def test_sources_are_tracked_independently():
     assert scheduler.source_health() == {"Dead": 2}
 
 
+# ---------- ожидание опросов при остановке ----------
+
+class _Slow:
+    """Опрос, который успевает сохранить новости, но не мгновенно."""
+    finished = False
+
+    async def poll(self):
+        await asyncio.sleep(0.3)
+        return []
+
+    async def save_items(self, source, items):
+        type(self).finished = True
+
+
+def test_wait_for_polls_waits_for_an_inflight_poll():
+    """
+    Регрессия: shutdown(wait=True) у AsyncIOScheduler ничего не ждёт, а
+    отменяет корутину — в исходниках APScheduler так и написано. Отмена посреди
+    save_items оставила бы новость в базе без отправленного алерта, потому что
+    алерты рассылаются уже после коммита.
+    """
+    _Slow.finished = False
+
+    async def scenario():
+        task = asyncio.create_task(scheduler.run_parser(_Slow, "Slow"))
+        await asyncio.sleep(0.05)          # даём опросу начаться
+        assert not _Slow.finished, "иначе тест ничего не проверяет"
+        await scheduler.wait_for_polls(timeout=5)
+        return task
+
+    task = asyncio.run(scenario())
+    assert _Slow.finished, "опрос обязан был доработать до конца"
+    assert task.done()
+
+
+def test_wait_for_polls_returns_at_once_when_idle():
+    _run(scheduler.wait_for_polls(timeout=5))
+
+
+def test_wait_for_polls_gives_up_on_timeout(caplog):
+    """Зависший источник не должен держать остановку бесконечно."""
+    class _Hanging:
+        async def poll(self):
+            await asyncio.sleep(30)
+            return []
+
+        async def save_items(self, source, items):
+            pass
+
+    async def scenario():
+        task = asyncio.create_task(scheduler.run_parser(_Hanging, "Hanging"))
+        await asyncio.sleep(0.05)
+        with caplog.at_level(logging.WARNING, logger="Scheduler"):
+            await scheduler.wait_for_polls(timeout=0.2)
+        task.cancel()
+        return caplog.records
+
+    records = asyncio.run(scenario())
+    assert any("did not finish" in r.message for r in records)
+
+
 def test_escalates_only_at_threshold(caplog):
     """Ругаемся на пороге, а не на каждом пустом опросе — иначе лог зашумится."""
     with caplog.at_level(logging.ERROR, logger="Scheduler"):

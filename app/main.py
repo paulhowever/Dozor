@@ -5,7 +5,7 @@ from logging.handlers import RotatingFileHandler
 from app.core.config import settings
 from app.core.loader import bot, dp
 from app.core.database import init_db, engine
-from app.services.scheduler import setup_scheduler, scheduler
+from app.services.scheduler import setup_scheduler, scheduler, wait_for_polls
 from app.bot.handlers import admin, start
 from app.core.server import start_server
 
@@ -56,9 +56,14 @@ async def on_shutdown():
     logging.info("Shutting down...")
 
     if scheduler.running:
-        # wait=True: даём доработать уже начатому опросу источника, иначе
-        # его новости сохранятся, а алерты по ним не уйдут.
-        scheduler.shutdown(wait=True)
+        # Порядок важен. shutdown(wait=True) у AsyncIOScheduler НЕ ждёт, а
+        # отменяет корутину — это прямо написано в исходниках APScheduler.
+        # Отмена посреди save_items оставила бы новость в базе без алерта:
+        # алерты рассылаются уже после коммита. Поэтому сначала запрещаем
+        # новые запуски, потом даём доработать начатым, и только затем гасим.
+        scheduler.pause()
+        await wait_for_polls()
+        scheduler.shutdown(wait=False)
         logging.info("Scheduler stopped.")
 
     try:
@@ -92,7 +97,13 @@ async def main():
         await bot.delete_webhook(drop_pending_updates=True)
         await dp.start_polling(bot)
     finally:
-        await on_shutdown()
+        # Общий предел на завершение: второй Ctrl+C здесь уже не сработает —
+        # aiogram подменяет обработчик SIGINT и не снимает его, поэтому
+        # зависший шаг иначе оставил бы процесс живым до kill -9.
+        try:
+            await asyncio.wait_for(on_shutdown(), timeout=45)
+        except asyncio.TimeoutError:
+            logging.error("Shutdown timed out, exiting anyway.")
 
 if __name__ == "__main__":
     try:
