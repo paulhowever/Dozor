@@ -154,5 +154,11 @@ class BaseParser(ABC):
         for title, url in pending_alerts:
             await alert_service.send_alert(source, title, url)
 
-        if saved_count > 0 or skipped_irrelevant > 0 or skipped_old > 0:
-            self.log.info(f"Parser {source}: saved={saved_count}, old={skipped_old}, irrelevant={skipped_irrelevant}, duplicates={skipped_duplicate}")
+        # Итог цикла интересен, только когда что-то изменилось. «saved=0» шесть
+        # раз в минуту — это 8600 строк в сутки, в которых тонет всё остальное.
+        summary = (f"Parser {source}: saved={saved_count}, old={skipped_old}, "
+                   f"irrelevant={skipped_irrelevant}, duplicates={skipped_duplicate}")
+        if saved_count:
+            self.log.info(summary)
+        else:
+            self.log.debug(summary)

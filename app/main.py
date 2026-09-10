@@ -36,6 +36,14 @@ def setup_logging():
     file_handler.setFormatter(logging.Formatter(log_format))
     root_logger.addHandler(file_handler)
 
+    # httpx пишет строку на каждый запрос, APScheduler — на каждую отработавшую
+    # джобу. При шести источниках раз в минуту это 40% лога и ~1.4 МБ в сутки
+    # чистого шума: полезные строки в нём тонут, а ротация (5 МБ × 4) съедает
+    # историю за неделю вместо десяти дней. Ошибки этих библиотек по-прежнему
+    # видны — приглушается только INFO.
+    for noisy in ("httpx", "httpcore", "apscheduler"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+
 
 async def on_startup():
     logging.info("Starting Zenit Watcher v2...")

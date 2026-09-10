@@ -30,6 +30,10 @@ class SportsdailyParser(BaseParser):
         "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
     }
 
+    # Сколько карточек без даты было в прошлый раз — чтобы не повторять
+    # одно и то же сообщение каждую минуту. Общий для всех экземпляров.
+    _last_undated = None
+
     # "17:30 · 07.09.2026" — local Moscow time, no timezone in the markup.
     DATE_RE = re.compile(r"(\d{1,2}):(\d{2})\s*[·•]\s*(\d{1,2})\.(\d{1,2})\.(\d{4})")
 
@@ -110,7 +114,13 @@ class SportsdailyParser(BaseParser):
                 except Exception as e:
                     self.log.error(f"Error polling Sportsdaily ({url}): {e}")
 
-        if undated:
+        # Компактные карточки даты не несут никогда, поэтому жаловаться каждый
+        # цикл бессмысленно — сообщаем один раз за запуск, если картина
+        # изменилась. Пункт 4.1 техдолга.
+        # Писать в type(self), а не в self: парсер создаётся заново каждый
+        # цикл, и запись в экземпляр не пережила бы даже одну минуту.
+        if undated and undated != type(self)._last_undated:
+            type(self)._last_undated = undated
             self.log.info(f"Sportsdaily: {undated} items without a parsable date, fell back to now()")
 
         return self._dedupe(items)

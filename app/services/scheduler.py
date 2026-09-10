@@ -76,7 +76,10 @@ async def run_parser(parser_cls, source_name):
 
 async def _poll_and_save(parser_cls, source_name):
     parser = parser_cls()
-    log.info(f"Starting poll for {source_name}")
+    # 6 источников раз в минуту — 8600 строк в сутки ни о чём.
+    # Живость видна по сохранённым новостям и по /admin, а поломка —
+    # по счётчику пустых опросов.
+    log.debug(f"Starting poll for {source_name}")
     items = await parser.poll()
 
     if items:
