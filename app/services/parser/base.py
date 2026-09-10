@@ -74,9 +74,14 @@ class BaseParser(ABC):
         # Alerts are queued and sent only after a successful commit: sending first
         # would spam the channel again on the next poll if the commit failed.
         pending_alerts = []
-        # Two raw links in one batch can normalize to the same URL (trailing slash,
-        # tracking params). Without this set both would be added and the unique
-        # constraint on url would abort the whole commit.
+        # Два сырых URL из одной пачки могут нормализоваться в один (слеш на
+        # конце, utm-метки). Набор экономит лишний запрос к БД и делает
+        # намерение явным.
+        #
+        # Уточнение к прежнему комментарию здесь: падения commit это НЕ
+        # предотвращает — его и не было. У сессии включён autoflush, поэтому
+        # запрос на дубль сбрасывает уже добавленный элемент и находит его сам.
+        # Проверено мутацией: с отключённым набором тесты остаются зелёными.
         seen_in_batch = set()
 
         # Cold start: on the very first batch from a source we have never stored

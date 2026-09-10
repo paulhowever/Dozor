@@ -1,0 +1,377 @@
+"""
+Тесты работы с базой: сохранение новостей и сборка дайджеста.
+
+Оба места уже приносили дефекты, и все они были невидимы без БД: пачка
+терялась целиком из-за конфликта уникального URL, алерты уходили до коммита и
+дублировались при сбое, «лишние» новости помечались отправленными раньше самой
+отправки и пропадали навсегда. Тесты гоняются на временной базе; сеть и
+Telegram подменены заглушками.
+"""
+import asyncio
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.core.database import Base, NewsItem, DigestHistory
+from app.services import digest as digest_module
+from app.services.parser import base as base_module
+from app.services.parser.base import BaseParser
+
+
+class _Parser(BaseParser):
+    """poll() не используется: save_items кормим напрямую."""
+    async def poll(self):
+        return []
+
+
+class _AlertRecorder:
+    """Заглушка вместо отправки в Telegram."""
+    def __init__(self, fail=False):
+        self.sent = []
+        self.fail = fail
+
+    async def send_alert(self, source, title, url):
+        if self.fail:
+            raise RuntimeError("telegram недоступен")
+        self.sent.append((source, title, url))
+
+
+class _BotRecorder:
+    def __init__(self, fail=False):
+        self.messages = []
+        self.fail = fail
+
+    async def send_message(self, chat_id, text, **kwargs):
+        if self.fail:
+            raise RuntimeError("telegram недоступен")
+        self.messages.append(text)
+
+
+@pytest.fixture
+def run_with_db(tmp_path, monkeypatch):
+    """
+    Прогнать корутину на временной БД.
+
+    Движок создаётся внутри того же цикла событий, что и тест: асинхронный
+    движок привязан к циклу, и переиспользовать его между asyncio.run() нельзя.
+    Модули держат собственные ссылки на async_session (импортируют его по
+    имени), поэтому подменять надо в каждом, а не в app.core.database.
+    """
+    db_path = tmp_path / "test.db"
+
+    def runner(coro_factory):
+        async def main():
+            engine = create_async_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            maker = async_sessionmaker(engine, expire_on_commit=False)
+            monkeypatch.setattr(base_module, "async_session", maker)
+            monkeypatch.setattr(digest_module, "async_session", maker)
+            try:
+                return await coro_factory(maker)
+            finally:
+                await engine.dispose()
+
+        return asyncio.run(main())
+
+    return runner
+
+
+@pytest.fixture(autouse=True)
+def _forget_seeded_sources():
+    """Защита от залпа на холодном старте держит состояние в модуле."""
+    base_module._seeded_sources.clear()
+    yield
+    base_module._seeded_sources.clear()
+
+
+def _item(url, title, minutes_ago=5):
+    moment = datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)
+    return (url, title, moment)
+
+
+async def _titles(maker):
+    async with maker() as session:
+        rows = await session.execute(select(NewsItem))
+        return [r.title for r in rows.scalars().all()]
+
+
+# ---------- сохранение новостей ----------
+
+def test_relevant_news_is_saved(run_with_db):
+    async def scenario(maker):
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Зенит подписал контракт с нападающим"),
+            _item("https://a.test/2", "Спартак обыграл ЦСКА"),
+        ])
+        return await _titles(maker)
+
+    titles = run_with_db(scenario)
+    assert titles == ["Зенит подписал контракт с нападающим"]
+
+
+def test_duplicate_url_is_not_saved_twice(run_with_db):
+    async def scenario(maker):
+        batch = [_item("https://a.test/1", "Зенит подписал контракт")]
+        await _Parser().save_items("Championat", batch)
+        await _Parser().save_items("Championat", batch)
+        return await _titles(maker)
+
+    assert len(run_with_db(scenario)) == 1
+
+
+def test_urls_colliding_after_normalization_do_not_lose_the_batch(run_with_db):
+    """
+    Два сырых URL из одной пачки нормализуются в один — сохраниться должна
+    одна запись, а соседняя новость не пострадать.
+
+    Честная оговорка: этот тест НЕ отличает наличие seen_in_batch от его
+    отсутствия — проверено мутацией, с отключённым набором он остаётся
+    зелёным. У сессии включён autoflush, поэтому запрос на дубль сбрасывает
+    уже добавленный элемент и находит его сам. Тест фиксирует наблюдаемое
+    поведение, а не конкретную реализацию защиты.
+    """
+    from app.core.utils import normalize_url
+    assert normalize_url("https://a.test/news/1") == normalize_url("https://a.test/news/1/"), \
+        "ссылки обязаны схлопываться, иначе тест не проверяет конфликт"
+
+    async def scenario(maker):
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/news/1", "Зенит подписал контракт"),
+            _item("https://a.test/news/1/", "Зенит подписал контракт"),
+            _item("https://a.test/news/2?utm_source=tg", "Зенит объявил о травме Вендела"),
+        ])
+        return await _titles(maker)
+
+    titles = run_with_db(scenario)
+    assert len(titles) == 2, "вторая новость не должна пострадать из-за дубля первой"
+
+
+def test_old_news_is_skipped(run_with_db):
+    async def scenario(maker):
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Зенит подписал контракт", minutes_ago=60 * 48),
+        ])
+        return await _titles(maker)
+
+    assert run_with_db(scenario) == []
+
+
+# ---------- алерты ----------
+
+def test_alerts_are_sent_after_the_commit(run_with_db, monkeypatch):
+    """
+    Регрессия: алерты уходили до commit. Если commit падал, новость в базу не
+    попадала, и следующий опрос слал тот же алерт заново.
+    """
+    recorder = _AlertRecorder()
+    monkeypatch.setattr(base_module, "alert_service", recorder)
+
+    async def scenario(maker):
+        # Источник уже известен — иначе сработает защита холодного старта.
+        await _Parser().save_items("Championat", [_item("https://a.test/0", "Зенит провёл тренировку")])
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Зенит официально подписал контракт с нападающим"),
+        ])
+        return await _titles(maker)
+
+    titles = run_with_db(scenario)
+    assert len(titles) == 2
+    assert len(recorder.sent) == 1
+    assert "подписал" in recorder.sent[0][1]
+
+
+def test_alert_uses_the_normalized_url(run_with_db, monkeypatch):
+    """В базу шла нормализованная ссылка, а в канал — сырая, с utm-метками."""
+    recorder = _AlertRecorder()
+    monkeypatch.setattr(base_module, "alert_service", recorder)
+
+    async def scenario(maker):
+        await _Parser().save_items("Championat", [_item("https://a.test/0", "Зенит провёл тренировку")])
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1?utm_source=telegram", "Зенит официально подписал контракт"),
+        ])
+
+    run_with_db(scenario)
+    assert recorder.sent[0][2] == "https://a.test/1"
+
+
+def test_cold_start_saves_without_alerting(run_with_db, monkeypatch):
+    """
+    Первый батч источника, по которому в базе пусто, — это бэклог страницы,
+    а не срочные новости. Без этого перезапуск на чистой базе заливал канал.
+    """
+    from app.services import importance
+    assert importance.should_alert("Зенит официально подписал контракт с нападающим"), \
+        "заголовок обязан быть алертным, иначе тест не проверяет подавление"
+
+    recorder = _AlertRecorder()
+    monkeypatch.setattr(base_module, "alert_service", recorder)
+
+    async def scenario(maker):
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Зенит официально подписал контракт с нападающим"),
+            _item("https://a.test/2", "Зенит объявил о травме Вендела"),
+        ])
+        return await _titles(maker)
+
+    titles = run_with_db(scenario)
+    assert len(titles) == 2, "новости обязаны сохраниться"
+    assert recorder.sent == [], "но алертов быть не должно"
+
+
+def test_restart_with_history_still_alerts(run_with_db, monkeypatch):
+    """Защита холодного старта не должна глушить алерты на наполненной базе."""
+    recorder = _AlertRecorder()
+    monkeypatch.setattr(base_module, "alert_service", recorder)
+
+    async def scenario(maker):
+        await _Parser().save_items("Championat", [_item("https://a.test/0", "Зенит провёл тренировку")])
+        base_module._seeded_sources.clear()          # имитируем перезапуск бота
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Зенит официально подписал контракт"),
+        ])
+
+    run_with_db(scenario)
+    assert len(recorder.sent) == 1
+
+
+# ---------- дайджест ----------
+
+def _force_day(monkeypatch):
+    monkeypatch.setattr(digest_module.DigestService, "is_night_mode", lambda self: False)
+
+
+def test_digest_sends_and_marks_items(run_with_db, monkeypatch):
+    bot = _BotRecorder()
+    monkeypatch.setattr(digest_module, "bot", bot)
+    _force_day(monkeypatch)
+
+    async def scenario(maker):
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Зенит подписал контракт с нападающим"),
+        ])
+        await digest_module.DigestService().generate_digest()
+        async with maker() as session:
+            rows = await session.execute(select(NewsItem))
+            items = rows.scalars().all()
+            history = (await session.execute(select(DigestHistory))).scalars().all()
+        return items, history
+
+    items, history = run_with_db(scenario)
+    assert len(bot.messages) == 1
+    assert "Зенит подписал контракт" in bot.messages[0]
+    assert all(i.in_digest for i in items), "отправленное помечается"
+    assert len(history) == 1 and history[0].items_count == 1
+
+
+def test_failed_send_marks_nothing(run_with_db, monkeypatch):
+    """
+    Регрессия: при сбое отправки часть новостей уже была помечена
+    отправленными и пропадала навсегда. Ничего не помечаем — следующий цикл
+    попробует снова.
+    """
+    monkeypatch.setattr(digest_module, "bot", _BotRecorder(fail=True))
+    _force_day(monkeypatch)
+
+    async def scenario(maker):
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Зенит подписал контракт с нападающим"),
+        ])
+        await digest_module.DigestService().generate_digest()
+        async with maker() as session:
+            rows = await session.execute(select(NewsItem))
+            items = rows.scalars().all()
+            history = (await session.execute(select(DigestHistory))).scalars().all()
+        return items, history
+
+    items, history = run_with_db(scenario)
+    assert not any(i.in_digest for i in items), "при сбое ничего не теряем"
+    assert history == []
+
+
+def test_digest_retries_after_a_failure(run_with_db, monkeypatch):
+    """Продолжение предыдущего: следующий цикл должен отправить те же новости."""
+    _force_day(monkeypatch)
+
+    async def scenario(maker):
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Зенит подписал контракт с нападающим"),
+        ])
+        monkeypatch.setattr(digest_module, "bot", _BotRecorder(fail=True))
+        await digest_module.DigestService().generate_digest()
+
+        working = _BotRecorder()
+        monkeypatch.setattr(digest_module, "bot", working)
+        await digest_module.DigestService().generate_digest()
+        return working.messages
+
+    assert len(run_with_db(scenario)) == 1
+
+
+def test_excess_items_are_marked_only_after_a_successful_send(run_with_db, monkeypatch):
+    """
+    Регрессия: «лишние» сверх MAX_DIGEST_ITEMS помечались отправленными ДО
+    отправки. Если она падала, они не попадали ни в этот дайджест, ни в
+    следующий.
+    """
+    monkeypatch.setattr(digest_module, "bot", _BotRecorder(fail=True))
+    monkeypatch.setattr(digest_module.settings, "MAX_DIGEST_ITEMS", 1)
+    _force_day(monkeypatch)
+
+    async def scenario(maker):
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Зенит подписал контракт с нападающим"),
+            _item("https://a.test/2", "Зенит объявил о травме Вендела"),
+        ])
+        await digest_module.DigestService().generate_digest()
+        async with maker() as session:
+            rows = await session.execute(select(NewsItem))
+            return rows.scalars().all()
+
+    items = run_with_db(scenario)
+    assert len(items) == 2, "обе новости должны быть в базе, иначе лимит не сработал"
+    assert not any(i.in_digest for i in items)
+
+
+def test_night_mode_skips_the_digest(run_with_db, monkeypatch):
+    bot = _BotRecorder()
+    monkeypatch.setattr(digest_module, "bot", bot)
+    monkeypatch.setattr(digest_module.DigestService, "is_night_mode", lambda self: True)
+
+    async def scenario(maker):
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Зенит подписал контракт"),
+        ])
+        await digest_module.DigestService().generate_digest()
+        await digest_module.DigestService().generate_digest(force=True)
+
+    run_with_db(scenario)
+    assert len(bot.messages) == 1, "ночью молчим, но force обязан сработать"
+
+
+def test_irrelevant_items_are_retired_not_sent(run_with_db, monkeypatch):
+    """Нерелевантное помечается отправленным, чтобы не перебирать его вечно."""
+    bot = _BotRecorder()
+    monkeypatch.setattr(digest_module, "bot", bot)
+    _force_day(monkeypatch)
+
+    async def scenario(maker):
+        # Кладём в базу напрямую: save_items такое не пропустит.
+        async with maker() as session:
+            session.add(NewsItem(
+                url="https://a.test/x", source="Championat",
+                title="Теннисистка вышла в четвертьфинал",
+                dt_pub_utc=datetime.now(timezone.utc).timestamp(),
+            ))
+            await session.commit()
+        await digest_module.DigestService().generate_digest()
+        async with maker() as session:
+            rows = await session.execute(select(NewsItem))
+            return rows.scalars().all()
+
+    items = run_with_db(scenario)
+    assert bot.messages == [], "нерелевантное в канал не уходит"
+    assert all(i.in_digest for i in items), "но и перебирать его больше не нужно"
