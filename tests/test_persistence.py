@@ -352,6 +352,42 @@ def test_night_mode_skips_the_digest(run_with_db, monkeypatch):
     assert len(bot.messages) == 1, "ночью молчим, но force обязан сработать"
 
 
+def test_cleanup_removes_only_irrelevant_news(run_with_db, monkeypatch):
+    """Чистка идёт страницами; удалиться должно только нерелевантное."""
+    monkeypatch.setattr(digest_module.DigestService, "CLEANUP_BATCH", 2)
+
+    async def scenario(maker):
+        async with maker() as session:
+            for i, title in enumerate([
+                "Зенит подписал контракт",
+                "Теннисистка вышла в четвертьфинал",
+                "Зенит объявил о травме Вендела",
+                "Соболенко вышла в полуфинал US Open",
+                "Семак прокомментировал победу",
+            ]):
+                session.add(NewsItem(url=f"https://a.test/{i}", source="X", title=title,
+                                     dt_pub_utc=datetime.now(timezone.utc).timestamp()))
+            await session.commit()
+
+        removed = await digest_module.DigestService().cleanup_irrelevant_news()
+        return removed, await _titles(maker)
+
+    removed, titles = run_with_db(scenario)
+    assert removed == 2
+    assert sorted(titles) == sorted([
+        "Зенит подписал контракт",
+        "Зенит объявил о травме Вендела",
+        "Семак прокомментировал победу",
+    ])
+
+
+def test_cleanup_on_empty_database(run_with_db):
+    async def scenario(maker):
+        return await digest_module.DigestService().cleanup_irrelevant_news()
+
+    assert run_with_db(scenario) == 0
+
+
 def test_irrelevant_items_are_retired_not_sent(run_with_db, monkeypatch):
     """Нерелевантное помечается отправленным, чтобы не перебирать его вечно."""
     bot = _BotRecorder()

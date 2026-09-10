@@ -6,7 +6,7 @@ import logging
 import time
 import pytz
 from datetime import datetime
-from sqlalchemy import select
+from sqlalchemy import select, delete
 from app.core.database import async_session, NewsItem, DigestHistory
 from app.core.config import settings
 from app.core.loader import bot
@@ -30,21 +30,44 @@ class DigestService:
         result = await session.execute(stmt)
         return [row[0] for row in result.all()]
 
-    async def cleanup_irrelevant_news(self):
-        """Remove all non-Zenit news from database"""
-        async with async_session() as session:
-            result = await session.execute(select(NewsItem))
-            all_items = result.scalars().all()
+    # Сколько строк разбирать за раз. Релевантность считается в Python, а не в
+    # SQL, поэтому строки всё равно надо поднимать — но не все сразу.
+    CLEANUP_BATCH = 500
 
-            deleted = 0
-            for item in all_items:
-                if not relevance.is_zenit_relevant(item.title):
-                    await session.delete(item)
-                    deleted += 1
-            
-            await session.commit()
-            self.log.info(f"Cleanup complete: deleted {deleted} irrelevant items")
-            return deleted
+    async def cleanup_irrelevant_news(self):
+        """
+        Удалить из базы всё, что не про «Зенит».
+
+        Раньше таблица поднималась целиком одним select() и удалялась по одной
+        строке в Python. На нынешних объёмах незаметно, но расход памяти растёт
+        линейно, а вызывается это кнопкой из админки — то есть в самый неудобный
+        момент. Теперь идём страницами и удаляем одним запросом на страницу.
+        """
+        deleted = 0
+        last_id = 0
+
+        while True:
+            async with async_session() as session:
+                stmt = (select(NewsItem.id, NewsItem.title)
+                        .where(NewsItem.id > last_id)
+                        .order_by(NewsItem.id)
+                        .limit(self.CLEANUP_BATCH))
+                rows = (await session.execute(stmt)).all()
+                if not rows:
+                    break
+
+                last_id = rows[-1][0]
+                doomed = [row_id for row_id, title in rows
+                          if not relevance.is_zenit_relevant(title)]
+                if doomed:
+                    await session.execute(
+                        delete(NewsItem).where(NewsItem.id.in_(doomed))
+                    )
+                    await session.commit()
+                    deleted += len(doomed)
+
+        self.log.info(f"Cleanup complete: deleted {deleted} irrelevant items")
+        return deleted
 
     def is_night_mode(self) -> bool:
         """Check if current time is in night mode (01:00-08:00 MSK)"""
