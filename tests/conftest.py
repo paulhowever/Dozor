@@ -28,6 +28,23 @@ def _run_from_repo_root(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _reset_parser_state():
+    """
+    Счётчики «сколько карточек без даты» живут в классах парсеров, чтобы не
+    повторять сообщение каждый цикл. Между тестами их надо обнулять, иначе
+    результат зависит от порядка запуска.
+    """
+    from app.services.parser.sportsdaily import SportsdailyParser
+    from app.services.parser.sovsport import SovsportParser
+
+    for cls in (SportsdailyParser, SovsportParser):
+        cls._last_undated = None
+    yield
+    for cls in (SportsdailyParser, SovsportParser):
+        cls._last_undated = None
+
+
+@pytest.fixture(autouse=True)
 def _reset_relevance_caches():
     """Словари ключевиков кэшируются в модуле — сбрасываем между тестами."""
     from app.services import relevance

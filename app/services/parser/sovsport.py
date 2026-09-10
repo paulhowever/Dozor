@@ -35,11 +35,20 @@ class SovsportParser(BaseParser):
     _last_undated = None
 
     def _find_published(self, anchor):
-        """Момент публикации из контейнера карточки. UTC или None."""
+        """
+        Момент публикации из контейнера карточки. UTC или None.
+
+        Контейнеру доверяем, только если в нём ровно одна ссылка на материал.
+        Иначе мы поднялись до общего грида и возьмём дату СОСЕДНЕЙ карточки —
+        это была бы тихая порча данных: новость получила бы правдоподобную,
+        но чужую дату.
+        """
         node = anchor
         for _ in range(self.DATE_LOOKUP_DEPTH):
             node = node.parent
             if node is None:
+                return None
+            if len(node.css("a[href]")) > 1:
                 return None
             moment = dates.parse_russian_datetime(node.text() or "", settings.TZ)
             if moment:

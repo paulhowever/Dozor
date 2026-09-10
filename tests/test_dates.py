@@ -86,6 +86,29 @@ def test_time_in_the_future_means_yesterday():
     assert got.astimezone(MSK).day == 9
 
 
+# ---------- время в теле заголовка — не дата публикации ----------
+
+def test_time_inside_a_headline_is_not_a_date():
+    """
+    Регрессия: разбор искал время по всему тексту, поэтому «трансляция
+    начнётся в 19:45 мск» давала уверенное «сегодня в 19:45». Такой заголовок
+    получал выдуманную дату вместо честного отката на now().
+    """
+    text = "«Барселона» — «Фейеноорд»: трансляция начнётся в 19:45 мск"
+    assert dates.parse_russian_datetime(text, TZ, NOW) is None
+
+
+def test_date_at_the_start_of_the_block_is_still_read():
+    """Проверка позиции не должна ломать нормальный случай."""
+    assert dates.parse_russian_datetime("09:04ФутболЗаголовок", TZ, NOW) is not None
+    assert dates.parse_russian_datetime("17:30 · 07.09.2026Футбол", TZ, NOW) is not None
+
+
+def test_future_year_in_markup_is_rejected():
+    """Опечатка в годе дала бы новость из будущего — вечно свежую для фильтра."""
+    assert dates.parse_russian_datetime("10:00 · 01.03.2099", TZ, NOW) is None
+
+
 # ---------- мусор на входе ----------
 
 @pytest.mark.parametrize("text", ["", None, "Футбол", "Зенит подписал контракт"])
@@ -113,6 +136,24 @@ def test_impossible_date_returns_none():
 )
 def test_strip_date_prefix(raw, expected):
     assert dates.strip_date_prefix(raw) == expected
+
+
+def test_strip_does_not_eat_words_starting_like_a_section():
+    """
+    Регрессия: рубрика вырезалась без границы слова, и «Футболиста Карецаса
+    госпитализировали» превращалось в «иста Карецаса госпитализировали».
+    """
+    title = "Футболиста «Боруссии» Карецаса госпитализировали после матча"
+    assert dates.strip_date_prefix(title) == title
+
+
+def test_strip_keeps_time_inside_the_title():
+    """
+    Регрессия: время резалось по всему тексту, и из анонса пропадало время
+    матча. Дата публикации стоит по краям, в середине её не бывает.
+    """
+    title = "«Барселона» — «Фейеноорд»: трансляция начнётся в 19:45 мск"
+    assert dates.strip_date_prefix(title) == title
 
 
 def test_strip_leaves_a_clean_title_alone():

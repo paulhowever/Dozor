@@ -37,8 +37,11 @@ _MONTH_RE = re.compile(
 # «сегодня» отправила бы старую новость в свежие.
 _MONTH_LIKE_RE = re.compile(r"(\d{1,2}):(\d{2})\s*[·•,]?\s*(\d{1,2})\s+[а-яё]{3,}", re.I)
 
-# "09:04" — только время
-_TIME_RE = re.compile(r"(?<!\d)(\d{1,2}):(\d{2})(?!\d)")
+# "09:04" — только время. Привязка к началу обязательна: в разметке дата
+# публикации всегда открывает блок, а вот в ТЕЛЕ заголовка время встречается
+# сплошь и рядом («трансляция начнётся в 19:45 мск»), и без якоря разборщик
+# принимал бы его за дату публикации и выдавал уверенное «сегодня в 19:45».
+_TIME_RE = re.compile(r"^\s*(\d{1,2}):(\d{2})(?!\d)")
 
 # Насколько дата может уйти в будущее, прежде чем счесть её прошлогодней.
 # Небольшой запас на расхождение часов сайта и машины.
@@ -59,12 +62,18 @@ def parse_russian_datetime(text: str, tz_name: str, now: datetime = None):
     now = now.astimezone(tz) if now else datetime.now(tz)
     horizon = now.astimezone(timezone.utc) + _FUTURE_TOLERANCE
 
-    match = _FULL_RE.search(text)
+    match = _FULL_RE.match(text.lstrip())
     if match:
         hh, mm, day, month, year = (int(g) for g in match.groups())
-        return _build(tz, year, month, day, hh, mm)
+        moment = _build(tz, year, month, day, hh, mm)
+        # Год здесь указан явно, но опечатка в разметке дала бы новость «из
+        # будущего» — а такая вечно свежая для фильтра возраста. Прошлое
+        # принимаем любое: старые материалы в списках попадаются законно.
+        if moment and moment > horizon:
+            return None
+        return moment
 
-    match = _MONTH_RE.search(text)
+    match = _MONTH_RE.match(text.lstrip())
     if match:
         hh, mm, day = int(match.group(1)), int(match.group(2)), int(match.group(3))
         month = MONTHS.get(match.group(4).lower())
@@ -77,7 +86,7 @@ def parse_russian_datetime(text: str, tz_name: str, now: datetime = None):
                 moment = _build(tz, now.year - 1, month, day, hh, mm)
             return moment
 
-    if _MONTH_LIKE_RE.search(text):
+    if _MONTH_LIKE_RE.match(text.lstrip()):
         return None
 
     match = _TIME_RE.search(text)
@@ -113,12 +122,16 @@ def strip_date_prefix(text: str) -> str:
     """
     if not text:
         return ""
-    cleaned = _FULL_RE.sub("", text)
-    cleaned = _MONTH_RE.sub("", cleaned)
-    cleaned = _TIME_RE.sub("", cleaned)
-    # Рубрика приклеена к дате без пробела и остаётся на её месте — а дата
-    # бывает и в начале строки (Sovsport), и в конце (Sportsdaily).
-    section = r"(?:Футбол|Хоккей|Теннис|Баскетбол|Волейбол)"
-    cleaned = re.sub(rf"^\s*{section}", "", cleaned)
-    cleaned = re.sub(rf"{section}\s*$", "", cleaned)
+    # Дата с рубрикой стоит либо перед заголовком (Sovsport), либо после него
+    # (Sportsdaily), но НИКОГДА не в середине. Резать по всему тексту нельзя:
+    # так из «трансляция начнётся в 19:45 мск» пропадало время матча.
+    #
+    # У рубрики нужна граница слова, иначе «Футболиста Карецаса
+    # госпитализировали» превращалось в «иста Карецаса госпитализировали».
+    date = (rf"(?:{_FULL_RE.pattern}|{_MONTH_RE.pattern}|"
+            rf"(?<!\d)\d{{1,2}}:\d{{2}}(?!\d))")
+    section = r"(?:Футбол|Хоккей|Теннис|Баскетбол|Волейбол)(?![а-яё])"
+
+    cleaned = re.sub(rf"^\s*{date}\s*(?:{section})?\s*", "", text)
+    cleaned = re.sub(rf"\s*{date}\s*(?:{section})?\s*$", "", cleaned)
     return cleaned.strip(" ·•,–—\n\t ")
