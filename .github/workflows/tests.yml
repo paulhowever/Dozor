@@ -1,0 +1,43 @@
+name: tests
+
+# Тесты есть, но без этого их никто не гоняет на пуше: локально забыть легко,
+# а сломанный фильтр релевантности виден только в канале и не сразу.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Установить зависимости
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pytest pyflakes
+
+      # Секреты не нужны: tests/conftest.py подставляет заглушки BOT_TOKEN и
+      # TELEGRAM_CHANNEL, а сеть тесты не трогают — парсеры проверяются на
+      # статичной разметке и подготовленных записях.
+      - name: Тесты
+        run: pytest -q
+
+      - name: Статический анализ
+        run: pyflakes app tests scripts
+
+      - name: Импорт приложения
+        env:
+          BOT_TOKEN: "123456789:AAEciPlaceholderTokenForImportCheck"
+          TELEGRAM_CHANNEL: "@placeholder"
+        run: python -c "import app.main"
