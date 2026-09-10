@@ -1,10 +1,10 @@
 import re
 import httpx
-import pytz
 from datetime import datetime, timezone
 from selectolax.parser import HTMLParser
 from app.core.config import settings
 from app.services.parser.base import BaseParser
+from app.services.parser import dates
 
 
 class SportsdailyParser(BaseParser):
@@ -65,17 +65,22 @@ class SportsdailyParser(BaseParser):
         # "17:30 · 07.09.2026Футбол" tail cut off.
         return self.DATE_RE.split((card.text() or "").strip())[0].strip()
 
-    def _parse_published(self, text: str):
-        """Return the publication moment in UTC, or None if it is not there."""
-        m = self.DATE_RE.search(text or "")
-        if not m:
-            return None
-        hh, mm, day, month, year = (int(g) for g in m.groups())
-        try:
-            naive = datetime(year, month, day, hh, mm)
-        except ValueError:
-            return None
-        return pytz.timezone(settings.TZ).localize(naive).astimezone(timezone.utc)
+    def _parse_published(self, card):
+        """
+        Момент публикации в UTC или None.
+
+        У крупной карточки время лежит внутри неё, у компактной — в родительском
+        контейнере, рядом с заголовком. Раньше смотрели только внутрь, и 69
+        карточек за цикл оставались без даты.
+        """
+        for node in (card, card.parent):
+            if node is None:
+                continue
+            info = node.css_first("div[class*='articleCardInfoBottom'], div[class*='articleCardTextInfo']")
+            moment = dates.parse_russian_datetime(info.text() if info else "", settings.TZ)
+            if moment:
+                return moment
+        return None
 
     async def poll(self):
         items = []
@@ -99,8 +104,7 @@ class SportsdailyParser(BaseParser):
                         if len(title) < 15:
                             continue
 
-                        info = card.css_first("div[class*='articleCardInfoBottom']")
-                        dt = self._parse_published(info.text() if info else "")
+                        dt = self._parse_published(card)
                         if dt is None:
                             undated += 1
                             dt = datetime.now(timezone.utc)

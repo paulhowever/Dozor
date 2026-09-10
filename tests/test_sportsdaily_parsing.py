@@ -79,22 +79,41 @@ def test_title_last_resort_strips_date_tail(parser):
 
 
 # ---------- разбор даты ----------
+#
+# Сам разбор строки живёт в app/services/parser/dates.py и покрыт
+# tests/test_dates.py. Здесь проверяем только то, что относится к разметке:
+# откуда парсер берёт узел с датой.
 
-def test_parse_published_converts_moscow_time_to_utc(parser):
-    """В разметке московское время без таймзоны; в БД уходит UTC."""
-    dt = parser._parse_published("17:30 · 07.09.2026Футбол")
+def test_date_is_read_from_the_card_itself(parser):
+    """У крупной карточки время лежит внутри неё."""
+    dt = parser._parse_published(_card(CARD_WITH_DATE))
     assert dt is not None
-    assert dt.tzinfo is not None
     assert dt.astimezone(timezone.utc).hour == 14  # 17:30 MSK = 14:30 UTC
     assert (dt.year, dt.month, dt.day) == (2026, 9, 7)
 
 
-def test_parse_published_returns_none_when_absent(parser):
-    """Компактные карточки даты не содержат — вызывающий код подставит now()."""
-    assert parser._parse_published("") is None
-    assert parser._parse_published("Футбол") is None
+def test_date_is_read_from_the_parent_container(parser):
+    """
+    У компактной карточки время лежит в родительском контейнере, рядом с
+    заголовком. Раньше смотрели только внутрь ссылки, и 69 карточек за цикл
+    оставались без даты.
+    """
+    html = """
+    <div class="articleCard_articleCardTextContainer__Fobdv">
+      <div class="articleCard_articleCardTextInfo__0j8sy">
+        <span>21:38 · 09.09.2026</span><span>Футбол</span>
+      </div>
+      <a class="articleCard_articleCardTextInfoBottom__99sH7" href="/articles/x/">
+        <div class="articleCard_articleCardTextTitle__wY9sX">Заголовок новости про Зенит</div>
+      </a>
+    </div>
+    """
+    card = HTMLParser(html).css_first("a")
+    dt = parser._parse_published(card)
+    assert dt is not None
+    assert (dt.year, dt.month, dt.day) == (2026, 9, 9)
 
 
-def test_parse_published_rejects_impossible_date(parser):
-    """32 февраля не должно ронять цикл парсинга."""
-    assert parser._parse_published("10:00 · 32.02.2026") is None
+def test_no_date_anywhere_returns_none(parser):
+    card = HTMLParser('<div><a href="/x/">Заголовок без всякой даты</a></div>').css_first("a")
+    assert parser._parse_published(card) is None

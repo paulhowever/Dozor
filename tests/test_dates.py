@@ -1,0 +1,125 @@
+"""
+Тесты разбора дат из русской вёрстки.
+
+Пока дата не разобрана, парсер подставляет now(), и тогда фильтр
+MAX_NEWS_AGE_HOURS перестаёт отсекать старьё, а окно времени в шапке дайджеста
+показывает момент обнаружения вместо публикации.
+"""
+from datetime import datetime, timezone
+
+import pytest
+import pytz
+
+from app.services.parser import dates
+
+TZ = "Europe/Moscow"
+MSK = pytz.timezone(TZ)
+
+# Опорный момент для форматов без года: 10 сентября 2026, 12:00 по Москве.
+NOW = MSK.localize(datetime(2026, 9, 10, 12, 0))
+
+
+def _msk(*args):
+    return MSK.localize(datetime(*args)).astimezone(timezone.utc)
+
+
+# ---------- полный формат: 17:30 · 07.09.2026 ----------
+
+def test_full_format():
+    got = dates.parse_russian_datetime("17:30 · 07.09.2026Футбол", TZ, NOW)
+    assert got == _msk(2026, 9, 7, 17, 30)
+
+
+def test_full_format_converts_moscow_to_utc():
+    got = dates.parse_russian_datetime("17:30 · 07.09.2026", TZ, NOW)
+    assert got.astimezone(timezone.utc).hour == 14  # 17:30 MSK = 14:30 UTC
+
+
+def test_full_format_ignores_the_reference_moment():
+    """С годом в разметке гадать не нужно — берём как есть, даже если это давно."""
+    got = dates.parse_russian_datetime("10:00 · 01.03.2024", TZ, NOW)
+    assert got == _msk(2024, 3, 1, 10, 0)
+
+
+# ---------- месяц словом: 18:00, 08 сентября ----------
+
+def test_month_name_format():
+    got = dates.parse_russian_datetime("18:00, 08 сентябряФутбол", TZ, NOW)
+    assert got == _msk(2026, 9, 8, 18, 0)
+
+
+@pytest.mark.parametrize(
+    "name, month",
+    [("января", 1), ("мая", 5), ("августа", 8), ("декабря", 12)],
+)
+def test_all_month_names_are_known(name, month):
+    got = dates.parse_russian_datetime(f"10:00, 05 {name}", TZ, NOW)
+    assert got is not None
+    assert got.astimezone(MSK).month == month
+
+
+def test_future_month_is_read_as_last_year():
+    """
+    Года в разметке нет. «31 декабря», увиденное 2 января, — прошлый год,
+    иначе новость окажется из будущего и фильтр возраста пропустит её как свежую.
+    """
+    january = MSK.localize(datetime(2026, 1, 2, 10, 0))
+    got = dates.parse_russian_datetime("23:00, 31 декабря", TZ, january)
+    assert got.astimezone(MSK).year == 2025
+
+
+def test_unknown_month_word_is_rejected():
+    assert dates.parse_russian_datetime("18:00, 08 брюмера", TZ, NOW) is None
+
+
+# ---------- только время: 09:04 ----------
+
+def test_time_only_means_today():
+    got = dates.parse_russian_datetime("09:04ФутболЗаголовок", TZ, NOW)
+    assert got == _msk(2026, 9, 10, 9, 4)
+
+
+def test_time_in_the_future_means_yesterday():
+    """«23:50», увиденное в 00:30, — вчерашняя новость, а не завтрашняя."""
+    past_midnight = MSK.localize(datetime(2026, 9, 10, 0, 30))
+    got = dates.parse_russian_datetime("23:50", TZ, past_midnight)
+    assert got.astimezone(MSK).day == 9
+
+
+# ---------- мусор на входе ----------
+
+@pytest.mark.parametrize("text", ["", None, "Футбол", "Зенит подписал контракт"])
+def test_garbage_returns_none(text):
+    assert dates.parse_russian_datetime(text, TZ, NOW) is None
+
+
+def test_impossible_date_returns_none():
+    """32 февраля не должно ронять цикл парсинга."""
+    assert dates.parse_russian_datetime("10:00 · 32.02.2026", TZ, NOW) is None
+
+
+# ---------- очистка заголовка ----------
+
+@pytest.mark.parametrize(
+    "raw, expected",
+    [
+        ("20:10, 06 сентябряФутболКарседо разгадали, «Динамо» в топ-3",
+         "Карседо разгадали, «Динамо» в топ-3"),
+        ("09:04ФутболПолузащитник перешёл в «Локомотив»",
+         "Полузащитник перешёл в «Локомотив»"),
+        ("Трансфер Головина: что известно\n17:30 · 07.09.2026Футбол",
+         "Трансфер Головина: что известно"),
+    ],
+)
+def test_strip_date_prefix(raw, expected):
+    assert dates.strip_date_prefix(raw) == expected
+
+
+def test_strip_leaves_a_clean_title_alone():
+    title = "«Зенит» нашел замену Венделу"
+    assert dates.strip_date_prefix(title) == title
+
+
+def test_strip_handles_empty_input():
+    assert dates.strip_date_prefix("") == ""
+    assert dates.strip_date_prefix(None) == ""

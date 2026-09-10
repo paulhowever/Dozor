@@ -1,7 +1,9 @@
 import httpx
 from datetime import datetime, timezone
 from selectolax.parser import HTMLParser
+from app.core.config import settings
 from app.services.parser.base import BaseParser
+from app.services.parser import dates
 
 
 class SovsportParser(BaseParser):
@@ -22,8 +24,31 @@ class SovsportParser(BaseParser):
         "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
     }
 
+    # На сколько уровней подниматься в поисках даты. Она лежит в контейнере
+    # карточки, на два уровня выше ссылки. Выше не идём: там уже соседние
+    # карточки со своими датами, и мы взяли бы чужую.
+    DATE_LOOKUP_DEPTH = 2
+
+    # Сколько карточек без даты было в прошлый раз — чтобы не повторять одно и
+    # то же сообщение каждую минуту. В классе, а не в экземпляре: парсер
+    # создаётся заново каждый цикл.
+    _last_undated = None
+
+    def _find_published(self, anchor):
+        """Момент публикации из контейнера карточки. UTC или None."""
+        node = anchor
+        for _ in range(self.DATE_LOOKUP_DEPTH):
+            node = node.parent
+            if node is None:
+                return None
+            moment = dates.parse_russian_datetime(node.text() or "", settings.TZ)
+            if moment:
+                return moment
+        return None
+
     async def poll(self):
         items = []
+        undated = 0
         async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
             for url in self.URLS:
                 try:
@@ -35,7 +60,9 @@ class SovsportParser(BaseParser):
                     # Find article links - sovsport uses various structures
                     for a in html.css("a[href*='/football/'], a[href*='/news/']"):
                         href = a.attributes.get("href", "")
-                        title = (a.text() or "").strip()
+                        # Текст ссылки у части карточек склеен с датой и
+                        # рубрикой: «20:10, 06 сентябряФутболКарседо…».
+                        title = dates.strip_date_prefix(a.text() or "")
                         
                         if not href or not title:
                             continue
@@ -53,9 +80,20 @@ class SovsportParser(BaseParser):
                         if "/football/" not in href:
                             continue
                         
-                        items.append((href, title, datetime.now(timezone.utc)))
+                        published = self._find_published(a)
+                        if published is None:
+                            undated += 1
+                            published = datetime.now(timezone.utc)
+                        items.append((href, title, published))
                         
                 except Exception as e:
                     self.log.error(f"Error polling Sovsport ({url}): {e}")
+
+        # Компактные карточки даты не несут, поэтому жаловаться каждый цикл
+        # бессмысленно — сообщаем при изменении картины. Счётчик в классе:
+        # парсер создаётся заново каждый цикл.
+        if undated and undated != type(self)._last_undated:
+            type(self)._last_undated = undated
+            self.log.info(f"Sovsport: {undated} items without a parsable date, fell back to now()")
 
         return self._dedupe(items)
