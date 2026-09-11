@@ -86,6 +86,39 @@ def test_time_in_the_future_means_yesterday():
     assert got.astimezone(MSK).day == 9
 
 
+def test_any_time_past_now_means_yesterday():
+    """
+    Допуск на расхождение часов использовался как порог перехода суток: голое
+    время считалось сегодняшним, пока оно ≤ now + 6ч. При now = 12:00 шесть
+    часов из двадцати четырёх уезжали в будущее.
+
+    Новость с будущей датой не просто неверна — is_news_too_old сравнивает
+    `dt < cutoff`, поэтому она не устаревает никогда.
+    """
+    got = dates.parse_russian_datetime("16:30", TZ, NOW)
+    assert got.astimezone(MSK).day == 9, "16:30 при now=12:00 — вчерашняя новость"
+    assert got <= NOW.astimezone(timezone.utc)
+
+
+def test_small_clock_skew_is_still_today():
+    """
+    Порог перехода суток — не ноль: сайт ставит время с точностью до минуты, и
+    пара минут расхождения часов не повод объявлять новость вчерашней.
+    """
+    got = dates.parse_russian_datetime("12:03", TZ, NOW)
+    assert got.astimezone(MSK).day == 10
+
+
+def test_today_with_a_later_time_does_not_jump_a_year_back():
+    """
+    Откат из будущего в ветке месяца делался на ГОД безусловно. Для сегодняшней
+    даты с более поздним временем это промах на 365 дней вместо скоса часов.
+    """
+    got = dates.parse_russian_datetime("23:00, 10 сентября", TZ, NOW)
+    assert got.astimezone(MSK).year == 2026
+    assert got.astimezone(MSK).day == 10
+
+
 # ---------- время в теле заголовка — не дата публикации ----------
 
 def test_time_inside_a_headline_is_not_a_date():
@@ -142,9 +175,38 @@ def test_strip_does_not_eat_words_starting_like_a_section():
     """
     Регрессия: рубрика вырезалась без границы слова, и «Футболиста Карецаса
     госпитализировали» превращалось в «иста Карецаса госпитализировали».
+
+    Заголовок обязан идти С ДАТОЙ. Без даты подстановка не срабатывает вовсе —
+    дата в шаблоне обязательна, — и тест проходит независимо от границы слова.
+    Именно поэтому прежняя версия пропускала удаление `(?![а-яё])`.
     """
     title = "Футболиста «Боруссии» Карецаса госпитализировали после матча"
+    assert dates.strip_date_prefix("17:30 · 07.09.2026" + title) == title
+    # Без даты строка обязана остаться нетронутой.
     assert dates.strip_date_prefix(title) == title
+
+
+def test_strip_keeps_a_time_at_the_very_end():
+    """
+    Время в конце заголовка — это время матча, а не дата публикации.
+
+    Хвостовая альтернатива голого времени срезала его вместе со смыслом:
+    «Игра начнется в 19:45» превращалось в «Игра начнется в». Выживало только
+    когда после времени шло слово («в 19:45 мск»).
+    """
+    title = "«Барселона» примет «Фейеноорд». Игра начнется в 19:45"
+    assert dates.strip_date_prefix(title) == title
+
+
+def test_strip_understands_a_capitalised_month():
+    """
+    `_MONTH_RE` скомпилирован с re.I, но в strip_date_prefix подставлялся его
+    .pattern в re.sub без флагов — и функции расходились: parse разбирал
+    «08 Сентября», а strip оставлял дату в заголовке.
+    """
+    assert dates.strip_date_prefix(
+        "18:00, 08 СентябряФутболОлейников – недооценённая угроза"
+    ) == "Олейников – недооценённая угроза"
 
 
 def test_strip_keeps_time_inside_the_title():
