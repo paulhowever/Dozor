@@ -1,0 +1,34 @@
+# Dockerfile делает COPY . ., а .gitignore docker не читает. Без этого файла
+# в слой образа попадал .env с боевым BOT_TOKEN — и оставался там навсегда,
+# даже если удалить его следующей инструкцией.
+
+# Секреты
+.env
+.env.*
+!.env.example
+
+# Состояние среды выполнения: у контейнера своё
+data/zenit.db
+data/corpus/
+logs/
+
+# Локальное окружение и история
+.venv/
+.git/
+.gitignore
+.github/
+
+# Кэши
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Не нужно в образе
+tests/
+docs/
+*.md
+messages.html
+Dockerfile
+.dockerignore
