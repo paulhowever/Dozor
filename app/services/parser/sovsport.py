@@ -58,7 +58,7 @@ class SovsportParser(BaseParser):
 
     async def poll(self):
         items = []
-        undated = 0
+        undated_links = set()
         async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
             for url in self.URLS:
                 try:
@@ -92,7 +92,7 @@ class SovsportParser(BaseParser):
                         
                         published = self._find_published(a)
                         if published is None:
-                            undated += 1
+                            undated_links.add(href)
                             published = datetime.now(timezone.utc)
                         items.append((href, title, published))
                         
@@ -103,8 +103,15 @@ class SovsportParser(BaseParser):
         # Компактные карточки даты не несут, поэтому жаловаться каждый цикл
         # бессмысленно — сообщаем при изменении картины. Счётчик в классе:
         # парсер создаётся заново каждый цикл.
+        #
+        # Считаем ПОСЛЕ схлопывания дублей: на странице каждая статья лежит
+        # дважды, и сырой счётчик показывал 24 там, где статей было 6.
+        unique = self._dedupe(items)
+        undated = sum(1 for link, _, _ in unique if link in undated_links)
         if undated and undated != type(self)._last_undated:
             type(self)._last_undated = undated
-            self.log.info(f"Sovsport: {undated} items without a parsable date, fell back to now()")
+            self.log.info(
+                f"Sovsport: {undated} of {len(unique)} items without a parsable date, "
+                f"fell back to now()")
 
-        return self._dedupe(items)
+        return unique

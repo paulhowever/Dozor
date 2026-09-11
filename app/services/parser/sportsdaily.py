@@ -103,7 +103,7 @@ class SportsdailyParser(BaseParser):
 
     async def poll(self):
         items = []
-        undated = 0
+        undated_links = set()
         async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
             for url in self.URLS:
                 try:
@@ -124,14 +124,16 @@ class SportsdailyParser(BaseParser):
                             continue
 
                         dt = self._parse_published(card)
-                        if dt is None:
-                            undated += 1
+                        undated = dt is None
+                        if undated:
                             dt = datetime.now(timezone.utc)
 
                         href = self._norm(href)
                         if "sportsdaily.ru" not in href:
                             continue
 
+                        if undated:
+                            undated_links.add(href)
                         items.append((href, title, dt))
 
                 except Exception as e:
@@ -143,8 +145,14 @@ class SportsdailyParser(BaseParser):
         # изменилась. Пункт 4.1 техдолга.
         # Писать в type(self), а не в self: парсер создаётся заново каждый
         # цикл, и запись в экземпляр не пережила бы даже одну минуту.
+        # Считаем ПОСЛЕ схлопывания дублей: на листинге одна статья может
+        # встречаться несколькими карточками, и сырой счётчик завышал число.
+        unique = self._dedupe(items)
+        undated = sum(1 for link, _, _ in unique if link in undated_links)
         if undated and undated != type(self)._last_undated:
             type(self)._last_undated = undated
-            self.log.info(f"Sportsdaily: {undated} items without a parsable date, fell back to now()")
+            self.log.info(
+                f"Sportsdaily: {undated} of {len(unique)} items without a parsable date, "
+                f"fell back to now()")
 
-        return self._dedupe(items)
+        return unique
