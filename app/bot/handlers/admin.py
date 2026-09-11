@@ -3,7 +3,7 @@ from aiogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, C
 from aiogram.filters import Command
 from app.core.config import settings
 from app.core.constants import get_source_emoji
-from app.services.digest import DigestService
+from app.services.digest import DigestService, DigestOutcome
 from app.services import relevance
 from app.services.scheduler import source_health
 from app.core.database import async_session, NewsItem, DigestHistory
@@ -122,8 +122,17 @@ async def cb_force_digest(callback: CallbackQuery):
         return
     await callback.answer("Генерирую дайджест...")
 
+    # Считаем по тому же окну, что и сам дайджест. Раньше брались все строки с
+    # in_digest = 0, включая хвосты старше окна: кнопка видела «32 ожидающих»,
+    # рапортовала об успехе, а в канал не уходило ничего.
+    cutoff = time.time() - DigestService.WINDOW_HOURS * 3600
     async with async_session() as session:
-        pending = await session.scalar(select(func.count(NewsItem.id)).where(NewsItem.in_digest == False))
+        pending = await session.scalar(
+            select(func.count(NewsItem.id)).where(
+                NewsItem.in_digest == False,
+                NewsItem.dt_detect_utc > cutoff,
+            )
+        )
 
     msg = callback.message
     if not msg:
@@ -133,9 +142,13 @@ async def cb_force_digest(callback: CallbackQuery):
         await msg.answer("❌ Нет новых новостей для дайджеста.")
         return
 
-    service = DigestService()
-    await service.generate_digest(force=True)
-    await msg.answer("✅ Дайджест отправлен!")
+    outcome = await DigestService().generate_digest(force=True)
+    await msg.answer({
+        DigestOutcome.SENT: "✅ Дайджест отправлен!",
+        DigestOutcome.NOTHING: "❌ Нечего отправлять: всё уже в канале или нерелевантно.",
+        DigestOutcome.FAILED: "⚠️ Не удалось отправить дайджест. Подробности в логе.",
+        DigestOutcome.NIGHT: "🌙 Ночной режим.",
+    }.get(outcome, f"⚠️ Неизвестный исход: {outcome}"))
 
 @router.callback_query(F.data == "admin_cleanup")
 async def cb_cleanup(callback: CallbackQuery):

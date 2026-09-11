@@ -41,7 +41,7 @@ class AlertService:
             )
             self.log.info(f"🔥 Alert sent: {title[:50]}...")
         except Exception as e:
-            self.log.error(f"Failed to send alert: {e}")
+            self.log.error(f"Failed to send alert: {type(e).__name__}: {e}")
 
 # Singleton instance
 alert_service = AlertService()

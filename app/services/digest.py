@@ -5,6 +5,7 @@ Uses RelevanceService for relevance checks and scoring.
 import logging
 import time
 import pytz
+from enum import Enum
 from datetime import datetime
 from sqlalchemy import select, delete
 from app.core.database import async_session, NewsItem, DigestHistory
@@ -14,6 +15,19 @@ from app.core.constants import get_source_emoji
 from app.services import relevance
 from app.services import dedup
 from app.services import importance
+
+class DigestOutcome(str, Enum):
+    """
+    Чем закончился вызов generate_digest.
+
+    Раньше метод ничего не возвращал, и вызывающий не мог отличить успех от
+    молчания: кнопка админки рапортовала «отправлен» и когда слать было нечего,
+    и когда отправка упала.
+    """
+    SENT = "sent"           # ушло в канал
+    NOTHING = "nothing"     # нечего слать: пусто, всё вне окна или нерелевантно
+    NIGHT = "night"         # ночной режим, вызов без force
+    FAILED = "failed"       # отправка или запись не удались
 
 class DigestService:
     def __init__(self):
@@ -29,6 +43,11 @@ class DigestService:
         stmt = select(NewsItem.title).order_by(NewsItem.dt_detect_utc.desc()).limit(limit)
         result = await session.execute(stmt)
         return [row[0] for row in result.all()]
+
+    # Окно дайджеста. Кнопка админки обязана считать ожидающие новости по тому
+    # же окну: иначе она видит старые хвосты, рапортует «отправлено», а дайджест
+    # уходит пустым.
+    WINDOW_HOURS = 12
 
     # Сколько строк разбирать за раз. Релевантность считается в Python, а не в
     # SQL, поэтому строки всё равно надо поднимать — но не все сразу.
@@ -79,11 +98,11 @@ class DigestService:
         """Generate and send digest."""
         if self.is_night_mode() and not force:
             self.log.info("Night mode (01:00-08:00) - skipping digest.")
-            return
+            return DigestOutcome.NIGHT
 
         self.log.info("Generating digest...")
         async with async_session() as session:
-            cutoff = time.time() - (60 * 60 * 12)  # 12 hours
+            cutoff = time.time() - self.WINDOW_HOURS * 3600
             
             stmt = select(NewsItem).where(
                 NewsItem.in_digest == False,
@@ -104,7 +123,7 @@ class DigestService:
 
             if not items:
                 self.log.info("No Zenit-relevant items for digest.")
-                return
+                return DigestOutcome.NOTHING
 
             # Sort by importance
             scored_items = []
@@ -200,8 +219,8 @@ class DigestService:
                 )
             except Exception as e:
                 # Nothing is marked as sent, so the next run retries these items.
-                self.log.error(f"Failed to send digest: {e}")
-                return
+                self.log.error(f"Failed to send digest: {type(e).__name__}: {e}")
+                return DigestOutcome.FAILED
 
             collapsed = [other for group in duplicates.values() for other in group]
             for item in sent_items + excess_items + collapsed:
@@ -209,9 +228,23 @@ class DigestService:
 
             history = DigestHistory(items_count=len(sent_items))
             session.add(history)
-            await session.commit()
+            try:
+                await session.commit()
+            except Exception as e:
+                # Сообщение УЖЕ в канале, а пометка не записалась. Следующий
+                # цикл выберет те же строки и отправит их повторно. Логируем
+                # явно: иначе дубль в канале выглядит необъяснимым, а причина —
+                # сбой записи минутой раньше.
+                await session.rollback()
+                self.log.error(
+                    f"Digest reached the channel but was not marked as sent "
+                    f"({type(e).__name__}: {e}). The next run will resend "
+                    f"{len(sent_items)} items."
+                )
+                return DigestOutcome.FAILED
 
             self.log.info(
                 f"Digest sent with {len(sent_items)} Zenit items "
                 f"({len(excess_items)} dropped as excess)."
             )
+            return DigestOutcome.SENT

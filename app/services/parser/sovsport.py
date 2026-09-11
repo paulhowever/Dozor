@@ -1,3 +1,4 @@
+import logging
 import httpx
 from datetime import datetime, timezone
 from selectolax.parser import HTMLParser
@@ -96,7 +97,8 @@ class SovsportParser(BaseParser):
                         items.append((href, title, published))
                         
                 except Exception as e:
-                    self.log.error(f"Error polling Sovsport ({url}): {e}")
+                    self.log.error(f"Error polling Sovsport ({url}): {type(e).__name__}: {e}",
+                                   exc_info=self.log.isEnabledFor(logging.DEBUG))
 
         # Компактные карточки даты не несут, поэтому жаловаться каждый цикл
         # бессмысленно — сообщаем при изменении картины. Счётчик в классе:

@@ -196,7 +196,7 @@ def _load_from_files(file_paths: list, min_length: int = 2) -> set:
                         if line and not line.startswith("#") and len(line) > min_length:
                             keywords.add(line)
             except Exception as e:
-                log.error(f"Error loading {fpath}: {e}")
+                log.error(f"Error loading {fpath}: {type(e).__name__}: {e}")
     return keywords
 
 def get_blocklist() -> set:

@@ -1,3 +1,4 @@
+import logging
 """
 Common RSS parser.
 
@@ -50,7 +51,10 @@ class RssParser(BaseParser):
                     items.extend(self._entries_to_items(feed.entries))
 
                 except Exception as e:
-                    self.log.error(f"Error polling {self.__class__.__name__} ({feed_url}): {e}")
+                    self.log.error(
+                        f"Error polling {self.__class__.__name__} ({feed_url}): "
+                        f"{type(e).__name__}: {e}",
+                        exc_info=self.log.isEnabledFor(logging.DEBUG))
 
         return self._dedupe(items)
 

@@ -494,6 +494,62 @@ def test_items_outside_the_window_are_not_sent(run_with_db, monkeypatch):
     assert bot.messages == [], "новость старше окна в дайджест не попадает"
 
 
+def test_generate_digest_reports_what_actually_happened(run_with_db, monkeypatch):
+    """
+    Кнопка админки безусловно отвечала «✅ Дайджест отправлен!», потому что
+    generate_digest ничего не возвращал. Отличить успех от молчания и от сбоя
+    было нельзя — а обе эти ситуации операторy как раз и важны.
+    """
+    bot = _BotRecorder()
+    monkeypatch.setattr(digest_module, "bot", bot)
+    _force_day(monkeypatch)
+
+    async def scenario(maker):
+        outcomes = []
+        # Нечего слать: база пуста.
+        outcomes.append(await digest_module.DigestService().generate_digest())
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Зенит подписал контракт"),
+        ])
+        outcomes.append(await digest_module.DigestService().generate_digest())
+        # Второй вызов подряд: всё уже отправлено.
+        outcomes.append(await digest_module.DigestService().generate_digest())
+        return outcomes
+
+    empty, sent, again = run_with_db(scenario)
+    assert empty is digest_module.DigestOutcome.NOTHING
+    assert sent is digest_module.DigestOutcome.SENT
+    assert again is digest_module.DigestOutcome.NOTHING
+
+
+def test_a_failed_send_is_reported_as_failure(run_with_db, monkeypatch):
+    """Сбой отправки обязан быть отличим от «нечего слать»."""
+    monkeypatch.setattr(digest_module, "bot", _BotRecorder(fail=True))
+    _force_day(monkeypatch)
+
+    async def scenario(maker):
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Зенит подписал контракт"),
+        ])
+        return await digest_module.DigestService().generate_digest()
+
+    assert run_with_db(scenario) is digest_module.DigestOutcome.FAILED
+
+
+def test_every_outcome_has_an_admin_message():
+    """
+    Отображение исходов в ответы админки должно быть полным. Добавить новый
+    исход и забыть сообщение — значит вернуть кнопке невнятный ответ.
+    """
+    from app.bot.handlers import admin as admin_module
+    import inspect
+
+    source = inspect.getsource(admin_module.cb_force_digest)
+    for outcome in digest_module.DigestOutcome:
+        assert f"DigestOutcome.{outcome.name}" in source, \
+            f"для исхода {outcome.name} нет ответа в кнопке админки"
+
+
 def test_cleanup_removes_only_irrelevant_news(run_with_db, monkeypatch):
     """Чистка идёт страницами; удалиться должно только нерелевантное."""
     monkeypatch.setattr(digest_module.DigestService, "CLEANUP_BATCH", 2)

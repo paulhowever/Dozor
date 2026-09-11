@@ -1,3 +1,4 @@
+import logging
 import httpx
 from datetime import datetime
 from app.services.parser.base import BaseParser
@@ -75,6 +76,7 @@ class XParser(BaseParser):
                     items.append((link, text, dt))
 
         except Exception as e:
-            self.log.error(f"Error polling X: {e}")
+            self.log.error(f"Error polling X: {type(e).__name__}: {e}",
+                           exc_info=self.log.isEnabledFor(logging.DEBUG))
 
         return items

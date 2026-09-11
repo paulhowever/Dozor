@@ -1,3 +1,4 @@
+import logging
 import re
 import httpx
 from datetime import datetime, timezone
@@ -134,7 +135,8 @@ class SportsdailyParser(BaseParser):
                         items.append((href, title, dt))
 
                 except Exception as e:
-                    self.log.error(f"Error polling Sportsdaily ({url}): {e}")
+                    self.log.error(f"Error polling Sportsdaily ({url}): {type(e).__name__}: {e}",
+                                   exc_info=self.log.isEnabledFor(logging.DEBUG))
 
         # Компактные карточки даты не несут никогда, поэтому жаловаться каждый
         # цикл бессмысленно — сообщаем один раз за запуск, если картина

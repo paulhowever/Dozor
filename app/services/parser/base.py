@@ -153,7 +153,8 @@ class BaseParser(ABC):
                 await session.commit()
             except Exception as e:
                 await session.rollback()
-                self.log.error(f"Parser {source}: failed to save batch, no alerts sent: {e}")
+                self.log.error(f"Parser {source}: failed to save batch of {saved_count}, no alerts sent: "
+                    f"{type(e).__name__}: {e}")
                 return
 
         for title, url in pending_alerts:
