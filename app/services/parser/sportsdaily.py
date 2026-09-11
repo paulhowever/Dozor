@@ -30,6 +30,12 @@ class SportsdailyParser(BaseParser):
         "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
     }
 
+    # Карточка статьи и узел с её временем. Вынесены в константы, потому что
+    # используются и при обходе листинга, и при проверке «одна ли карточка в
+    # контейнере» — расхождение между этими местами дало бы чужие даты.
+    CARD_SELECTOR = "a[class*='articleCard_articleCard']"
+    INFO_SELECTOR = "div[class*='articleCardInfoBottom'], div[class*='articleCardTextInfo']"
+
     # Сколько карточек без даты было в прошлый раз — чтобы не повторять
     # одно и то же сообщение каждую минуту. Общий для всех экземпляров.
     _last_undated = None
@@ -73,14 +79,26 @@ class SportsdailyParser(BaseParser):
         контейнере, рядом с заголовком. Раньше смотрели только внутрь, и 69
         карточек за цикл оставались без даты.
         """
-        for node in (card, card.parent):
-            if node is None:
-                continue
-            info = node.css_first("div[class*='articleCardInfoBottom'], div[class*='articleCardTextInfo']")
-            moment = dates.parse_russian_datetime(info.text() if info else "", settings.TZ)
-            if moment:
-                return moment
-        return None
+        info = card.css_first(self.INFO_SELECTOR)
+        moment = dates.parse_russian_datetime(info.text() if info else "", settings.TZ)
+        if moment:
+            return moment
+
+        # Подъём к родителю нужен компактным карточкам: у них время лежит
+        # снаружи ссылки. Но css_first вернёт ПЕРВЫЙ подходящий узел поддерева,
+        # и если в контейнере лежит не одна карточка, соседи молча получат
+        # чужое время.
+        #
+        # Считаем именно карточки, а не ссылки: в реальной вёрстке родитель
+        # содержит одну карточку и несколько посторонних ссылок — на рубрику и
+        # автора. Замер по живой странице: 42 карточки из 47 берут дату из
+        # родителя с несколькими ссылками, поэтому проверка «ровно одна ссылка»
+        # (она стоит у Sovsport, где вёрстка другая) обнулила бы им даты.
+        parent = card.parent
+        if parent is None or len(parent.css(self.CARD_SELECTOR)) > 1:
+            return None
+        info = parent.css_first(self.INFO_SELECTOR)
+        return dates.parse_russian_datetime(info.text() if info else "", settings.TZ)
 
     async def poll(self):
         items = []
@@ -95,7 +113,7 @@ class SportsdailyParser(BaseParser):
 
                     # Article cards only — this also drops the navigation links
                     # that the old length-based heuristic had to guess away.
-                    for card in html.css("a[class*='articleCard_articleCard']"):
+                    for card in html.css(self.CARD_SELECTOR):
                         href = card.attributes.get("href", "")
                         if not href:
                             continue

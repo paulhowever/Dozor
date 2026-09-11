@@ -114,6 +114,37 @@ def test_date_is_read_from_the_parent_container(parser):
     assert (dt.year, dt.month, dt.day) == (2026, 9, 9)
 
 
+def test_a_shared_container_does_not_lend_its_date_to_neighbours(parser):
+    """
+    css_first возвращает ПЕРВЫЙ подходящий узел поддерева. Если контейнер
+    держит несколько карточек, вторая и дальше молча получали время первой —
+    тихая порча данных вместо честного отсутствия даты.
+
+    Считаем именно карточки, а не ссылки: в живой вёрстке у родителя одна
+    карточка и несколько посторонних ссылок (рубрика, автор), и проверка по
+    ссылкам обнулила бы даты 42 карточкам из 47.
+    """
+    html = """
+    <div class="grid">
+      <a class="articleCard_articleCard__a1" href="/articles/first/">
+        <div class="articleCard_articleCardTextTitle__x">Первая новость про «Зенит»</div>
+      </a>
+      <div class="articleCard_articleCardTextInfo__x"><span>09:04 · 09.09.2026</span></div>
+      <a class="articleCard_articleCard__a2" href="/articles/second/">
+        <div class="articleCard_articleCardTextTitle__y">Вторая новость про «Спартак»</div>
+      </a>
+      <div class="articleCard_articleCardTextInfo__y"><span>21:40 · 09.09.2026</span></div>
+    </div>
+    """
+    cards = HTMLParser(html).css("a[class*='articleCard_articleCard']")
+    assert len(cards) == 2
+    for card in cards:
+        assert parser._parse_published(card) is None, (
+            "дата соседа хуже, чем её отсутствие: отсутствие честно откатится "
+            "на now(), а чужое время уедет в дайджест как настоящее"
+        )
+
+
 def test_no_date_anywhere_returns_none(parser):
     card = HTMLParser('<div><a href="/x/">Заголовок без всякой даты</a></div>').css_first("a")
     assert parser._parse_published(card) is None
