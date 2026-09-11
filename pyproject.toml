@@ -22,6 +22,9 @@ dependencies = [
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
+    # Предохранитель: сломанная пагинация в cleanup_irrelevant_news вешает
+    # набор в бесконечном цикле вместо внятной ошибки. Проверено вручную.
+    "pytest-timeout>=2.3",
 ]
 
 [build-system]
@@ -31,3 +34,6 @@ build-backend = "setuptools.build_meta"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+# Ни один тест здесь не работает секундами: весь набор проходит за ~2 с.
+# Минута — это «что-то зациклилось», а не «долгий тест».
+timeout = 60
