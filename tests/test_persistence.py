@@ -346,10 +346,69 @@ def test_night_mode_skips_the_digest(run_with_db, monkeypatch):
             _item("https://a.test/1", "Зенит подписал контракт"),
         ])
         await digest_module.DigestService().generate_digest()
+        # Замер ДО force обязателен. Прежняя версия проверяла только итог после
+        # обоих вызовов: без ночного режима первый вызов отправлял дайджест,
+        # второй не находил ничего — итог тот же, и удаление защиты проходило
+        # незамеченным.
+        sent_at_night = list(bot.messages)
         await digest_module.DigestService().generate_digest(force=True)
+        return sent_at_night
+
+    sent_at_night = run_with_db(scenario)
+    assert sent_at_night == [], "ночью в канал не уходит ничего"
+    assert len(bot.messages) == 1, "но force обязан сработать"
+
+
+def test_a_second_digest_does_not_resend_the_first(run_with_db, monkeypatch):
+    """
+    Фильтр `in_digest == False` отсекает уже отправленное. Ни один тест не
+    делал двух успешных отправок подряд, поэтому удаление фильтра проходило
+    незаметно — а в канале это выглядело бы как повтор всей пачки.
+    """
+    bot = _BotRecorder()
+    monkeypatch.setattr(digest_module, "bot", bot)
+    _force_day(monkeypatch)
+
+    async def scenario(maker):
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Зенит подписал контракт"),
+        ])
+        await digest_module.DigestService().generate_digest()
+        after_first = list(bot.messages)
+        await digest_module.DigestService().generate_digest()
+        return after_first
+
+    after_first = run_with_db(scenario)
+    assert len(after_first) == 1, "первый дайджест обязан уйти"
+    assert len(bot.messages) == 1, "второй не должен слать то же самое заново"
+
+
+def test_items_outside_the_window_are_not_sent(run_with_db, monkeypatch):
+    """
+    Дайджест берёт только обнаруженное за последние 12 часов. Ничто не
+    создавало старую недоставленную новость, поэтому окно можно было убрать,
+    не уронив набор.
+
+    Такие хвосты реальны: они остаются в базе, когда бот стоял дольше окна.
+    """
+    bot = _BotRecorder()
+    monkeypatch.setattr(digest_module, "bot", bot)
+    _force_day(monkeypatch)
+
+    async def scenario(maker):
+        stale = datetime.now(timezone.utc).timestamp() - 13 * 3600
+        # Напрямую в базу: save_items проставляет dt_detect_utc текущим временем.
+        async with maker() as session:
+            session.add(NewsItem(
+                url="https://a.test/stale", source="Championat",
+                title="Зенит подписал контракт",
+                dt_pub_utc=stale, dt_detect_utc=stale,
+            ))
+            await session.commit()
+        await digest_module.DigestService().generate_digest()
 
     run_with_db(scenario)
-    assert len(bot.messages) == 1, "ночью молчим, но force обязан сработать"
+    assert bot.messages == [], "новость старше окна в дайджест не попадает"
 
 
 def test_cleanup_removes_only_irrelevant_news(run_with_db, monkeypatch):
