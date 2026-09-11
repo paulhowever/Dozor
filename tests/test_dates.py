@@ -198,6 +198,21 @@ def test_strip_keeps_a_time_at_the_very_end():
     assert dates.strip_date_prefix(title) == title
 
 
+def test_strip_handles_a_bullet_between_the_date_and_the_section():
+    """
+    Формат подборок Sovsport: «21:00, 08 сентября · ФутболЗаголовок».
+
+    Между датой и рубрикой стоит разделитель, а шаблон допускал только пробелы —
+    рубрика оставалась приклеенной к заголовку и шла в дайджест и в матчинг
+    ключевиков. Заголовок взят из корпуса дословно.
+    """
+    raw = ("21:00, 08 сентября · ФутболОлейников – недооценённая угроза. "
+           "ЦСКА получает топ-игрока в атаку")
+    assert dates.strip_date_prefix(raw) == (
+        "Олейников – недооценённая угроза. ЦСКА получает топ-игрока в атаку"
+    )
+
+
 def test_strip_understands_a_capitalised_month():
     """
     `_MONTH_RE` скомпилирован с re.I, но в strip_date_prefix подставлялся его

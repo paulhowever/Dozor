@@ -145,6 +145,34 @@ def test_a_shared_container_does_not_lend_its_date_to_neighbours(parser):
         )
 
 
+def test_extraneous_links_in_the_container_do_not_block_the_date(parser):
+    """
+    Считаем карточки, а не ссылки — и этот тест обязан различать два варианта.
+
+    В живой вёрстке у контейнера одна карточка и несколько посторонних ссылок:
+    на рубрику и на автора. Проверка «ровно одна ссылка» (она уместна у
+    Sovsport, где разметка другая) обнулила бы здесь дату — по замеру живой
+    страницы это 42 карточки из 47.
+
+    Без этого теста «упрощение» обратно к подсчёту ссылок проходит незаметно:
+    набор остаётся зелёным.
+    """
+    html = """
+    <div class="articleCard_articleCardTextContainer__x">
+      <a class="tag" href="/football/">Футбол</a>
+      <a class="author" href="/authors/ivanov/">Иванов</a>
+      <div class="articleCard_articleCardTextInfo__x"><span>21:38 · 09.09.2026</span></div>
+      <a class="articleCard_articleCard__only" href="/articles/one/">
+        <div class="articleCard_articleCardTextTitle__x">Единственная карточка про «Зенит»</div>
+      </a>
+    </div>
+    """
+    card = HTMLParser(html).css_first("a[class*='articleCard_articleCard']")
+    dt = parser._parse_published(card)
+    assert dt is not None, "посторонние ссылки не должны лишать карточку даты"
+    assert (dt.year, dt.month, dt.day) == (2026, 9, 9)
+
+
 def test_no_date_anywhere_returns_none(parser):
     card = HTMLParser('<div><a href="/x/">Заголовок без всякой даты</a></div>').css_first("a")
     assert parser._parse_published(card) is None
