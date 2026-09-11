@@ -9,7 +9,7 @@ import json
 
 import pytest
 
-from app.services import importance
+from app.services import importance, relevance
 
 
 @pytest.fixture(autouse=True)
@@ -122,3 +122,22 @@ def test_probability_is_between_zero_and_one(tmp_path, monkeypatch):
     _write_model(monkeypatch, tmp_path, {"зенит": 100.0}, bias=100.0)
     p = importance.model_probability("Зенит " * 50)
     assert 0.0 <= p <= 1.0, "сигмоида не должна переполняться на больших весах"
+
+
+def test_alert_threshold_comes_from_settings(monkeypatch):
+    """
+    Порог алерта настраивается через ALERT_MIN_LEVEL, а не захардкожен.
+
+    Заголовок ниже даёт уровень 3 — «игрок + ключевик». При пороге 4 он в
+    срочное не идёт, при пороге 3 идёт. Замеры, по которым выбрано значение
+    по умолчанию, — в комментарии к настройке.
+    """
+    title = "Глушенков, Кривцов, Жубал и Овсянников – лучшие в РПЛ на своих позициях по индексу ГОЛа"
+    level, _ = relevance.calculate_importance(title)
+    assert level == 3, "фикстура устарела: заголовок должен давать ровно 3"
+
+    monkeypatch.setattr(importance.settings, "ALERT_MIN_LEVEL", 4)
+    assert importance.should_alert(title) is False
+
+    monkeypatch.setattr(importance.settings, "ALERT_MIN_LEVEL", 3)
+    assert importance.should_alert(title) is True

@@ -22,6 +22,7 @@ import logging
 import math
 import os
 
+from app.core.config import settings
 from app.services import relevance
 
 log = logging.getLogger("ImportanceService")
@@ -110,5 +111,11 @@ def score(title: str) -> tuple[int, str]:
 
 
 def should_alert(title: str) -> bool:
-    """Слать ли мгновенный алерт. Порог тот же, что и у правил: score >= 3."""
-    return score(title)[0] >= 3
+    """
+    Слать ли мгновенный алерт.
+
+    Порог настраивается через ALERT_MIN_LEVEL в .env — там же и замеры, по
+    которым выбрано значение по умолчанию. Ниже порог — больше новостей
+    доезжает срочными, но и больше шума.
+    """
+    return score(title)[0] >= settings.ALERT_MIN_LEVEL
