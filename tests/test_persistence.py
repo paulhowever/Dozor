@@ -49,6 +49,31 @@ class _BotRecorder:
         self.messages.append(text)
 
 
+class _FailingCommit:
+    """
+    Сессия, у которой падает ТОЛЬКО commit.
+
+    Подменять AsyncSession.commit глобально нельзя: тогда упадёт и
+    подготовительный save_items, который наполняет базу и снимает защиту
+    холодного старта, — и тест перестанет проверять то, ради чего написан.
+    """
+
+    def __init__(self, ctx):
+        self._ctx = ctx
+
+    async def __aenter__(self):
+        session = await self._ctx.__aenter__()
+
+        async def boom():
+            raise RuntimeError("база недоступна")
+
+        session.commit = boom
+        return session
+
+    async def __aexit__(self, *exc):
+        return await self._ctx.__aexit__(*exc)
+
+
 @pytest.fixture
 def run_with_db(tmp_path, monkeypatch):
     """
@@ -220,6 +245,64 @@ def test_cold_start_saves_without_alerting(run_with_db, monkeypatch):
     titles = run_with_db(scenario)
     assert len(titles) == 2, "новости обязаны сохраниться"
     assert recorder.sent == [], "но алертов быть не должно"
+
+
+def test_a_failed_commit_sends_no_alerts(run_with_db, monkeypatch):
+    """
+    Алерты копятся и уходят только после успешного коммита: отправить раньше —
+    значит при откате транзакции разослать их повторно на следующем опросе.
+
+    Порядок был выбран намеренно, но ни один тест не ронял commit, поэтому
+    перенос отправки ПЕРЕД коммитом проходил незамеченным.
+    """
+    from app.services import importance
+    assert importance.should_alert("Зенит официально подписал контракт с нападающим"), \
+        "заголовок обязан быть алертным, иначе pending_alerts пуст в любом случае"
+
+    recorder = _AlertRecorder()
+    monkeypatch.setattr(base_module, "alert_service", recorder)
+
+    async def scenario(maker):
+        # Прогреваем источник: на пустой базе сработает защита холодного старта
+        # и алертов не будет независимо от коммита — тест стал бы вакуумным.
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/0", "Зенит провёл тренировку"),
+        ])
+        recorder.sent.clear()
+
+        monkeypatch.setattr(base_module, "async_session",
+                            lambda: _FailingCommit(maker()))
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Зенит официально подписал контракт с нападающим"),
+        ])
+
+    run_with_db(scenario)
+    assert recorder.sent == [], "коммит не прошёл — в канал уходить нечему"
+
+
+def test_a_mixed_batch_does_not_lose_the_new_item(run_with_db, monkeypatch):
+    """
+    В пачке приходит и уже сохранённый URL, и новый. Проверка дубля по базе
+    отбрасывает первый до session.add.
+
+    Без неё уникальный индекс ронял бы commit целиком — и новая новость
+    терялась бы вместе с дубликатом. Тест зелёный с самого начала: его смысл в
+    мутационной проверке, а не в текущем дефекте.
+    """
+    async def scenario(maker):
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Зенит подписал контракт"),
+        ])
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Зенит подписал контракт"),          # уже в базе
+            _item("https://a.test/2", "Зенит объявил о травме Вендела"),   # новая
+        ])
+        return await _titles(maker)
+
+    titles = run_with_db(scenario)
+    assert "Зенит объявил о травме Вендела" in titles, \
+        "новая новость не должна теряться из-за дубликата в той же пачке"
+    assert len(titles) == 2
 
 
 def test_restart_with_history_still_alerts(run_with_db, monkeypatch):
