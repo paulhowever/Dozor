@@ -10,7 +10,7 @@
 import logging
 
 from aiogram import F, Router
-from aiogram.types import CallbackQuery
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup
 from sqlalchemy import select
 
 from app.bot.handlers.admin import deny_if_not_admin
@@ -69,3 +69,56 @@ async def cb_feedback(callback: CallbackQuery):
             # Текст мог не измениться или сообщение оказаться слишком старым для
             # правки — оценка уже записана, терять её из-за этого незачем.
             log.debug(f"Feedback: could not edit the alert: {type(e).__name__}: {e}")
+
+
+@router.callback_query(F.data.startswith("fbd:"))
+async def cb_digest_feedback(callback: CallbackQuery):
+    """
+    Оценка новости, вынесенной наверх дайджеста.
+
+    Отличается от кнопки под алертом одним: правится не текст, а клавиатура.
+    Дайджест общий на десяток новостей, и дописывать в его конец «отмечено
+    важной» бессмысленно — непонятно, что именно отмечено. Вместо этого
+    исчезает пара кнопок той строки, которую оценили.
+    """
+    if await deny_if_not_admin(callback):
+        return
+
+    try:
+        _, flag, raw_id = (callback.data or "").split(":", 2)
+        important = flag == "1"
+        news_id = int(raw_id)
+    except (ValueError, AttributeError):
+        await callback.answer("Не разобрал кнопку.", show_alert=True)
+        return
+
+    try:
+        async with async_session() as session:
+            item = await session.scalar(select(NewsItem).where(NewsItem.id == news_id))
+    except Exception as e:
+        log.error(f"Digest feedback: lookup failed: {type(e).__name__}: {e}")
+        await callback.answer("База недоступна, оценка не записана.", show_alert=True)
+        return
+
+    if item is None:
+        await callback.answer("Новость уже удалена из базы.", show_alert=True)
+        return
+
+    user_id = callback.from_user.id if callback.from_user else 0
+    if not feedback.record(item.source, item.url, item.title, important, user_id):
+        await callback.answer("Не удалось записать. Подробности в логе.", show_alert=True)
+        return
+
+    await callback.answer(f"{'Важно ✅' if important else 'Не важно ❌'}: {item.title[:40]}")
+
+    msg = callback.message
+    if not msg or not msg.reply_markup:
+        return
+    rows = [row for row in msg.reply_markup.inline_keyboard
+            if not any((b.callback_data or "").endswith(f":{news_id}") for b in row)]
+    try:
+        await msg.edit_reply_markup(
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=rows) if rows else None)
+    except Exception as e:
+        # Оценка записана; неудачная правка клавиатуры её не отменяет.
+        log.debug(f"Digest feedback: could not edit the keyboard: {type(e).__name__}: {e}")

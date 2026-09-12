@@ -169,3 +169,100 @@ def test_a_malformed_button_is_rejected(feedback_dir, monkeypatch):
     cb = _Callback("fb:мусор", user_id=42)
     asyncio.run(handler.cb_feedback(cb))
     assert _rows(feedback_dir) == []
+
+
+# ---------- кнопки под дайджестом ----------
+
+def test_digest_feedback_records_and_drops_only_its_own_row(monkeypatch, tmp_path):
+    """
+    Нажатие правит клавиатуру, а не текст: дайджест общий на десяток новостей,
+    и дописывать в его конец «отмечено важной» бессмысленно. Исчезнуть должна
+    ровно та пара кнопок, которую нажали.
+    """
+    import asyncio
+
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+    from app.bot.handlers import feedback as handler
+    from app.core.config import settings
+    from app.services import feedback as feedback_service
+
+    monkeypatch.setattr(settings, "ADMIN_IDS_STR", "1")
+    monkeypatch.setattr(feedback_service, "FEEDBACK_DIR", tmp_path)
+
+    class _Item:
+        id, source, url, title = 7, "Championat", "https://a.test/7", "Зенит подписал контракт"
+
+    class _Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def scalar(self, *a, **kw):
+            return _Item()
+
+    monkeypatch.setattr(handler, "async_session", lambda: _Session())
+
+    edited = {}
+
+    class _Msg:
+        reply_markup = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="1 ✅", callback_data="fbd:1:7"),
+             InlineKeyboardButton(text="1 ❌", callback_data="fbd:0:7")],
+            [InlineKeyboardButton(text="2 ✅", callback_data="fbd:1:9"),
+             InlineKeyboardButton(text="2 ❌", callback_data="fbd:0:9")],
+        ])
+
+        async def edit_reply_markup(self, reply_markup=None):
+            edited["kb"] = reply_markup
+
+        async def edit_text(self, *a, **kw):
+            raise AssertionError("текст дайджеста править нельзя — он общий")
+
+    class _Callback:
+        data = "fbd:1:7"
+        from_user = type("U", (), {"id": 1})()
+        message = _Msg()
+
+        def __init__(self):
+            self.answers = []
+
+        async def answer(self, text=None, **kwargs):
+            self.answers.append(text)
+
+    callback = _Callback()
+    asyncio.run(handler.cb_digest_feedback(callback))
+
+    rows = [line for line in (tmp_path / f"feedback-{__import__('datetime').datetime.now(__import__('datetime').timezone.utc):%Y-%m-%d}.jsonl").read_text(encoding="utf-8").splitlines() if line]
+    assert len(rows) == 1, "оценка обязана записаться"
+    assert __import__("json").loads(rows[0])["important"] is True
+
+    left = [b.callback_data for row in edited["kb"].inline_keyboard for b in row]
+    assert left == ["fbd:1:9", "fbd:0:9"], "снимать надо только нажатую пару"
+
+
+def test_digest_feedback_is_closed_to_strangers(monkeypatch):
+    """Клавиатура путешествует с сообщением — доверять ей самой нельзя."""
+    import asyncio
+
+    from app.bot.handlers import feedback as handler
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "ADMIN_IDS_STR", "1")
+
+    class _Callback:
+        data = "fbd:1:7"
+        from_user = type("U", (), {"id": 999})()
+        message = None
+
+        def __init__(self):
+            self.answers = []
+
+        async def answer(self, text=None, **kwargs):
+            self.answers.append(text)
+
+    callback = _Callback()
+    asyncio.run(handler.cb_digest_feedback(callback))
+    assert callback.answers == ["Недостаточно прав."]

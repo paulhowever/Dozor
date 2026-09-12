@@ -11,6 +11,8 @@ from sqlalchemy import select, delete, update
 from app.core.database import async_session, NewsItem, DigestHistory
 from app.core.config import settings
 from app.core.loader import bot
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
 from app.core.constants import clip_title, escape_attr, escape_html, get_source_emoji
 from app.services import relevance
 from app.services import dedup
@@ -140,9 +142,64 @@ class DigestService:
             line += f" <i>(также: {names})</i>"
         return line
 
+    # Сколько важных новостей выносить наверх с кнопками. Больше трёх — это
+    # уже не «главное», а второй дайджест, и стена кнопок под ним.
+    MAX_HIGHLIGHTS = 3
+
+    def _highlights(self, scored_items):
+        """
+        Новости, ради которых стоит читать выпуск.
+
+        Порог тот же, что у мгновенного алерта. Раньше счётчик в шапке считал
+        по захардкоженной двойке и после подъёма ALERT_MIN_LEVEL до трёх стал
+        обещать «важных: 1» там, где важным по нашему же определению не было
+        ничего.
+        """
+        return [triple for triple in scored_items
+                if triple[1] >= settings.ALERT_MIN_LEVEL][:self.MAX_HIGHLIGHTS]
+
+    def _highlight_block(self, highlights, duplicates) -> list[str]:
+        """
+        Блок «Главное» в начале первой части.
+
+        Шапка объявляла «Важных новостей: 1» и на этом замолкала: какая именно
+        — приходилось искать глазами среди трёх десятков строк, сгруппированных
+        по источнику. Номер строки нужен кнопкам: под сообщением их несколько
+        пар, и без номера непонятно, какая к чему.
+        """
+        if not highlights:
+            return []
+        lines = ["🔔 <b>Главное</b>", ""]
+        for n, (item, _, prefix) in enumerate(highlights, 1):
+            line = self._render_item(item, f"{prefix} <b>{n}.</b>", duplicates)
+            lines.append(f"{line} <i>— {item.source}</i>")
+        lines.append("")
+        return lines
+
+    def _highlight_keyboard(self, highlights) -> InlineKeyboardMarkup | None:
+        """
+        Кнопки оценки под дайджестом.
+
+        До этого оценить можно было только то, что пришло мгновенным алертом.
+        Но алерт мог и не дойти — сеть моргнула, — и тогда новость оставалась
+        без единой кнопки. Разметка владельца нужна для P-17, и терять её
+        из-за сбоя отправки незачем.
+
+        Префикс fbd: отличается от fb: под алертом намеренно: там нажатие
+        правит текст сообщения, здесь правит только клавиатуру — дайджест
+        общий, дописывать в его конец «отмечено важной» бессмысленно.
+        """
+        if not highlights:
+            return None
+        rows = [[
+            InlineKeyboardButton(text=f"{n} ✅ важно", callback_data=f"fbd:1:{item.id}"),
+            InlineKeyboardButton(text=f"{n} ❌ нет", callback_data=f"fbd:0:{item.id}"),
+        ] for n, (item, _, _) in enumerate(highlights, 1)]
+        return InlineKeyboardMarkup(inline_keyboard=rows)
+
     def _build_parts(self, scored_items, duplicates):
         """
-        Разложить новости по сообщениям. Возвращает [(текст, [новости])].
+        Разложить новости по сообщениям. Возвращает [(текст, [новости], кнопки)].
 
         Одно сообщение не резиновое, поэтому раскладываем по частям, а не
         обрезаем. Каждая часть знает, какие именно новости в неё попали —
@@ -153,12 +210,27 @@ class DigestService:
         сообщении, неудобно.
         """
         tz = pytz.timezone(settings.TZ)
+
+        highlights = self._highlights(scored_items)
+        highlight_ids = {item.id for item, _, _ in highlights}
+        block = self._highlight_block(highlights, duplicates)
+        # Место под блок резервируем заранее: он уезжает в первое сообщение, и
+        # без резерва оно могло бы перевалить за лимит Telegram.
+        reserve = sum(len(line) + 1 for line in block)
+
         groups = {}
         for item, score, prefix in scored_items:
+            # Вынесённое наверх не повторяем в списке по источникам: источник у
+            # него подписан прямо в блоке.
+            if item.id in highlight_ids:
+                continue
             groups.setdefault(item.source, []).append((item, score, prefix))
 
         parts = []          # [[ (строка, новость|None), ... ], ...]
         current, size = [], 0
+
+        def budget():
+            return self.MESSAGE_BUDGET - (reserve if not parts else 0)
 
         def flush():
             nonlocal current, size
@@ -172,7 +244,7 @@ class DigestService:
             for item, score, prefix in groups[source]:
                 line = self._render_item(item, prefix, duplicates)
                 extra = len(line) + 1 + (len(header) + 1 if need_header else 0)
-                if current and size + extra > self.MESSAGE_BUDGET:
+                if current and size + extra > budget():
                     flush()
                     need_header = True
                     extra = len(line) + 1 + len(header) + 1
@@ -186,6 +258,11 @@ class DigestService:
                 size += 1
         flush()
 
+        # Важное обязано уехать в этом же выпуске: оно не попало ни в одну
+        # группу, и без своей части осталось бы непомеченным навсегда.
+        if highlights and not parts:
+            parts.append([])
+
         # Лишнее не выбрасываем: оно просто не помечается отправленным и уедет
         # следующим выпуском.
         dropped = parts[settings.MAX_DIGEST_PARTS:]
@@ -194,20 +271,23 @@ class DigestService:
 
         rendered = []
         total = len(parts)
-        shown = sum(1 for part in parts for _, item in part if item is not None)
+        shown = sum(1 for part in parts for _, item in part if item is not None) + len(highlights)
         for n, part in enumerate(parts, 1):
             items = [item for _, item in part if item is not None]
             head = ["📰 <b>Дайджест новостей о Зените</b>"]
+            keyboard = None
             if n == 1:
+                items = [item for item, _, _ in highlights] + items
                 times = sorted(i.dt_pub_utc for i in items)
                 head[0] += (f" ({datetime.fromtimestamp(times[0], tz):%H:%M}"
                             f" — {datetime.fromtimestamp(times[-1], tz):%H:%M})")
-                important = sum(1 for _, s, _ in scored_items if s >= 2)
-                if important:
-                    head += ["", f"🔔 <i>Важных новостей: {important}</i>"]
+                head.append("")
+                head += block
+                keyboard = self._highlight_keyboard(highlights)
             if total > 1:
                 head[0] += f" — часть {n} из {total}"
-            head.append("")
+            if not block or n > 1:
+                head.append("")
 
             # «Всего» в части — обманка: их там не всего, а только часть.
             if total > 1:
@@ -218,7 +298,7 @@ class DigestService:
                 tail.append(f"➕ Ещё {len(deferred)} — в следующем выпуске")
             tail.append("#Digest #Zenit")
 
-            rendered.append(("\n".join(head + [l for l, _ in part] + tail), items))
+            rendered.append(("\n".join(head + [l for l, _ in part] + tail), items, keyboard))
         return rendered, deferred
 
     def is_night_mode(self) -> bool:
@@ -328,11 +408,12 @@ class DigestService:
             # вторая не уйдёт, первая всё равно в канале — помечать надо ровно
             # то, что дошло, иначе следующий выпуск повторит уже показанное.
             sent_items = []
-            for n, (text, items) in enumerate(parts, 1):
+            for n, (text, items, keyboard) in enumerate(parts, 1):
                 try:
                     await bot.send_message(
                         chat_id=settings.TELEGRAM_CHANNEL,
                         text=text,
+                        reply_markup=keyboard,
                         disable_web_page_preview=True
                     )
                 except Exception as e:

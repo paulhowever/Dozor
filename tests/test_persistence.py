@@ -388,9 +388,11 @@ def test_a_long_digest_is_split_into_parts(run_with_db, monkeypatch):
     _force_day(monkeypatch)
 
     async def scenario(maker):
+        # Заголовки первого уровня намеренно: важное уезжает в блок «Главное»
+        # первой части и по сообщениям не делится, так что делить было бы нечего.
         await _Parser().save_items("Championat", [
-            _item("https://a.test/1", "Зенит подписал контракт с нападающим"),
-            _item("https://a.test/2", "Зенит объявил о травме Вендела"),
+            _item("https://a.test/1", "Зенит провёл открытую тренировку"),
+            _item("https://a.test/2", "Болельщики Зенита выбрали лучшего игрока"),
         ])
         await digest_module.DigestService().generate_digest()
         async with maker() as session:
@@ -416,8 +418,8 @@ def test_items_beyond_the_part_limit_are_deferred_not_lost(run_with_db, monkeypa
 
     async def scenario(maker):
         await _Parser().save_items("Championat", [
-            _item("https://a.test/1", "Зенит подписал контракт с нападающим"),
-            _item("https://a.test/2", "Зенит объявил о травме Вендела"),
+            _item("https://a.test/1", "Зенит провёл открытую тренировку"),
+            _item("https://a.test/2", "Болельщики Зенита выбрали лучшего игрока"),
         ])
         await digest_module.DigestService().generate_digest()
         async with maker() as session:
@@ -1314,3 +1316,220 @@ def test_retry_clears_only_the_debt_it_delivered(run_with_db, monkeypatch):
     assert resent == 1
     assert debts["https://a.test/first"] is False
     assert debts["https://a.test/second"] is True, "чужой долг снимать нельзя"
+
+
+# ---------- блок «Главное» в дайджесте ----------
+#
+# Шапка объявляла «Важных новостей: 1» и на этом замолкала: какая именно —
+# приходилось искать среди трёх десятков строк, сгруппированных по источнику.
+# Оценить её было нечем: кнопки висели только под мгновенным алертом, а он мог
+# и не дойти — ровно так 12 сентября и случилось, сеть моргнула.
+
+def _digest_text(run_with_db, monkeypatch, titles, source="Championat"):
+    bot = _BotRecorder()
+    monkeypatch.setattr(digest_module, "bot", bot)
+    _force_day(monkeypatch)
+    monkeypatch.setattr(base_module, "alert_service", _AlertRecorder())
+
+    async def scenario(maker):
+        await _Parser().save_items(source, [
+            _item(f"https://a.test/{n}", title) for n, title in enumerate(titles)])
+        await digest_module.DigestService().generate_digest()
+
+    run_with_db(scenario)
+    return bot
+
+
+def test_important_news_goes_to_the_top_of_the_digest(run_with_db, monkeypatch):
+    """Важное — первым, а не там, куда его положит алфавит источников."""
+    bot = _digest_text(run_with_db, monkeypatch, [
+        "Зенит провёл открытую тренировку",
+        "Зенит официально подписал контракт с нападающим",
+        "Болельщики Зенита выбрали лучшего игрока",
+    ])
+    text = bot.messages[0]
+    assert "🔔 <b>Главное</b>" in text
+    assert text.index("подписал контракт") < text.index("открытую тренировку"), \
+        "важная новость обязана стоять выше рядовых"
+    assert text.index("Главное") < text.index("Championat"), \
+        "блок идёт до списка по источникам"
+
+
+def test_the_important_item_is_not_repeated_below(run_with_db, monkeypatch):
+    """Иначе одна новость показана дважды в одном сообщении."""
+    bot = _digest_text(run_with_db, monkeypatch, [
+        "Зенит официально подписал контракт с нападающим",
+        "Зенит провёл открытую тренировку",
+    ])
+    assert bot.messages[0].count("подписал контракт") == 1
+
+
+def test_the_highlight_names_its_source(run_with_db, monkeypatch):
+    """Вынесенная наверх новость теряет подпись источника — возвращаем её в строку."""
+    bot = _digest_text(run_with_db, monkeypatch,
+                       ["Зенит официально подписал контракт с нападающим"],
+                       source="Sovsport")
+    assert "— Sovsport</i>" in bot.messages[0]
+
+
+def test_the_digest_carries_rating_buttons_for_the_important(run_with_db, monkeypatch):
+    """
+    Оценить можно было только то, что пришло алертом. Алерт мог не дойти, и
+    новость оставалась без единой кнопки — а разметка нужна для обучения.
+    """
+    bot = _BotRecorder()
+    keyboards = []
+
+    async def send(chat_id, text, **kwargs):
+        bot.messages.append(text)
+        keyboards.append(kwargs.get("reply_markup"))
+
+    monkeypatch.setattr(digest_module, "bot", type("B", (), {"send_message": staticmethod(send)})())
+    _force_day(monkeypatch)
+    monkeypatch.setattr(base_module, "alert_service", _AlertRecorder())
+
+    async def scenario(maker):
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Зенит официально подписал контракт с нападающим"),
+            _item("https://a.test/2", "Зенит провёл открытую тренировку"),
+        ])
+        await digest_module.DigestService().generate_digest()
+        async with maker() as session:
+            rows = await session.execute(select(NewsItem))
+            return {i.title: i.id for i in rows.scalars().all()}
+
+    ids = run_with_db(scenario)
+    kb = keyboards[0]
+    assert kb is not None, "под дайджестом обязаны быть кнопки оценки"
+    data = [b.callback_data for row in kb.inline_keyboard for b in row]
+    important_id = ids["Зенит официально подписал контракт с нападающим"]
+    assert data == [f"fbd:1:{important_id}", f"fbd:0:{important_id}"]
+    for d in data:
+        assert len(d.encode()) <= 64, "Telegram режет callback_data на 64 байтах"
+
+
+def test_an_ordinary_digest_has_no_buttons(run_with_db, monkeypatch):
+    """Кнопки под каждой строкой — стена; они только у вынесенных наверх."""
+    keyboards = []
+
+    async def send(chat_id, text, **kwargs):
+        keyboards.append(kwargs.get("reply_markup"))
+
+    monkeypatch.setattr(digest_module, "bot", type("B", (), {"send_message": staticmethod(send)})())
+    _force_day(monkeypatch)
+
+    async def scenario(maker):
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Зенит провёл открытую тренировку")])
+        await digest_module.DigestService().generate_digest()
+
+    run_with_db(scenario)
+    assert keyboards[0] is None
+
+
+def test_highlights_are_capped(run_with_db, monkeypatch):
+    """Больше трёх — это уже не «главное», а второй дайджест и стена кнопок."""
+    monkeypatch.setattr(digest_module.DigestService, "MAX_HIGHLIGHTS", 2)
+    bot = _digest_text(run_with_db, monkeypatch, [
+        "Зенит официально подписал контракт с нападающим",
+        "Зенит объявил о травме Вендела",
+        "Зенит объявил об уходе главного тренера",
+    ])
+    text = bot.messages[0]
+    block = text.split("Главное")[1].split("📊")[0]
+    assert block.count("<b>1.</b>") == 1 and block.count("<b>2.</b>") == 1
+    assert "<b>3.</b>" not in block
+
+
+def test_highlights_are_marked_sent(run_with_db, monkeypatch):
+    """
+    Вынесенное наверх не попадает ни в одну группу источников. Не включить его
+    в список отправленного — значит показывать его в каждом выпуске вечно.
+    """
+    _digest_text(run_with_db, monkeypatch,
+                 ["Зенит официально подписал контракт с нападающим"])
+
+    bot = _BotRecorder()
+    monkeypatch.setattr(digest_module, "bot", bot)
+
+    async def scenario(maker):
+        async with maker() as session:
+            rows = await session.execute(select(NewsItem))
+            return [i.in_digest for i in rows.scalars().all()]
+
+    # Отдельная база у второго вызова, поэтому проверяем внутри первого прогона.
+    bot2 = _BotRecorder()
+    monkeypatch.setattr(digest_module, "bot", bot2)
+    _force_day(monkeypatch)
+    monkeypatch.setattr(base_module, "alert_service", _AlertRecorder())
+
+    async def full(maker):
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Зенит официально подписал контракт с нападающим")])
+        await digest_module.DigestService().generate_digest()
+        async with maker() as session:
+            rows = await session.execute(select(NewsItem))
+            marked = [i.in_digest for i in rows.scalars().all()]
+        await digest_module.DigestService().generate_digest()
+        return marked, len(bot2.messages)
+
+    marked, messages = run_with_db(full)
+    assert all(marked), "важная новость обязана быть помечена отправленной"
+    assert messages == 1, "второй выпуск не должен повторять её"
+
+
+def test_the_counter_follows_the_alert_threshold(run_with_db, monkeypatch):
+    """
+    Счётчик считал по захардкоженной двойке. После подъёма ALERT_MIN_LEVEL до
+    трёх он обещал «важных: 1» там, где важным по нашему же определению не было
+    ничего.
+    """
+    # Уровень 2: ключевик есть, «Зенит» упомянут, но подлежащее не он.
+    second_level = "«Динамо» объявило о новом трансфере, намекнув, что «Зениту» помогают судьи"
+    from app.services import importance as importance_module
+    assert importance_module.score(second_level)[0] == 2, "образец сменил уровень"
+
+    monkeypatch.setattr(digest_module.settings, "ALERT_MIN_LEVEL", 4)
+    bot = _digest_text(run_with_db, monkeypatch,
+                       [second_level, "Зенит провёл открытую тренировку"])
+    assert "Главное" not in bot.messages[0], \
+        "при пороге 4 новость второго уровня важной не считается"
+
+
+
+def test_a_lower_threshold_widens_what_counts_as_important(run_with_db, monkeypatch):
+    """Обратная половина: при пороге 2 та же новость попадает в «Главное»."""
+    second_level = "«Динамо» объявило о новом трансфере, намекнув, что «Зениту» помогают судьи"
+    monkeypatch.setattr(digest_module.settings, "ALERT_MIN_LEVEL", 2)
+    bot = _digest_text(run_with_db, monkeypatch,
+                       [second_level, "Зенит провёл открытую тренировку"])
+    assert "Главное" in bot.messages[0]
+
+
+def test_only_the_first_part_carries_the_buttons(run_with_db, monkeypatch):
+    """
+    Одна и та же пара кнопок под каждой частью — это две записи об одной
+    новости и путаница, какую из них считать.
+    """
+    keyboards = []
+
+    async def send(chat_id, text, **kwargs):
+        keyboards.append(kwargs.get("reply_markup"))
+
+    monkeypatch.setattr(digest_module, "bot", type("B", (), {"send_message": staticmethod(send)})())
+    monkeypatch.setattr(digest_module.DigestService, "MESSAGE_BUDGET", 1)
+    _force_day(monkeypatch)
+    monkeypatch.setattr(base_module, "alert_service", _AlertRecorder())
+
+    async def scenario(maker):
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Зенит официально подписал контракт с нападающим"),
+            _item("https://a.test/2", "Зенит провёл открытую тренировку"),
+            _item("https://a.test/3", "Болельщики Зенита выбрали лучшего игрока"),
+        ])
+        await digest_module.DigestService().generate_digest()
+
+    run_with_db(scenario)
+    assert len(keyboards) >= 2, "нужны минимум две части, иначе тест ничего не различает"
+    assert keyboards[0] is not None
+    assert all(kb is None for kb in keyboards[1:]), "кнопки только под первой частью"
