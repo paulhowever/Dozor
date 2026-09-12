@@ -23,6 +23,7 @@ import math
 import os
 
 from app.core.config import settings
+from app.core.constants import importance_emoji
 from app.services import relevance
 
 log = logging.getLogger("ImportanceService")
@@ -106,7 +107,10 @@ def score(title: str) -> tuple[int, str]:
 
     threshold = _load_model().get("threshold", DEFAULT_PROBABILITY)
     if probability >= threshold:
-        return 3, "🔥"
+        # Тот же значок, что у правила третьего уровня: читателю канала
+        # безразлично, словарь его позвал или модель, а два разных значка на
+        # один уровень сделали бы шкалу бессмысленной.
+        return 3, importance_emoji(3)
     return level, emoji
 
 

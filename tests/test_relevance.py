@@ -2,11 +2,12 @@
 Тесты сервиса релевантности.
 
 Это ядро продукта: is_zenit_relevant решает, попадёт ли новость в БД, а
-calculate_importance/should_alert — уйдёт ли мгновенный алерт «СРОЧНО!» в канал.
+calculate_importance/should_alert — уйдёт ли мгновенный алерт в канал.
 Регрессия здесь либо заваливает канал спамом, либо молча теряет новости.
 """
 import pytest
 
+from app.core.config import settings
 from app.services import relevance
 
 
@@ -113,7 +114,7 @@ def test_empty_title_scores_zero(title):
 
 
 def test_should_alert_matches_threshold():
-    """should_alert — это ровно score >= 3, без отдельной логики."""
+    """should_alert — это ровно score >= настроенный порог, без своей логики."""
     for title in [
         "Зенит официально подписал контракт с нападающим",
         "Латышенок получил травму",
@@ -121,7 +122,7 @@ def test_should_alert_matches_threshold():
         "Спартак обыграл ЦСКА",
     ]:
         score, _ = relevance.calculate_importance(title)
-        assert relevance.should_alert(title) is (score >= 3)
+        assert relevance.should_alert(title) is (score >= settings.ALERT_MIN_LEVEL)
 
 
 # ---------- загрузка ключевиков ----------

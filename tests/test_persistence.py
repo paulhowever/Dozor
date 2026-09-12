@@ -32,7 +32,7 @@ class _AlertRecorder:
         self.sent = []
         self.fail = fail
 
-    async def send_alert(self, source, title, url, news_id=None):
+    async def send_alert(self, source, title, url, news_id=None, published=None):
         if self.fail:
             raise RuntimeError("telegram недоступен")
         self.sent.append((source, title, url, news_id))

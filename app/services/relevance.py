@@ -8,6 +8,7 @@ import re
 import threading
 from functools import lru_cache
 from app.core.config import settings
+from app.core.constants import importance_emoji
 
 log = logging.getLogger("RelevanceService")
 
@@ -338,11 +339,15 @@ def calculate_importance(title: str) -> tuple[int, str]:
     Calculate importance score.
 
     Returns (score, emoji):
-    - 4: 🔥 Zenit is SUBJECT + keyword (ALERT)
-    - 3: 🔥 Player + keyword (ALERT)
-    - 2: ⚡️ Keyword + Zenit mentioned (digest priority)
-    - 1: 👤 Zenit/player mentioned (digest)
-    - 0: • Not relevant
+    - 4: «Зенит» подлежащее + ключевик (алерт)
+    - 3: игрок + ключевик (алерт)
+    - 2: ключевик и «Зенит» упомянут (приоритет в дайджесте)
+    - 1: упомянут клуб или игрок (дайджест)
+    - 0: не про нас
+
+    Значки берутся из constants.IMPORTANCE_SCALE — той же шкалы, по которой
+    подписывается шапка алерта. Держать их здесь списком означало бы, что
+    канал и дайджест однажды разъедутся.
     """
     if not title or not title.strip():
         return 0, "•"
@@ -358,17 +363,25 @@ def calculate_importance(title: str) -> tuple[int, str]:
     has_zenit = _matches_any(lemmas, zenit_core)
     
     if has_keyword and zenit_is_subject:
-        return 4, "🔥"
+        level = 4
     elif has_keyword and has_player:
-        return 3, "🔥"
+        level = 3
     elif has_keyword and has_zenit:
-        return 2, "⚡️"
+        level = 2
     elif has_zenit or has_player:
-        return 1, "👤"
+        level = 1
     else:
-        return 0, "•"
+        level = 0
+    return level, importance_emoji(level)
 
 def should_alert(title: str) -> bool:
-    """Check if news should trigger instant alert (score >= 3)"""
-    score, _ = calculate_importance(title)
-    return score >= 3
+    """
+    Ушёл бы алерт по одним правилам, без модели.
+
+    Порог тот же, что у боевого importance.should_alert: две разные границы
+    «важного» в одном репозитории означали бы, что замер меряет не то, что
+    работает. Здесь отличается только отсутствие модели — это нужно
+    train_importance.py, чтобы сравнить её с правилами.
+    """
+    level, _ = calculate_importance(title)
+    return level >= settings.ALERT_MIN_LEVEL

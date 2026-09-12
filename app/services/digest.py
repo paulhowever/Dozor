@@ -11,7 +11,7 @@ from sqlalchemy import select, delete, update
 from app.core.database import async_session, NewsItem, DigestHistory
 from app.core.config import settings
 from app.core.loader import bot
-from app.core.constants import get_source_emoji
+from app.core.constants import clip_title, get_source_emoji
 from app.services import relevance
 from app.services import dedup
 from app.services import importance
@@ -52,6 +52,11 @@ class DigestService:
     # Telegram режет сообщение на 4096 символах. Берём с запасом: длину строки
     # задаёт заголовок, и посчитать её заранее до экранирования нельзя.
     MESSAGE_BUDGET = 3800
+
+    # Длина заголовка в строке дайджеста. Короче, чем в алерте: там новость
+    # одна и ей отдано всё сообщение, здесь их десятки и важнее, чтобы список
+    # оставался списком.
+    TITLE_LIMIT = 100
 
     # Сколько строк разбирать за раз. Релевантность считается в Python, а не в
     # SQL, поэтому строки всё равно надо поднимать — но не все сразу.
@@ -126,9 +131,9 @@ class DigestService:
 
     def _render_item(self, item, prefix, duplicates) -> str:
         """Одна строка новости со ссылкой и пометкой о дублях."""
-        clean_title = item.title.replace("<", "&lt;").replace(">", "&gt;")
-        if len(clean_title) > 100:
-            clean_title = clean_title[:97] + "..."
+        clean_title = clip_title(item.title, self.TITLE_LIMIT)
+        clean_title = (clean_title.replace("&", "&amp;")
+                       .replace("<", "&lt;").replace(">", "&gt;"))
 
         line = f"{prefix} <a href='{item.url}'>{clean_title}</a>"
         also = duplicates.get(item.id)

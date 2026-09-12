@@ -77,7 +77,7 @@ def test_model_can_raise_a_miss_to_alert(tmp_path, monkeypatch):
 
     _write_model(monkeypatch, tmp_path, {"распрощаться": 10.0}, bias=-1.0)
     assert importance.should_alert(title) is True
-    assert importance.score(title) == (3, "🔥")
+    assert importance.score(title) == (3, "⚡️")
 
 
 def test_model_never_lowers_the_rule_score(tmp_path, monkeypatch):

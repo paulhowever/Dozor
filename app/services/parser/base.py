@@ -177,7 +177,8 @@ class BaseParser(ABC):
         # находит новость, чтобы записать оценку владельца. expire_on_commit
         # выключен, поэтому после коммита id читается без похода в базу.
         for item, title, url in pending_alerts:
-            await alert_service.send_alert(source, title, url, news_id=item.id)
+            await alert_service.send_alert(source, title, url, news_id=item.id,
+                                           published=item.dt_pub_utc)
 
         # Итог цикла интересен, только когда что-то изменилось. «saved=0» шесть
         # раз в минуту — это 8600 строк в сутки, в которых тонет всё остальное.
