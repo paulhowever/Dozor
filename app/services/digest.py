@@ -7,7 +7,7 @@ import time
 import pytz
 from enum import Enum
 from datetime import datetime
-from sqlalchemy import select, delete
+from sqlalchemy import select, delete, update
 from app.core.database import async_session, NewsItem, DigestHistory
 from app.core.config import settings
 from app.core.loader import bot
@@ -224,8 +224,39 @@ class DigestService:
         now = datetime.now(tz)
         return 1 <= now.hour < 8
 
+    async def retire_stale(self) -> int:
+        """
+        Списать новости, вышедшие из окна дайджеста так и не отправленными.
+
+        Дайджест берёт только обнаруженное за последние WINDOW_HOURS часов.
+        Всё, что старше, не уйдёт уже никогда — но с `in_digest = 0` оно
+        остаётся «в очереди» и врёт счётчикам: на 12 сентября так висело сорок
+        три новости, накопившиеся за время, пока бот стоял дольше окна.
+
+        Пометка здесь означает «больше не ждёт отправки», а не «отправлено» —
+        ровно в том же смысле, в каком помечается нерелевантное. Инвариант
+        «не помечать отправленным до успеха отправки» не затрагивается: эти
+        строки отправить нельзя в принципе.
+        """
+        cutoff = time.time() - self.WINDOW_HOURS * 3600
+        async with async_session() as session:
+            result = await session.execute(
+                update(NewsItem)
+                .where(NewsItem.in_digest == False, NewsItem.dt_detect_utc <= cutoff)
+                .values(in_digest=True)
+            )
+            await session.commit()
+        retired = result.rowcount or 0
+        if retired:
+            self.log.info(f"Retired {retired} items that left the digest window unsent")
+        return retired
+
     async def generate_digest(self, force: bool = False):
         """Generate and send digest."""
+        # Уборка идёт до проверки ночного режима: хвосты копятся круглосуточно,
+        # и держать их до утра незачем.
+        await self.retire_stale()
+
         if self.is_night_mode() and not force:
             self.log.info("Night mode (01:00-08:00) - skipping digest.")
             return DigestOutcome.NIGHT

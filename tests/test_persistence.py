@@ -787,3 +787,61 @@ def test_the_alert_carries_the_news_id(run_with_db, monkeypatch):
     _, _, url, news_id = recorder.sent[0]
     assert news_id is not None, "алерт обязан нести идентификатор новости"
     assert news_id == ids[url], "и именно той новости, о которой сообщает"
+
+
+def test_items_leaving_the_window_are_retired(run_with_db, monkeypatch):
+    """
+    Новость, вышедшая из окна неотправленной, не уйдёт уже никогда — но с
+    in_digest = 0 она остаётся «в очереди» и врёт счётчикам. На 12 сентября так
+    висело сорок три штуки, накопившиеся, пока бот стоял дольше окна.
+
+    Пометка здесь значит «больше не ждёт отправки», а не «отправлено»: эти
+    строки отправить нельзя в принципе.
+    """
+    bot = _BotRecorder()
+    monkeypatch.setattr(digest_module, "bot", bot)
+    _force_day(monkeypatch)
+
+    async def scenario(maker):
+        stale = datetime.now(timezone.utc).timestamp() - 13 * 3600
+        fresh = datetime.now(timezone.utc).timestamp()
+        async with maker() as session:
+            session.add(NewsItem(url="https://a.test/stale", source="Championat",
+                                 title="Зенит подписал контракт",
+                                 dt_pub_utc=stale, dt_detect_utc=stale))
+            session.add(NewsItem(url="https://a.test/fresh", source="Championat",
+                                 title="Зенит объявил о травме Вендела",
+                                 dt_pub_utc=fresh, dt_detect_utc=fresh))
+            await session.commit()
+
+        await digest_module.DigestService().generate_digest()
+
+        async with maker() as session:
+            rows = await session.execute(select(NewsItem))
+            return {i.url: i.in_digest for i in rows.scalars().all()}
+
+    marks = run_with_db(scenario)
+    assert marks["https://a.test/stale"] is True, "протухшая списана"
+    assert marks["https://a.test/fresh"] is True, "свежая ушла в дайджест"
+    assert len(bot.messages) == 1
+    assert "Зенит подписал контракт" not in bot.messages[0], \
+        "протухшую списали, но в канал она уйти не должна"
+
+
+def test_retiring_is_not_a_silent_delete(run_with_db, monkeypatch):
+    """Списание помечает, а не удаляет: данные для корпуса остаются."""
+    _force_day(monkeypatch)
+
+    async def scenario(maker):
+        stale = datetime.now(timezone.utc).timestamp() - 13 * 3600
+        async with maker() as session:
+            session.add(NewsItem(url="https://a.test/stale", source="Championat",
+                                 title="Зенит подписал контракт",
+                                 dt_pub_utc=stale, dt_detect_utc=stale))
+            await session.commit()
+        retired = await digest_module.DigestService().retire_stale()
+        return retired, len(await _titles(maker))
+
+    retired, left = run_with_db(scenario)
+    assert retired == 1
+    assert left == 1, "строка остаётся в базе"
