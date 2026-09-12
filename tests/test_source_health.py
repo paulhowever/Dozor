@@ -175,3 +175,42 @@ def test_a_finished_job_leaves_no_trace():
         assert not scheduler._running_jobs
 
     _run(main())
+
+
+def test_every_cancellable_job_is_tracked():
+    """
+    В планировщике перечислены три места, где отмена корутины при остановке
+    опасна. Четвёртое — вечерний опрос — обёртки не получило, и заметить это
+    было нечем: обёртка проверялась отдельно от регистрации.
+    """
+    from app.core.config import settings
+    from app.services import daily_review
+    from app.services.alerts import alert_service
+
+    raw = {
+        "alert_retry": alert_service.retry_pending,
+        "daily_review": daily_review.ask,
+    }
+    registered = {}
+
+    class _Collector:
+        def add_job(self, func, *args, **kwargs):
+            if kwargs.get("id"):
+                registered[kwargs["id"]] = func
+
+        def start(self):
+            pass
+
+    collector = _Collector()
+    original, scheduler.scheduler = scheduler.scheduler, collector
+    try:
+        scheduler.setup_scheduler()
+    finally:
+        scheduler.scheduler = original
+
+    for job_id, bare in raw.items():
+        assert job_id in registered, f"джоба {job_id} не зарегистрирована"
+        assert registered[job_id] is not bare, \
+            f"джоба {job_id} зарегистрирована без tracked — остановка её не дождётся"
+    assert "digest" in registered
+    assert settings.DAILY_REVIEW_HOUR  # настройка на месте, иначе джоба не встанет

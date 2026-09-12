@@ -171,9 +171,15 @@ def setup_scheduler():
 
     # Вечерний вопрос владельцу. Пропущенный запуск не догоняется: спросить
     # «как сегодня новости» в три часа ночи — не то же самое, что в десять
-    # вечера, а misfire_grace_time у джоб как раз 30 секунд.
+    # вечера, а misfire_grace_time у джоб как раз 30 секунд. Следствие принято
+    # сознательно: если процесс занят в 22:00 дольше этого, за день не будет
+    # ни карточки, ни строки в журнале.
+    #
+    # tracked — потому что ask() отправляет сообщение и только потом пишет в
+    # журнал: отмена между этими шагами оставит карточку в канале, на которую
+    # нельзя ответить.
     scheduler.add_job(
-        daily_review.ask,
+        tracked(daily_review.ask),
         CronTrigger(hour=settings.DAILY_REVIEW_HOUR, minute=0, timezone=settings.TZ),
         id="daily_review")
     log.info(f"Daily review scheduled at {settings.DAILY_REVIEW_HOUR}:00 {settings.TZ}")

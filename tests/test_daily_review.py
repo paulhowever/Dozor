@@ -89,9 +89,10 @@ def test_counters_read_feedback_by_local_day(run_with_db, tmp_path):
     stale = day - timedelta(hours=4)  # 20:30 МСК прошлых суток
 
     (tmp_path / "feedback-2026-09-11.jsonl").write_text(
-        json.dumps({"important": True, "labeled_at": day.astimezone(timezone.utc).isoformat()},
+        json.dumps({"url": "https://a.test/1", "important": True,
+                    "labeled_at": day.astimezone(timezone.utc).isoformat()},
                    ensure_ascii=False) + "\n"
-        + json.dumps({"important": False,
+        + json.dumps({"url": "https://a.test/2", "important": False,
                       "labeled_at": stale.astimezone(timezone.utc).isoformat()},
                      ensure_ascii=False) + "\n",
         encoding="utf-8")
@@ -131,7 +132,7 @@ def test_the_keyboard_offers_the_whole_scale():
 # ---------- журнал ----------
 
 def test_a_score_attaches_to_its_card(tmp_path):
-    daily_review.record_card("2026-09-12", 555, {"found": 10})
+    daily_review.record_card("2026-09-12", 555, chat_id=-100, data={"found": 10})
     assert daily_review.record_score("2026-09-12", 8, user_id=42)
 
     rows = [json.loads(x) for x in
@@ -148,7 +149,7 @@ def test_a_score_without_a_card_is_refused():
 
 
 def test_rescoring_replaces_rather_than_appends():
-    daily_review.record_card("2026-09-12", 555, {"found": 10})
+    daily_review.record_card("2026-09-12", 555, chat_id=-100, data={"found": 10})
     daily_review.record_score("2026-09-12", 3, user_id=42)
     daily_review.record_score("2026-09-12", 9, user_id=42)
     rows = daily_review._load()
@@ -156,20 +157,20 @@ def test_rescoring_replaces_rather_than_appends():
 
 
 def test_a_comment_finds_its_day_by_the_message_it_answers():
-    daily_review.record_card("2026-09-11", 100, {"found": 1})
-    daily_review.record_card("2026-09-12", 200, {"found": 2})
+    daily_review.record_card("2026-09-11", 100, chat_id=-100, data={"found": 1})
+    daily_review.record_card("2026-09-12", 200, chat_id=-100, data={"found": 2})
 
     card = daily_review.find_by_message(200)
     assert card is not None and card["date"] == "2026-09-12"
     assert daily_review.record_comment(card["date"], "много про трансферы")
 
     rows = {r["date"]: r for r in daily_review._load()}
-    assert rows["2026-09-12"]["comment"] == "много про трансферы"
-    assert rows["2026-09-11"]["comment"] is None
+    assert rows["2026-09-12"]["comments"] == ["много про трансферы"]
+    assert rows["2026-09-11"]["comments"] == []
 
 
 def test_an_unknown_message_matches_no_card():
-    daily_review.record_card("2026-09-12", 200, {"found": 2})
+    daily_review.record_card("2026-09-12", 200, chat_id=-100, data={"found": 2})
     assert daily_review.find_by_message(999) is None
 
 
@@ -178,14 +179,14 @@ def test_a_failed_write_keeps_the_existing_journal(monkeypatch, tmp_path):
     Журнал переписывается целиком. Без os.replace падение посреди записи
     оставило бы обрезанный файл вместо накопленного за месяцы.
     """
-    daily_review.record_card("2026-09-11", 100, {"found": 1})
+    daily_review.record_card("2026-09-11", 100, chat_id=-100, data={"found": 1})
     before = (tmp_path / "daily-review.jsonl").read_text(encoding="utf-8")
 
     def boom(*a, **kw):
         raise OSError("диск кончился")
 
     monkeypatch.setattr(daily_review.json, "dumps", boom)
-    assert daily_review.record_card("2026-09-12", 200, {"found": 2}) is False
+    assert daily_review.record_card("2026-09-12", 200, chat_id=-100, data={"found": 2}) is False
     assert (tmp_path / "daily-review.jsonl").read_text(encoding="utf-8") == before
     assert not list(tmp_path.glob("*.tmp")), "временный файл не должен оставаться"
 
@@ -265,7 +266,7 @@ def test_a_telegram_failure_leaves_no_phantom_card(run_with_db, monkeypatch):
 
 def test_stats_average_the_last_week():
     for n, score in enumerate([5, 7, 9], start=10):
-        daily_review.record_card(f"2026-09-{n}", n, {"found": 1})
+        daily_review.record_card(f"2026-09-{n}", n, chat_id=-100, data={"found": 1})
         daily_review.record_score(f"2026-09-{n}", score, user_id=1)
     summary = daily_review.stats()
     assert summary["total"] == 3
@@ -274,7 +275,7 @@ def test_stats_average_the_last_week():
 
 
 def test_stats_survive_an_unanswered_day():
-    daily_review.record_card("2026-09-12", 1, {"found": 1})
+    daily_review.record_card("2026-09-12", 1, chat_id=-100, data={"found": 1})
     summary = daily_review.stats()
     assert summary["total"] == 0 and summary["week_avg"] is None
 
@@ -285,8 +286,8 @@ def test_a_second_card_for_the_same_day_replaces_the_first():
     или руками. Две строки на день означали бы, что балл уедет в старую, а
     ответ на новую карточку не найдёт себе дня.
     """
-    daily_review.record_card("2026-09-12", 100, {"found": 1})
-    daily_review.record_card("2026-09-12", 200, {"found": 5})
+    daily_review.record_card("2026-09-12", 100, chat_id=-100, data={"found": 1})
+    daily_review.record_card("2026-09-12", 200, chat_id=-100, data={"found": 5})
 
     rows = daily_review._load()
     assert len(rows) == 1, "на сутки приходится ровно одна строка"
@@ -295,3 +296,77 @@ def test_a_second_card_for_the_same_day_replaces_the_first():
     assert daily_review.find_by_message(100) is None
     assert daily_review.record_score("2026-09-12", 6, user_id=1)
     assert daily_review._load()[0]["score"] == 6
+
+
+def test_a_replacement_card_keeps_the_owners_answers():
+    """
+    Вторая карточка за те же сутки — после рестарта, второго экземпляра бота
+    или ручной отправки — стирала уже поставленную оценку и комментарий молча.
+    Потерять ответ владельца хуже, чем показать карточку дважды.
+    """
+    daily_review.record_card("2026-09-12", 100, chat_id=-100, data={"found": 1})
+    daily_review.record_score("2026-09-12", 9, user_id=42)
+    daily_review.record_comment("2026-09-12", "лучшее за месяц")
+
+    daily_review.record_card("2026-09-12", 200, chat_id=-100, data={"found": 5})
+
+    card = daily_review.find_by_date("2026-09-12")
+    assert card["score"] == 9, "оценка обязана пережить замену карточки"
+    assert card["comments"] == ["лучшее за месяц"]
+    assert card["message_id"] == 200, "отвечать теперь надо новой карточке"
+    assert card["counters"] == {"found": 5}
+
+
+def test_comments_accumulate_instead_of_overwriting():
+    """Комментарий объявлен ценнее балла, а хранился в одном поле."""
+    daily_review.record_card("2026-09-12", 100, chat_id=-100, data={"found": 1})
+    daily_review.record_comment("2026-09-12", "первая мысль")
+    daily_review.record_comment("2026-09-12", "и вторая")
+    assert daily_review.find_by_date("2026-09-12")["comments"] == ["первая мысль", "и вторая"]
+
+
+def test_a_comment_without_a_card_is_refused():
+    assert daily_review.record_comment("2026-09-12", "в никуда") is False
+
+
+def test_the_week_average_counts_days_not_answers():
+    """
+    Среднее считалось по последним семи ОЦЕНКАМ. Если владелец отвечал раз в
+    неделю, подпись «за неделю» накрывала два месяца.
+    """
+    for date, score in [("2026-07-01", 2), ("2026-08-01", 2),
+                        ("2026-09-10", 8), ("2026-09-12", 10)]:
+        daily_review.record_card(date, 1, chat_id=-100, data={"found": 1})
+        daily_review.record_score(date, score, user_id=1)
+
+    now = MSK.localize(datetime(2026, 9, 12, 22, 0)).timestamp()
+    summary = daily_review.stats(now)
+    assert summary["total"] == 4
+    assert summary["week_days"] == 2, "в окно попадают только 10 и 12 сентября"
+    assert summary["week_avg"] == 9.0
+
+
+def test_a_card_that_was_not_journalled_is_not_reported_as_sent(run_with_db, monkeypatch):
+    """
+    Карточка в канале без строки в журнале — это живая клавиатура, на которую
+    нельзя ответить: нажатие скажет «не удалось записать», ответ уйдёт в никуда.
+    """
+    class _Message:
+        message_id = 777
+        chat = type("C", (), {"id": -100})()
+
+    class _Bot:
+        async def send_message(self, **kwargs):
+            return _Message()
+
+    monkeypatch.setattr(daily_review, "bot", _Bot())
+    monkeypatch.setattr(daily_review, "record_card", lambda *a, **kw: False)
+    now = time.time()
+
+    async def scenario(maker):
+        async with maker() as session:
+            session.add(_item("https://a.test/1", detected=now, strict=True))
+            await session.commit()
+        return await daily_review.ask()
+
+    assert run_with_db(scenario) is False, "провал записи не должен выглядеть успехом"

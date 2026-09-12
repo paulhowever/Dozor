@@ -70,7 +70,8 @@ def test_sources_show_the_age_of_the_last_news(panel, monkeypatch):
     ])
     assert "Championat: 5 мин назад" in text
     assert "Sovsport: 3 дня назад" in text
-    assert "Championat: 2" not in text, "пожизненных счётчиков в панели быть не должно"
+    # Не «Championat: 2» — это сработало бы и на легальном «Championat: 2 ч назад».
+    assert "Championat: 1\n" not in text, "пожизненных счётчиков в панели быть не должно"
 
 
 def test_a_switched_off_source_says_so(panel, monkeypatch):
@@ -297,3 +298,65 @@ def test_the_panel_survives_an_empty_database(panel):
     text = panel()
     assert "Панель администратора" in text
     assert "Найдено о «Зените»: 0" in text
+
+
+def test_the_keyboard_is_disarmed_before_the_digest_goes_out(monkeypatch):
+    """
+    Порядок и есть защита: снять кнопки ПОСЛЕ публикации значит оставить окно,
+    в котором подтверждение нажимается второй раз и в канал уходят два выпуска.
+    Прежний тест проверял только что правка была, а не что она была раньше.
+    """
+    seen = {}
+
+    async def publish(self, force=False):
+        seen["edits_at_publish"] = list(callback.message.edits)
+        return digest_module.DigestOutcome.SENT
+
+    monkeypatch.setattr(digest_module.DigestService, "generate_digest", publish)
+    callback = _FakeCallback()
+    asyncio.run(admin_module.cb_digest_confirmed(callback))
+
+    assert seen["edits_at_publish"], "к моменту публикации клавиатура должна быть снята"
+
+
+def test_the_day_score_reaches_the_panel(panel, monkeypatch, tmp_path):
+    """Строку «Оценка дня» не проверял ни один тест — её можно было убрать молча."""
+    from app.services import daily_review
+
+    monkeypatch.setattr(daily_review, "REVIEW_PATH", tmp_path / "daily-review.jsonl")
+    daily_review.record_card("2026-09-12", 1, chat_id=-100, data={"found": 3})
+    daily_review.record_score("2026-09-12", 8, user_id=1)
+
+    text = panel(rows=[_news("https://a.test/1")])
+    assert "Оценка дня:</b> 8/10" in text
+
+
+def test_the_next_digest_line_names_a_job_that_exists(panel, monkeypatch):
+    """
+    Строка «Следующий» берёт время у планировщика по id. Опечатка в id делала
+    её молча пустой, и ни один тест этого не замечал.
+    """
+    import datetime as dt
+
+    class _Job:
+        next_run_time = dt.datetime(2026, 9, 12, 16, 30, tzinfo=dt.timezone.utc)
+
+    asked = {}
+
+    def get_job(job_id):
+        asked["id"] = job_id
+        return _Job()
+
+    monkeypatch.setattr(scheduler_module.scheduler, "get_job", get_job)
+    text = panel(rows=[_news("https://a.test/1")])
+    assert asked["id"] == "digest", "в планировщике джоба дайджеста зовётся digest"
+    assert "Следующий: 19:30" in text, "время показывается в поясе канала"
+
+
+def test_a_threshold_outside_the_scale_is_called_out(panel, monkeypatch):
+    """При пороге 5 строка «строже 4» указывала на более мягкое значение."""
+    monkeypatch.setattr(settings, "ENABLE_INSTANT_ALERTS", True)
+    monkeypatch.setattr(settings, "ALERT_MIN_LEVEL", 5)
+    text = panel(rows=[_news("https://a.test/1")])
+    assert "вне шкалы" in text
+    assert "строже 4" not in text

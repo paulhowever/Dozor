@@ -139,3 +139,25 @@ def _no_network(monkeypatch):
     monkeypatch.setattr(loader, "bot", stub, raising=False)
     for module in (alerts, digest, daily_review):
         monkeypatch.setattr(module, "bot", stub, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_writes_to_real_data(tmp_path, monkeypatch):
+    """
+    Ни один тест не пишет в боевые data/corpus и data/*.
+
+    В корпус владельца уже утекла строка с labeled_by 999 — след теста,
+    попавший в обучающую выборку, которую читает scripts/evaluate.py. Это тот
+    же класс, что и поход в сеть: проверка, испортившая настоящие данные,
+    портит и все замеры после неё.
+
+    Каталоги разные у каждого теста, поэтому подмена ничего не склеивает.
+    """
+    from app.services import corpus, daily_review, feedback
+
+    sandbox = tmp_path / "data-guard"
+    sandbox.mkdir(exist_ok=True)
+    monkeypatch.setattr(feedback, "FEEDBACK_DIR", sandbox, raising=False)
+    monkeypatch.setattr(daily_review, "REVIEW_PATH", sandbox / "daily-review.jsonl",
+                        raising=False)
+    monkeypatch.setattr(corpus, "CORPUS_DIR", str(sandbox), raising=False)

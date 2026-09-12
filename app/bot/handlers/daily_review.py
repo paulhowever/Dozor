@@ -22,6 +22,12 @@ from app.services import daily_review
 
 log = logging.getLogger("DailyReviewHandler")
 
+
+def card_counters(date: str) -> dict:
+    """Счётчики дня из журнала — чтобы перерисовать карточку, не потеряв их."""
+    card = daily_review.find_by_date(date)
+    return (card or {}).get("counters", {})
+
 router = Router()
 
 # Длиннее этого комментарий почти наверняка не комментарий, а пересланная
@@ -57,9 +63,13 @@ async def cb_daily_score(callback: CallbackQuery):
         try:
             # Клавиатура снимается, балл остаётся в тексте: иначе через неделю
             # непонятно, оценивал ты этот день или пролистал.
+            # Клавиатура остаётся: record_score разрешает переоценку, и снимать
+            # кнопки значило бы обещать в докстринге то, чего нельзя сделать.
             await msg.edit_text(
-                f"{msg.html_text}\n\n<b>Оценка: {score}/10</b>\n"
-                f"<i>Дописать словами — ответь на это сообщение.</i>",
+                f"{daily_review.render(date, card_counters(date))}\n\n"
+                f"<b>Оценка: {score}/10</b>\n"
+                f"<i>Передумаешь — жми снова. Дописать словами — ответь на это сообщение.</i>",
+                reply_markup=daily_review.keyboard(date),
                 disable_web_page_preview=True,
             )
         except Exception as e:
@@ -67,24 +77,38 @@ async def cb_daily_score(callback: CallbackQuery):
             log.debug(f"Daily review: could not edit the card: {type(e).__name__}: {e}")
 
 
-def _is_reply_to_card(message: Message) -> bool:
-    """Ответ на нашу карточку в нашем канале — и ничто другое."""
-    reply = message.reply_to_message
-    if reply is None or not (message.text or message.caption):
-        return False
-    channel = str(settings.TELEGRAM_CHANNEL)
-    here = message.chat.username and f"@{message.chat.username}" == channel
-    return bool(here or str(message.chat.id) == channel)
+def _is_our_channel(message: Message) -> bool:
+    """
+    Пришло ли сообщение из нашего канала. Про карточку здесь не проверяется
+    ничего — это делает вызывающий, сверяя message_id по журналу.
+
+    Регистр не важен: Telegram отдаёт канонический @username, а в .env его
+    могли записать иначе. При точном сравнении настоящий канал не проходил бы
+    проверку, и комментарии перестали бы записываться совсем — молча.
+    """
+    channel = str(settings.TELEGRAM_CHANNEL).casefold()
+    username = message.chat.username
+    if username and f"@{username}".casefold() == channel:
+        return True
+    return str(message.chat.id) == channel
 
 
 @router.channel_post(F.reply_to_message)
 async def on_comment(message: Message):
-    if not _is_reply_to_card(message):
+    if not (message.text or message.caption) or not _is_our_channel(message):
         return
 
     card = daily_review.find_by_message(message.reply_to_message.message_id)
     if card is None:
         # Ответили на обычный пост канала — нас это не касается.
+        return
+
+    # Сверяем и чат: message_id уникален только внутри чата, и одного его мало,
+    # если бот когда-нибудь окажется в другом канале с тем же @username.
+    known_chat = card.get("chat_id")
+    if known_chat is not None and known_chat != message.chat.id:
+        log.warning(f"Daily review {card['date']}: reply came from chat {message.chat.id}, "
+                    f"card belongs to {known_chat}; ignoring")
         return
 
     text = (message.text or message.caption or "").strip()[:COMMENT_LIMIT]

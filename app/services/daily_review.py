@@ -87,18 +87,24 @@ async def counters(start_ts: float, end_ts: float) -> dict:
 
 
 def render(date: str, data: dict) -> str:
-    """Карточка итогов. Цифры выше вопроса: оценивать вслепую нечего."""
+    """
+    Карточка итогов. Цифры выше вопроса: оценивать вслепую нечего.
+
+    Поля читаются через get: карточку перерисовывают из журнала при нажатии
+    балла, а строка там могла быть записана прежней версией кода. Падать на
+    отсутствующем ключе значило бы молча не обновить сообщение.
+    """
     human = datetime.strptime(date, "%Y-%m-%d").strftime("%d.%m")
     lines = [
         f"🗳 <b>Итоги дня, {human}</b>",
         "",
-        f"Найдено о «Зените»: {data['found']}",
-        f"🔥 Срочными: {data['alerts']}",
-        f"📰 В дайджестах: {data['digested']}",
+        f"Найдено о «Зените»: {data.get('found', 0)}",
+        f"🔥 Срочными: {data.get('alerts', 0)}",
+        f"📰 В дайджестах: {data.get('digested', 0)}",
     ]
-    if data["labeled"]:
+    if data.get("labeled"):
         lines.append(f"🏷 Оценено кнопками: {data['labeled']}"
-                     f" (важными {data['labeled_important']})")
+                     f" (важными {data.get('labeled_important', 0)})")
     lines += ["", "Насколько полезной была лента? <b>1</b> — мусор, <b>10</b> — отлично."]
     return "\n".join(lines)
 
@@ -141,13 +147,28 @@ def _save(rows: list[dict]):
         raise
 
 
-def record_card(date: str, message_id: int, data: dict) -> bool:
-    """Запомнить отправленную карточку. Повторная за те же сутки заменяет старую."""
+def record_card(date: str, message_id: int, chat_id=None, data: dict = None) -> bool:
+    """
+    Запомнить отправленную карточку. Повторная за те же сутки заменяет старую.
+
+    Ответы владельца при замене переносятся. Раньше новая строка приходила с
+    пустыми score и comment, и вторая карточка — после рестарта, второго
+    экземпляра бота или ручной отправки — молча стирала уже поставленную
+    оценку. Потерять ответ владельца хуже, чем показать карточку дважды.
+    """
     try:
-        rows = [r for r in _load() if r.get("date") != date]
-        rows.append({"date": date, "message_id": message_id, "counters": data,
-                     "score": None, "comment": None,
-                     "sent_at": datetime.now(pytz.utc).isoformat()})
+        rows = _load()
+        previous = next((r for r in rows if r.get("date") == date), None)
+        rows = [r for r in rows if r.get("date") != date]
+        card = {"date": date, "message_id": message_id, "chat_id": chat_id,
+                "counters": data or {}, "score": None, "comments": [],
+                "sent_at": datetime.now(pytz.utc).isoformat()}
+        if previous:
+            for field in ("score", "scored_by", "scored_at", "comments", "commented_at"):
+                if previous.get(field) not in (None, []):
+                    card[field] = previous[field]
+            log.info(f"Daily card for {date} replaced; the owner's answers were carried over")
+        rows.append(card)
         _save(sorted(rows, key=lambda r: r.get("date", "")))
         return True
     except Exception as e:
@@ -173,6 +194,17 @@ def record_score(date: str, score: int, user_id: int) -> bool:
         return False
 
 
+def find_by_date(date: str) -> dict | None:
+    """Карточка за конкретные сутки."""
+    try:
+        for row in _load():
+            if row.get("date") == date:
+                return row
+    except Exception as e:
+        log.error(f"Failed to read the daily journal: {type(e).__name__}: {e}")
+    return None
+
+
 def find_by_message(message_id: int) -> dict | None:
     """Найти карточку по сообщению, на которое ответили."""
     try:
@@ -185,28 +217,45 @@ def find_by_message(message_id: int) -> dict | None:
 
 
 def record_comment(date: str, comment: str) -> bool:
-    """Дописать свободный комментарий. Он ценнее балла — называет причину."""
+    """
+    Дописать свободный комментарий. Он ценнее балла — называет причину.
+
+    Комментарии копятся списком, а не лежат в одном поле: второй ответ на
+    карточку затирал первый молча, и владелец, дописавший мысль, терял
+    предыдущую.
+    """
     try:
         rows = _load()
         for row in rows:
             if row.get("date") == date:
-                row["comment"] = comment
+                row.setdefault("comments", [])
+                row["comments"].append(comment)
                 row["commented_at"] = datetime.now(pytz.utc).isoformat()
                 _save(rows)
                 return True
+        log.error(f"Daily comment for {date} has no card to attach to")
         return False
     except Exception as e:
         log.error(f"Failed to record the daily comment: {type(e).__name__}: {e}")
         return False
 
 
-def stats() -> dict:
-    """Сводка для панели: сколько оценок и какой средний балл за последнюю неделю."""
+def stats(now: float | None = None) -> dict:
+    """
+    Сводка для панели.
+
+    Среднее считается по последним семи КАЛЕНДАРНЫМ дням, а не по последним
+    семи оценкам. Прежняя версия брала rows[-7:], и если владелец отвечал раз
+    в неделю, подпись «за неделю» накрывала два месяца.
+    """
     rows = [r for r in _load() if isinstance(r.get("score"), int)]
-    recent = rows[-7:]
+    today, _, _ = day_bounds(now)
+    edge = (datetime.strptime(today, "%Y-%m-%d") - timedelta(days=6)).strftime("%Y-%m-%d")
+    recent = [r for r in rows if r.get("date", "") >= edge]
     return {
         "total": len(rows),
         "week_avg": round(sum(r["score"] for r in recent) / len(recent), 1) if recent else None,
+        "week_days": len(recent),
         "last": rows[-1] if rows else None,
     }
 
@@ -235,6 +284,13 @@ async def ask() -> bool:
         log.error(f"Failed to send the daily review: {type(e).__name__}: {e}")
         return False
 
-    record_card(date, message.message_id, data)
+    # Исход записи проверяем: без строки в журнале карточка висит в канале с
+    # живой клавиатурой, но нажатие отвечает «не удалось записать», а ответ
+    # комментарием молча уходит в никуда.
+    chat_id = getattr(getattr(message, "chat", None), "id", None)
+    if not record_card(date, message.message_id, chat_id, data):
+        log.error(f"Daily review for {date} reached the channel but was not journalled; "
+                  f"the owner's answers to it cannot be recorded")
+        return False
     log.info(f"Daily review for {date} sent: {data}")
     return True

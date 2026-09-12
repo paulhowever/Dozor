@@ -1533,3 +1533,121 @@ def test_only_the_first_part_carries_the_buttons(run_with_db, monkeypatch):
     assert len(keyboards) >= 2, "нужны минимум две части, иначе тест ничего не различает"
     assert keyboards[0] is not None
     assert all(kb is None for kb in keyboards[1:]), "кнопки только под первой частью"
+
+
+def test_a_digest_part_never_exceeds_the_telegram_limit(run_with_db, monkeypatch):
+    """
+    Длину собранного сообщения не проверял ни один тест, а защита была: блок
+    «Главное» уезжает в первую часть, и место под него резервируется. Без
+    резерва реалистичный выпуск давал 4856 символов против лимита 4096 —
+    отправка падает, ничего не помечается, следующий запуск собирает тот же
+    набор и падает так же, пока новости не выпадут из окна.
+
+    Оба многочастных теста ставят MESSAGE_BUDGET = 1, при котором каждая
+    строка и так уезжает отдельным сообщением, — резерв там ни на что не влияет.
+    """
+    _force_day(monkeypatch)
+    monkeypatch.setattr(base_module, "alert_service", _AlertRecorder())
+
+    long_tail = "-".join(["zenit-lokomotiv-rpl-tur-obzor-matcha"] * 3)
+    important = [
+        _item(f"https://www.sport-express.ru/football/rfpl/news/{long_tail}-{n}",
+              "Зенит официально объявил о подписании контракта с нападающим "
+              "сборной Бразилии на правах аренды до конца сезона " + "и" * 20)
+        for n in range(3)
+    ]
+    ordinary = [
+        _item(f"https://www.championat.com/football/news-{n}-{long_tail}.html",
+              f"«Зенит» — «Локомотив»: подробности матча, эпизод номер {n}, "
+              f"разбор и мнения экспертов")
+        for n in range(90)
+    ]
+
+    async def scenario(maker):
+        await _Parser().save_items("Championat", [_item("https://a.test/seed", "Зенит провёл тренировку")])
+        await _Parser().save_items("SportExpress", important)
+        await _Parser().save_items("Championat", ordinary)
+        async with maker() as session:
+            items = (await session.execute(
+                select(NewsItem).where(NewsItem.in_digest == False))).scalars().all()  # noqa: E712
+        service = digest_module.DigestService()
+        scored = [(i, *digest_module.importance.score(i.title)) for i in items]
+        scored.sort(key=lambda t: -t[1])
+        parts, _ = service._build_parts(scored, {})
+        return [len(text) for text, _, _ in parts], len(parts)
+
+    lengths, count = run_with_db(scenario)
+    limit = digest_module.DigestService.TELEGRAM_LIMIT
+    assert all(n <= limit for n in lengths), \
+        f"часть длиннее лимита Telegram: {lengths}, предел {limit}"
+    # Одной проверки длины мало: аварийная защита выбрасывает переполненную
+    # часть целиком, и «все части в пределах лимита» становится верным само
+    # собой. Признак беды — пропавшая часть: данных здесь хватает на обе.
+    assert count == digest_module.settings.MAX_DIGEST_PARTS, \
+        (f"собралась {count} часть вместо {digest_module.settings.MAX_DIGEST_PARTS} — "
+         f"значит бюджет посчитан неверно и часть выброшена аварийной защитой")
+
+
+def test_an_oversized_highlight_block_is_trimmed(run_with_db, monkeypatch):
+    """
+    Число важных ограничено, длина — нет: заголовок режется, а URL, подпись
+    источника и пометка о дублях не режутся ничем. Без потолка блок съедал весь
+    бюджет и первая часть переваливала за лимит.
+    """
+    _force_day(monkeypatch)
+    monkeypatch.setattr(base_module, "alert_service", _AlertRecorder())
+    monkeypatch.setattr(digest_module.DigestService, "HIGHLIGHT_BUDGET", 400)
+
+    async def scenario(maker):
+        await _Parser().save_items("Championat", [_item("https://a.test/seed", "Зенит провёл тренировку")])
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/" + "x" * 200 + str(n),
+                  "Зенит официально подписал контракт с нападающим номер " + str(n))
+            for n in range(3)])
+        async with maker() as session:
+            items = (await session.execute(
+                select(NewsItem).where(NewsItem.in_digest == False))).scalars().all()  # noqa: E712
+        service = digest_module.DigestService()
+        scored = [(i, *digest_module.importance.score(i.title)) for i in items]
+        scored.sort(key=lambda t: -t[1])
+        parts, _ = service._build_parts(scored, {})
+        return parts
+
+    parts = run_with_db(scenario)
+    text, items, keyboard = parts[0]
+    # Строки блока пронумерованы — по номерам его размер и считаем.
+    numbered = sum(1 for n in range(1, 4) if f"<b>{n}.</b>" in text)
+    assert numbered < 3, f"блок обязан ужаться под потолок, а в нём {numbered} строк"
+    assert numbered >= 1, "хотя бы одна важная новость должна остаться наверху"
+    assert len(text) <= digest_module.DigestService.TELEGRAM_LIMIT
+    assert keyboard is not None and len(keyboard.inline_keyboard) == numbered, \
+        "кнопок ровно столько, сколько строк осталось в блоке"
+    # Выброшенное из блока не теряется: оно возвращается в список по источникам.
+    all_items = [item for _, part_items, _ in parts for item in part_items]
+    assert len(all_items) == 4, \
+        f"ни одна новость не должна пропасть при усечении блока, осталось {len(all_items)}"
+
+
+def test_the_part_counter_includes_the_highlights(run_with_db, monkeypatch):
+    """
+    «В этой части: X из N» занижало N на число вынесенных наверх — читатель
+    видел бы, что новостей меньше, чем их есть.
+    """
+    bot = _BotRecorder()
+    monkeypatch.setattr(digest_module, "bot", bot)
+    monkeypatch.setattr(digest_module.DigestService, "MESSAGE_BUDGET", 1)
+    _force_day(monkeypatch)
+    monkeypatch.setattr(base_module, "alert_service", _AlertRecorder())
+
+    async def scenario(maker):
+        await _Parser().save_items("Championat", [_item("https://a.test/0", "Зенит провёл тренировку")])
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Зенит официально подписал контракт с нападающим"),
+            _item("https://a.test/2", "Зенит провёл открытую тренировку"),
+            _item("https://a.test/3", "Болельщики Зенита выбрали лучшего игрока"),
+        ])
+        await digest_module.DigestService().generate_digest()
+
+    run_with_db(scenario)
+    assert any("из 3 новостей" in m for m in bot.messages), \
+        f"в знаменателе должны быть все новости выпуска, включая важные: {bot.messages}"

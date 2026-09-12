@@ -208,8 +208,13 @@ def _alerts_line() -> str:
         return "🔕 <b>Мгновенные алерты выключены</b> (ENABLE_INSTANT_ALERTS)"
     # Ложных тревог в сутки по замеру на трёх слепых корпусах, см. config.py.
     cost = {4: "~3", 3: "~5", 2: "~8", 1: "~38"}
-    here = cost.get(settings.ALERT_MIN_LEVEL, "?")
-    return (f"🔔 <b>Порог алерта:</b> {settings.ALERT_MIN_LEVEL} — по замеру {here} ложных "
+    level = settings.ALERT_MIN_LEVEL
+    if level not in cost:
+        # Выше четвёртого уровня не бывает, ниже первого тоже. Печатать «строже
+        # 4» при пороге 5 значило бы называть строгим более мягкое значение.
+        return (f"🔔 <b>Порог алерта:</b> {level} — вне шкалы 1–4, "
+                f"алерты не уйдут никогда")
+    return (f"🔔 <b>Порог алерта:</b> {level} — по замеру {cost[level]} ложных "
             f"в сутки; строже 4 ({cost[4]}), мягче 2 ({cost[2]})")
 
 
@@ -223,8 +228,9 @@ def _day_score_line(day_scores: dict) -> str | None:
     if not day_scores["total"]:
         return None
     last = day_scores["last"]
-    return (f"🗳 <b>Оценка дня:</b> {last['score']}/10 за {last['date']}"
-            f" (среднее за неделю {day_scores['week_avg']})")
+    week = (f", среднее за 7 дней {day_scores['week_avg']}"
+            if day_scores.get("week_avg") is not None else "")
+    return f"🗳 <b>Оценка дня:</b> {last['score']}/10 за {last['date']}{week}"
 
 
 @router.message(Command("admin"))

@@ -146,6 +146,18 @@ class DigestService:
     # уже не «главное», а второй дайджест, и стена кнопок под ним.
     MAX_HIGHLIGHTS = 3
 
+    # Потолок самого блока. Число важных ограничено, а вот их длина — нет:
+    # заголовок режется по TITLE_LIMIT, но URL, подпись источника и пометка
+    # «(также: …)» не режутся ничем. Без потолка блок мог съесть весь бюджет,
+    # и первая часть переваливала за лимит Telegram — отправка падала, ничего
+    # не помечалось, и следующий выпуск собирал тот же набор и падал так же,
+    # пока новости не выпадут из окна.
+    HIGHLIGHT_BUDGET = 1400
+
+    # Жёсткий предел Telegram. Последняя проверка перед отправкой: если текст
+    # всё же длиннее, лучше уронить блок, чем зациклить дайджест.
+    TELEGRAM_LIMIT = 4096
+
     def _highlights(self, scored_items):
         """
         Новости, ради которых стоит читать выпуск.
@@ -212,6 +224,13 @@ class DigestService:
         tz = pytz.timezone(settings.TZ)
 
         highlights = self._highlights(scored_items)
+        # Урезаем, пока блок не влезает в свой потолок. Выброшенное не теряется:
+        # оно возвращается в список по источникам ниже.
+        while highlights and sum(
+                len(line) + 1 for line in self._highlight_block(highlights, duplicates)
+        ) > self.HIGHLIGHT_BUDGET:
+            highlights = highlights[:-1]
+
         highlight_ids = {item.id for item, _, _ in highlights}
         block = self._highlight_block(highlights, duplicates)
         # Место под блок резервируем заранее: он уезжает в первое сообщение, и
@@ -281,13 +300,13 @@ class DigestService:
                 times = sorted(i.dt_pub_utc for i in items)
                 head[0] += (f" ({datetime.fromtimestamp(times[0], tz):%H:%M}"
                             f" — {datetime.fromtimestamp(times[-1], tz):%H:%M})")
-                head.append("")
-                head += block
+                if block:
+                    head.append("")
+                    head += block
                 keyboard = self._highlight_keyboard(highlights)
             if total > 1:
                 head[0] += f" — часть {n} из {total}"
-            if not block or n > 1:
-                head.append("")
+            head.append("")
 
             # «Всего» в части — обманка: их там не всего, а только часть.
             if total > 1:
@@ -298,7 +317,18 @@ class DigestService:
                 tail.append(f"➕ Ещё {len(deferred)} — в следующем выпуске")
             tail.append("#Digest #Zenit")
 
-            rendered.append(("\n".join(head + [l for l, _ in part] + tail), items, keyboard))
+            text = "\n".join(head + [l for l, _ in part] + tail)
+            if len(text) > self.TELEGRAM_LIMIT:
+                # Досюда доходить не должно — бюджет и потолок блока считаются
+                # заранее. Но отправка длинного сообщения падает, ничего не
+                # помечается, и следующий выпуск собирает тот же набор: молча
+                # пропустить такой случай значит остановить дайджест насовсем.
+                self.log.error(
+                    f"Digest part {n} is {len(text)} chars, over the Telegram limit; "
+                    f"dropping {len(items)} item(s) from it to keep the digest moving")
+                deferred += items
+                continue
+            rendered.append((text, items, keyboard))
         return rendered, deferred
 
     def is_night_mode(self) -> bool:

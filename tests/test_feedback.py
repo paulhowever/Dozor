@@ -266,3 +266,126 @@ def test_digest_feedback_is_closed_to_strangers(monkeypatch):
     callback = _Callback()
     asyncio.run(handler.cb_digest_feedback(callback))
     assert callback.answers == ["Недостаточно прав."]
+
+
+def test_one_news_item_counts_once_even_if_labelled_twice(monkeypatch, tmp_path):
+    """
+    Важная новость штатно получает и кнопку под алертом, и кнопку под блоком
+    «Главное». Обе клавиатуры живы, и журнал копил две строки на один
+    заголовок: в метрике он считался дважды, а при расхождении оценок давал
+    гарантированную пару ошибок на одном и том же тексте.
+    """
+    import json as _json
+
+    from app.services import feedback as feedback_service
+
+    monkeypatch.setattr(feedback_service, "FEEDBACK_DIR", tmp_path)
+    feedback_service.record("Championat", "https://a.test/1", "Зенит подписал контракт", True, 42)
+    feedback_service.record("Championat", "https://a.test/1", "Зенит подписал контракт", False, 42)
+    feedback_service.record("Championat", "https://a.test/2", "Зенит провёл тренировку", False, 42)
+
+    rows = [_json.loads(l) for l in
+            (tmp_path / f"feedback-{__import__('datetime').datetime.now(__import__('datetime').timezone.utc):%Y-%m-%d}.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 3, "журнал остаётся дописываемым — видно, как владелец передумал"
+
+    assert feedback_service.stats() == {"total": 2, "important": 0}, \
+        "в выборке заголовок считается один раз, побеждает последняя оценка"
+
+
+def test_rows_without_a_url_do_not_erase_each_other(monkeypatch, tmp_path):
+    """Ключ схлопывания — url; у строк без него ключ был бы общий."""
+    import json as _json
+
+    from app.services import feedback as feedback_service
+
+    monkeypatch.setattr(feedback_service, "FEEDBACK_DIR", tmp_path)
+    (tmp_path / "feedback-2026-09-12.jsonl").write_text(
+        _json.dumps({"important": True, "title": "раз"}, ensure_ascii=False) + "\n"
+        + _json.dumps({"important": True, "title": "два"}, ensure_ascii=False) + "\n",
+        encoding="utf-8")
+    assert feedback_service.stats()["total"] == 2
+
+
+def test_a_failed_write_is_not_reported_as_success(monkeypatch):
+    """
+    Владелец получал «Важно ✅», а строки в корпусе не появлялось. Снятие этой
+    проверки не красило ни один тест.
+    """
+    import asyncio as _asyncio
+
+    from app.bot.handlers import feedback as handler
+    from app.core.config import settings
+    from app.services import feedback as feedback_service
+
+    monkeypatch.setattr(settings, "ADMIN_IDS_STR", "1")
+    monkeypatch.setattr(feedback_service, "record", lambda *a, **kw: False)
+
+    class _Item:
+        id, source, url, title = 7, "Championat", "https://a.test/7", "Зенит подписал контракт"
+
+    class _Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def scalar(self, *a, **kw):
+            return _Item()
+
+    monkeypatch.setattr(handler, "async_session", lambda: _Session())
+
+    class _Callback:
+        data = "fbd:1:7"
+        from_user = type("U", (), {"id": 1})()
+        message = None
+
+        def __init__(self):
+            self.answers = []
+
+        async def answer(self, text=None, **kwargs):
+            self.answers.append(text)
+
+    callback = _Callback()
+    _asyncio.run(handler.cb_digest_feedback(callback))
+    assert "Не удалось записать" in (callback.answers[-1] or "")
+
+
+def test_a_deleted_news_item_is_reported_not_crashed(monkeypatch):
+    """
+    Чистка удаляет строки физически, а клавиатура в канале живёт вечно.
+    Удаление этой ветки давало AttributeError и ни один тест не краснел.
+    """
+    import asyncio as _asyncio
+
+    from app.bot.handlers import feedback as handler
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "ADMIN_IDS_STR", "1")
+
+    class _Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def scalar(self, *a, **kw):
+            return None
+
+    monkeypatch.setattr(handler, "async_session", lambda: _Session())
+
+    class _Callback:
+        data = "fbd:1:7"
+        from_user = type("U", (), {"id": 1})()
+        message = None
+
+        def __init__(self):
+            self.answers = []
+
+        async def answer(self, text=None, **kwargs):
+            self.answers.append(text)
+
+    callback = _Callback()
+    _asyncio.run(handler.cb_digest_feedback(callback))
+    assert "удалена" in (callback.answers[-1] or "")

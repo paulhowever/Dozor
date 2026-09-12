@@ -59,20 +59,39 @@ def record(source: str, url: str, title: str, important: bool, user_id: int) -> 
         return False
 
 
-def stats() -> dict:
-    """Сколько оценок накоплено. Показывается в панели администратора."""
-    total = important = 0
+def load_rows() -> list[dict]:
+    """
+    Все оценки, по одной на новость: при совпадении url побеждает последняя.
+
+    Одну новость можно оценить дважды — кнопкой под мгновенным алертом и
+    кнопкой под блоком «Главное» в дайджесте, а важная новость штатно попадает
+    и туда, и туда. Журнал остаётся дописываемым (по нему видно, как владелец
+    передумал), но выборка обязана считать заголовок один раз: иначе он входит
+    в метрику дважды, а при расхождении оценок даёт гарантированную пару
+    ошибок на одном и том же тексте.
+    """
+    by_url = {}
     try:
         for path in sorted(FEEDBACK_DIR.glob("feedback-*.jsonl")):
             for line in path.read_text(encoding="utf-8").splitlines():
                 if not line.strip():
                     continue
-                total += 1
-                if json.loads(line).get("important"):
-                    important += 1
+                row = json.loads(line)
+                # Строка без url схлопыванию не подлежит: ключ у всех таких был
+                # бы один, и они стёрли бы друг друга. record() пустой url не
+                # пишет, но журнал правят и руками.
+                key = row.get("url") or f"<no-url>:{len(by_url)}"
+                by_url[key] = row
     except Exception as e:
         log.error(f"Failed to read feedback: {type(e).__name__}: {e}")
-    return {"total": total, "important": important}
+    return list(by_url.values())
+
+
+def stats() -> dict:
+    """Сколько оценок накоплено. Показывается в панели администратора."""
+    rows = load_rows()
+    return {"total": len(rows),
+            "important": sum(1 for r in rows if r.get("important"))}
 
 
 def count_between(start_ts: float, end_ts: float) -> dict:
@@ -87,19 +106,15 @@ def count_between(start_ts: float, end_ts: float) -> dict:
     """
     total = important = 0
     try:
-        for path in sorted(FEEDBACK_DIR.glob("feedback-*.jsonl")):
-            for line in path.read_text(encoding="utf-8").splitlines():
-                if not line.strip():
-                    continue
-                row = json.loads(line)
-                stamp = row.get("labeled_at")
-                if not stamp:
-                    continue
-                when = datetime.fromisoformat(stamp).timestamp()
-                if start_ts <= when < end_ts:
-                    total += 1
-                    if row.get("important"):
-                        important += 1
+        for row in load_rows():
+            stamp = row.get("labeled_at")
+            if not stamp:
+                continue
+            when = datetime.fromisoformat(stamp).timestamp()
+            if start_ts <= when < end_ts:
+                total += 1
+                if row.get("important"):
+                    important += 1
     except Exception as e:
         log.error(f"Failed to count feedback: {type(e).__name__}: {e}")
     return {"total": total, "important": important}
