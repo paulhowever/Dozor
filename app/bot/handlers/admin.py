@@ -4,8 +4,8 @@ from aiogram.filters import Command
 from app.core.config import settings
 from app.core.constants import SOURCE_SWITCHES, get_source_emoji
 from app.core.utils import human_ago
-from app.services.digest import DigestService, DigestOutcome
-from app.services import daily_review, feedback, relevance
+from app.services.digest import DigestService, DigestOutcome, stale_outside_window
+from app.services import daily_review, feedback, maintenance, relevance
 from app.services.importance import MIN_EXAMPLES, MIN_POSITIVES
 from app.services.scheduler import EMPTY_POLL_THRESHOLD, scheduler, source_health
 from app.core.database import async_session, NewsItem, DigestHistory
@@ -64,7 +64,6 @@ async def build_admin_panel() -> tuple[str, InlineKeyboardMarkup]:
     # хост почти наверняка в UTC, и «сегодня» уехало бы на три часа.
     today_start = datetime.now(TZ).replace(
         hour=0, minute=0, second=0, microsecond=0).timestamp()
-    cutoff = now - DigestService.WINDOW_HOURS * 3600
 
     async with async_session() as session:
         found_today = await session.scalar(
@@ -82,15 +81,12 @@ async def build_admin_panel() -> tuple[str, InlineKeyboardMarkup]:
         last_digest_row = await session.scalar(
             select(DigestHistory).order_by(DigestHistory.dt_created.desc()).limit(1))
 
-        # «В очереди» считаем по окну дайджеста. Раньше брались все строки с
-        # in_digest = 0, и панель показывала 44 там, где в канал уходила одна:
-        # хвосты старше окна не отправятся никогда, но в счётчике сидели.
-        in_window = select(NewsItem).where(
-            NewsItem.in_digest == False, NewsItem.dt_detect_utc > cutoff)
-        pending_items = (await session.execute(in_window)).scalars().all()
+        # Очередь спрашиваем у самого дайджеста, а не повторяем его условие за
+        # ним. Раньше здесь стояла копия предиката, и панель показывала 44 там,
+        # где в канал уходила одна новость.
+        pending_items = await DigestService()._pending_items(session)
         stale = await session.scalar(
-            select(func.count(NewsItem.id)).where(
-                NewsItem.in_digest == False, NewsItem.dt_detect_utc <= cutoff))
+            select(func.count(NewsItem.id)).where(*stale_outside_window()))
 
         fresh = await session.execute(
             select(NewsItem.source, func.max(NewsItem.dt_detect_utc)).group_by(NewsItem.source))
@@ -277,14 +273,8 @@ async def _pending_in_window() -> int:
     in_digest = 0, включая хвосты старше окна: кнопка видела «32 ожидающих»,
     рапортовала об успехе, а в канал не уходило ничего.
     """
-    cutoff = time.time() - DigestService.WINDOW_HOURS * 3600
     async with async_session() as session:
-        return await session.scalar(
-            select(func.count(NewsItem.id)).where(
-                NewsItem.in_digest == False,
-                NewsItem.dt_detect_utc > cutoff,
-            )
-        )
+        return len(await DigestService()._pending_items(session))
 
 
 @router.callback_query(F.data == "admin_force_digest")
@@ -383,7 +373,7 @@ async def cb_cleanup(callback: CallbackQuery):
         return
 
     try:
-        doomed = await DigestService().count_irrelevant_news()
+        doomed = await maintenance.count_irrelevant()
     except Exception as e:
         log.error(f"Admin: counting irrelevant news failed: {type(e).__name__}: {e}", exc_info=True)
         await msg.answer(f"⚠️ Не удалось посчитать: {type(e).__name__}. Подробности в логе.")
@@ -425,7 +415,7 @@ async def cb_cleanup_confirmed(callback: CallbackQuery):
     # Без этого сбой на середине оставлял админа с одним лишь «Очищаю…»:
     # часть страниц уже удалена, а сколько именно — не сказано нигде.
     try:
-        deleted = await DigestService().cleanup_irrelevant_news()
+        deleted = await maintenance.cleanup_irrelevant()
     except Exception as e:
         log.error(f"Admin: cleanup interrupted: {type(e).__name__}: {e}", exc_info=True)
         await msg.answer(

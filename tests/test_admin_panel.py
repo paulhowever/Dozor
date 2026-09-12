@@ -360,3 +360,55 @@ def test_a_threshold_outside_the_scale_is_called_out(panel, monkeypatch):
     text = panel(rows=[_news("https://a.test/1")])
     assert "вне шкалы" in text
     assert "строже 4" not in text
+
+
+def test_the_panel_and_the_digest_see_the_same_queue(run_with_db, monkeypatch):
+    """
+    Панель обязана считать ровно то множество, которое отправит дайджест.
+
+    Предикат «ждёт отправки в текущем окне» был написан руками в четырёх местах,
+    и совпадение держалось на том, что четыре копии одинаковы. Расхождение уже
+    случалось: панель показывала 44 там, где в канал уходила одна новость.
+
+    Тест сравнивает не числа с константой, а два множества между собой — так он
+    ловит расхождение, каким бы оно ни было.
+    """
+    import time as _time
+
+    from app.core.database import NewsItem as _NewsItem
+    from app.services import digest as digest_module
+
+    now = _time.time()
+    window = digest_module.DigestService.WINDOW_HOURS * 3600
+
+    async def scenario(maker):
+        monkeypatch.setattr(admin_module, "async_session", maker)
+        monkeypatch.setattr(digest_module, "async_session", maker)
+        async with maker() as session:
+            for n, age in enumerate([0, 60, window / 2, window - 60,
+                                     window + 60, window * 2, window * 10]):
+                session.add(_NewsItem(
+                    url=f"https://a.test/{n}", source="Championat",
+                    title="Зенит провёл открытую тренировку",
+                    dt_pub_utc=now - age, dt_detect_utc=now - age, in_digest=False))
+            # Уже отправленная — её не должен видеть никто.
+            session.add(_NewsItem(
+                url="https://a.test/sent", source="Championat",
+                title="Зенит провёл открытую тренировку",
+                dt_pub_utc=now, dt_detect_utc=now, in_digest=True))
+            await session.commit()
+
+        panel_text = (await admin_module.build_admin_panel())[0]
+        by_button = await admin_module._pending_in_window()
+        picked = await digest_module.DigestService()._pending_items()
+        return panel_text, by_button, len(picked)
+
+    panel_text, by_button, by_digest = run_with_db(scenario)
+    line = [l for l in panel_text.split("\n") if "Ждут отправки" in l]
+    assert line, f"в панели нет строки очереди: {panel_text}"
+    by_panel = int(line[0].split(":")[-1].strip())
+
+    assert by_panel == by_digest, (
+        f"панель показывает {by_panel}, а дайджест возьмёт {by_digest}")
+    assert by_button == by_digest, (
+        f"кнопка обещает {by_button}, а дайджест возьмёт {by_digest}")

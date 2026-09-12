@@ -22,7 +22,14 @@ import math
 from collections import Counter
 from typing import NamedTuple
 
+import logging
+
+from sqlalchemy import select
+
+from app.core.database import NewsItem
 from app.services import relevance
+
+log = logging.getLogger("Dedup")
 
 # Служебные слова: в каждом втором заголовке, сигнала не несут.
 STOPWORDS = frozenset({
@@ -175,3 +182,46 @@ def cluster(items, idf: dict, threshold: float = DEFAULT_THRESHOLD, key=str):
         else:
             groups.append([i])
     return [[items[i] for i in group] for group in groups]
+
+
+async def collapse(scored_items, session):
+    """
+    Схлопнуть дубли между источниками. Возвращает (оставшиеся, {id: [дубли]}).
+
+    Ссылки у одного события разные, поэтому уникальный url его не ловит: об
+    одном трансфере пишут все сразу. Представителем группы становится первый, а
+    список приходит отсортированным по важности — то есть самая весомая
+    формулировка события.
+
+    Весь трёхшаговый ритуал — набрать историю, построить IDF, кластеризовать —
+    живёт здесь, а не размазан между дайджестом и этим модулем. В дайджесте он
+    производил словарь `duplicates`, который читался через пятьдесят строк, и
+    читателю приходилось помнить его устройство, пока он разбирает отправку.
+    """
+    titles = await recent_titles(session)
+    idf = build_idf(titles)
+    clusters = cluster(scored_items, idf, key=lambda triple: triple[0].title)
+
+    duplicates, deduped = {}, []
+    for group in clusters:
+        head = group[0]
+        deduped.append(head)
+        others = [it for it, _, _ in group[1:]]
+        if others:
+            duplicates[head[0].id] = others
+
+    if len(deduped) < len(scored_items):
+        log.info(f"Dedup: {len(scored_items)} items collapsed into {len(deduped)} events")
+    return deduped, duplicates
+
+
+async def recent_titles(session, limit: int = 1000):
+    """
+    Заголовки для расчёта весов IDF.
+
+    Считать редкость по одной пачке дайджеста нельзя: в ней десятки строк, и
+    любое слово выглядит редким. Берём накопленную историю.
+    """
+    stmt = select(NewsItem.title).order_by(NewsItem.dt_detect_utc.desc()).limit(limit)
+    result = await session.execute(stmt)
+    return [row[0] for row in result.all()]

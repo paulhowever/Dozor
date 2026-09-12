@@ -8,7 +8,7 @@ import time
 import pytz
 from enum import Enum
 from datetime import datetime
-from sqlalchemy import select, delete, update
+from sqlalchemy import select, update
 from app.core.database import async_session, NewsItem, DigestHistory
 from app.core.config import settings
 from app.core.loader import bot
@@ -39,26 +39,44 @@ class DigestOutcome(str, Enum):
 # выпуска. Процесс один, поэтому хватает замка внутри процесса.
 _digest_lock = asyncio.Lock()
 
+# Сколько часов новость считается ожидающей отправки. Всё, что старше, дайджест
+# уже не возьмёт никогда.
+WINDOW_HOURS = 12
+
+
+def pending_in_window(now: float | None = None):
+    """
+    Условие «новость ждёт отправки в текущем окне» — одно на весь проект.
+
+    Было написано руками в четырёх местах: дважды в дайджесте и дважды в
+    панели. Совпадение держалось на том, что четыре копии одинаковы, и уже
+    один раз не удержалось: панель показывала «в очереди 44» там, где в канал
+    уходила одна новость. Тогда починили копированием константы, а не
+    устранением копии условия.
+
+    Возвращает кортеж условий SQLAlchemy, готовый к распаковке в where().
+    """
+    cutoff = (now if now is not None else time.time()) - WINDOW_HOURS * 3600
+    return (NewsItem.in_digest == False,  # noqa: E712 — SQL, не Python
+            NewsItem.dt_detect_utc > cutoff)
+
+
+def stale_outside_window(now: float | None = None):
+    """Обратное: ждёт отправки, но окно уже прошло. Отправлено не будет никогда."""
+    cutoff = (now if now is not None else time.time()) - WINDOW_HOURS * 3600
+    return (NewsItem.in_digest == False,  # noqa: E712
+            NewsItem.dt_detect_utc <= cutoff)
+
 
 class DigestService:
-    def __init__(self):
-        self.log = logging.getLogger("DigestService")
 
-    async def _recent_titles(self, session, limit: int = 1000):
-        """
-        Заголовки для расчёта весов IDF.
+    # Со скольки часов молчит автодайджест. Верхняя граница — настройка
+    # MORNING_DIGEST_HOUR: её печатают панель и приветствие.
+    NIGHT_STARTS_AT = 1
 
-        Считать редкость по одной пачке дайджеста нельзя: в ней десятки
-        строк, и любое слово выглядит редким. Берём накопленную историю.
-        """
-        stmt = select(NewsItem.title).order_by(NewsItem.dt_detect_utc.desc()).limit(limit)
-        result = await session.execute(stmt)
-        return [row[0] for row in result.all()]
-
-    # Окно дайджеста. Кнопка админки обязана считать ожидающие новости по тому
-    # же окну: иначе она видит старые хвосты, рапортует «отправлено», а дайджест
-    # уходит пустым.
-    WINDOW_HOURS = 12
+    # Длина окна — для подписи «(окно 12 ч)». Само условие отбора живёт в
+    # pending_in_window: значение и предикат разъезжались бы по отдельности.
+    WINDOW_HOURS = WINDOW_HOURS
 
     # Telegram режет сообщение на 4096 символах. Берём с запасом: длину строки
     # задаёт заголовок, и посчитать её заранее до экранирования нельзя.
@@ -70,88 +88,6 @@ class DigestService:
     # вместо трёх; на длинных цитатах чаще появляется многоточие, и это
     # осознанный размен в пользу того, чтобы выпуск читался с одного взгляда.
     TITLE_LIMIT = 70
-
-    # Сколько строк разбирать за раз. Релевантность считается в Python, а не в
-    # SQL, поэтому строки всё равно надо поднимать — но не все сразу.
-    CLEANUP_BATCH = 500
-
-    async def _pages(self):
-        """
-        Пройти таблицу страницами, отдавая список (id, заголовок).
-
-        Общий обход для подсчёта и удаления. Раньше цикл был написан дважды, и
-        любой новый фильтр в одном месте молча разошёлся бы с другим — а число
-        в подтверждении «удалить N?» перестало бы совпадать с удалённым.
-        """
-        last_id = 0
-        while True:
-            async with async_session() as session:
-                stmt = (select(NewsItem.id, NewsItem.title)
-                        .where(NewsItem.id > last_id)
-                        .order_by(NewsItem.id)
-                        .limit(self.CLEANUP_BATCH))
-                rows = (await session.execute(stmt)).all()
-            if not rows:
-                return
-            last_id = rows[-1][0]
-            yield rows
-
-    @staticmethod
-    def _doomed(rows) -> list:
-        """Идентификаторы строк, которые не про «Зенит»."""
-        return [row_id for row_id, title in rows
-                if not relevance.is_zenit_relevant(title)]
-
-    async def count_irrelevant_news(self) -> int:
-        """
-        Сколько строк удалит чистка. Ничего не меняет.
-
-        Нужен админке: спрашивать «удалить N новостей?» без числа бессмысленно,
-        а узнать его иначе, чем перебрав таблицу, нельзя — релевантность
-        считается в Python, а не в SQL.
-        """
-        total = 0
-        async for rows in self._pages():
-            total += len(self._doomed(rows))
-        return total
-
-    async def cleanup_irrelevant_news(self):
-        """
-        Удалить из базы всё, что не про «Зенит».
-
-        Раньше таблица поднималась целиком одним select() и удалялась по одной
-        строке в Python. На нынешних объёмах незаметно, но расход памяти растёт
-        линейно, а вызывается это кнопкой из админки — то есть в самый неудобный
-        момент. Теперь идём страницами и удаляем одним запросом на страницу.
-        """
-        deleted = 0
-        async for rows in self._pages():
-            doomed = self._doomed(rows)
-            if not doomed:
-                continue
-            async with async_session() as session:
-                result = await session.execute(
-                    delete(NewsItem).where(NewsItem.id.in_(doomed))
-                )
-                await session.commit()
-            # Считаем по факту удаления, а не по длине списка: при двух чистках
-            # подряд часть строк уже не найдётся, и число в ответе оператору
-            # оказалось бы завышенным.
-            deleted += result.rowcount or 0
-
-        self.log.info(f"Cleanup complete: deleted {deleted} irrelevant items")
-        return deleted
-
-    def _render_item(self, item, prefix, duplicates) -> str:
-        """Одна строка новости со ссылкой и пометкой о дублях."""
-        clean_title = escape_html(clip_title(item.title, self.TITLE_LIMIT))
-
-        line = f"{prefix} <a href='{escape_attr(item.url)}'>{clean_title}</a>"
-        also = duplicates.get(item.id)
-        if also:
-            names = ", ".join(sorted({other.source for other in also}))
-            line += f" <i>(также: {names})</i>"
-        return line
 
     # Сколько важных новостей выносить наверх с кнопками. Больше трёх — это
     # уже не «главное», а второй дайджест, и стена кнопок под ним.
@@ -168,6 +104,25 @@ class DigestService:
     # Жёсткий предел Telegram. Последняя проверка перед отправкой: если текст
     # всё же длиннее, лучше уронить блок, чем зациклить дайджест.
     TELEGRAM_LIMIT = 4096
+
+    def __init__(self):
+        self.log = logging.getLogger("DigestService")
+
+
+
+
+
+    def _render_item(self, item, prefix, duplicates) -> str:
+        """Одна строка новости со ссылкой и пометкой о дублях."""
+        clean_title = escape_html(clip_title(item.title, self.TITLE_LIMIT))
+
+        line = f"{prefix} <a href='{escape_attr(item.url)}'>{clean_title}</a>"
+        also = duplicates.get(item.id)
+        if also:
+            names = ", ".join(sorted({other.source for other in also}))
+            line += f" <i>(также: {names})</i>"
+        return line
+
 
     def _highlights(self, scored_items):
         """
@@ -342,8 +297,6 @@ class DigestService:
             rendered.append((text, items, keyboard))
         return rendered, deferred
 
-    NIGHT_STARTS_AT = 1
-
     def is_night_mode(self) -> bool:
         """
         Молчит ли автодайджест прямо сейчас.
@@ -370,11 +323,10 @@ class DigestService:
         «не помечать отправленным до успеха отправки» не затрагивается: эти
         строки отправить нельзя в принципе.
         """
-        cutoff = time.time() - self.WINDOW_HOURS * 3600
         async with async_session() as session:
             result = await session.execute(
                 update(NewsItem)
-                .where(NewsItem.in_digest == False, NewsItem.dt_detect_utc <= cutoff)
+                .where(*stale_outside_window())
                 .values(in_digest=True)
             )
             await session.commit()
@@ -382,6 +334,19 @@ class DigestService:
         if retired:
             self.log.info(f"Retired {retired} items that left the digest window unsent")
         return retired
+
+    async def _pending_items(self, session=None):
+        """
+        Новости, которые уйдут в ближайшем выпуске.
+
+        Отдельным методом, чтобы панель и кнопка спрашивали ровно то же, что
+        возьмёт дайджест, а не повторяли его условие за ним.
+        """
+        stmt = select(NewsItem).where(*pending_in_window()).order_by(NewsItem.dt_pub_utc)
+        if session is not None:
+            return (await session.execute(stmt)).scalars().all()
+        async with async_session() as own:
+            return (await own.execute(stmt)).scalars().all()
 
     async def generate_digest(self, force: bool = False):
         """Generate and send digest."""
@@ -396,15 +361,7 @@ class DigestService:
 
             self.log.info("Generating digest...")
             async with async_session() as session:
-                cutoff = time.time() - self.WINDOW_HOURS * 3600
-            
-                stmt = select(NewsItem).where(
-                    NewsItem.in_digest == False,
-                    NewsItem.dt_detect_utc > cutoff
-                ).order_by(NewsItem.dt_pub_utc)
-            
-                result = await session.execute(stmt)
-                all_items = result.scalars().all()
+                all_items = await self._pending_items(session)
 
                 # Keep Zenit-relevant news, retire the rest in the same pass
                 items = []
@@ -427,25 +384,7 @@ class DigestService:
             
                 scored_items.sort(key=lambda x: -x[1])
             
-                # Схлопываем дубли между источниками. Ссылки у них разные, поэтому
-                # уникальный url их не ловит: об одном трансфере пишут все сразу.
-                # Представителем группы становится первый, а список отсортирован по
-                # важности — то есть самая весомая формулировка события.
-                idf = dedup.build_idf(await self._recent_titles(session))
-                clusters = dedup.cluster(scored_items, idf, key=lambda triple: triple[0].title)
-                duplicates = {}
-                deduped = []
-                for group in clusters:
-                    head = group[0]
-                    deduped.append(head)
-                    others = [it for it, _, _ in group[1:]]
-                    if others:
-                        duplicates[head[0].id] = others
-                if len(deduped) < len(scored_items):
-                    self.log.info(
-                        f"Dedup: {len(scored_items)} items collapsed into {len(deduped)} events"
-                    )
-                scored_items = deduped
+                scored_items, duplicates = await dedup.collapse(scored_items, session)
 
                 parts, deferred = self._build_parts(scored_items, duplicates)
                 if deferred:

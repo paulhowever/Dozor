@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from app.core.database import Base, NewsItem, DigestHistory
 from app.services import alerts as alerts_module
 from app.services import dedup
+from app.services import maintenance
 from app.services import digest as digest_module
 from app.services.parser import base as base_module
 from app.services.parser.base import BaseParser
@@ -621,7 +622,7 @@ def test_every_outcome_has_an_admin_message(monkeypatch):
 
 def test_cleanup_removes_only_irrelevant_news(run_with_db, monkeypatch):
     """Чистка идёт страницами; удалиться должно только нерелевантное."""
-    monkeypatch.setattr(digest_module.DigestService, "CLEANUP_BATCH", 2)
+    monkeypatch.setattr(maintenance, "CLEANUP_BATCH", 2)
 
     async def scenario(maker):
         async with maker() as session:
@@ -636,7 +637,7 @@ def test_cleanup_removes_only_irrelevant_news(run_with_db, monkeypatch):
                                      dt_pub_utc=datetime.now(timezone.utc).timestamp()))
             await session.commit()
 
-        removed = await digest_module.DigestService().cleanup_irrelevant_news()
+        removed = await maintenance.cleanup_irrelevant()
         return removed, await _titles(maker)
 
     removed, titles = run_with_db(scenario)
@@ -650,7 +651,7 @@ def test_cleanup_removes_only_irrelevant_news(run_with_db, monkeypatch):
 
 def test_cleanup_on_empty_database(run_with_db):
     async def scenario(maker):
-        return await digest_module.DigestService().cleanup_irrelevant_news()
+        return await maintenance.cleanup_irrelevant()
 
     assert run_with_db(scenario) == 0
 
@@ -784,7 +785,7 @@ def test_counting_irrelevant_news_changes_nothing(run_with_db):
                 session.add(NewsItem(url=f"https://a.test/{i}", source="X", title=title,
                                      dt_pub_utc=datetime.now(timezone.utc).timestamp()))
             await session.commit()
-        doomed = await digest_module.DigestService().count_irrelevant_news()
+        doomed = await maintenance.count_irrelevant()
         return doomed, len(await _titles(maker))
 
     doomed, left = run_with_db(scenario)
@@ -1927,3 +1928,95 @@ def test_a_failed_commit_is_not_reported_as_sent(run_with_db, monkeypatch):
     outcome = run_with_db(scenario)
     assert outcome == digest_module.DigestOutcome.FAILED, \
         f"сбой записи пометок обязан вернуть FAILED, а вернул {outcome}"
+
+
+def test_the_queue_comes_back_in_publication_order(run_with_db, monkeypatch):
+    """
+    Внутри одной важности порядок строк в выпуске — это порядок публикации.
+    Сортировка по важности устойчива, так что потеря order_by перемешала бы
+    новости внутри источника произвольно, по порядку вставки в базу.
+    """
+    import time as _time
+
+    now = _time.time()
+
+    async def scenario(maker):
+        async with maker() as session:
+            for n, age in enumerate([100, 300, 200]):
+                session.add(NewsItem(
+                    url=f"https://a.test/{n}", source="Championat",
+                    title=f"Зенит провёл тренировку номер {n}",
+                    dt_pub_utc=now - age, dt_detect_utc=now, in_digest=False))
+            await session.commit()
+        items = await digest_module.DigestService()._pending_items()
+        return [i.url for i in items]
+
+    order = run_with_db(scenario)
+    assert order == ["https://a.test/1", "https://a.test/2", "https://a.test/0"], \
+        f"очередь обязана идти по дате публикации, а пришла {order}"
+
+
+def test_cleanup_counts_what_was_actually_deleted(run_with_db, monkeypatch):
+    """
+    Число в ответе оператору считается по факту удаления, а не по длине списка
+    к удалению. Между выборкой страницы и запросом на удаление строка могла
+    исчезнуть — при двух чистках подряд или при работающем рядом боте. Тогда
+    отчёт «удалено N» оказался бы завышенным.
+    """
+    async def scenario(maker):
+        async with maker() as session:
+            session.add(NewsItem(
+                url="https://a.test/junk", source="X",
+                title="Теннисистка вышла в четвертьфинал",
+                dt_pub_utc=0, dt_detect_utc=0))
+            await session.commit()
+            real_id = (await session.execute(select(NewsItem.id))).scalars().first()
+
+        # К удалению заявлены две строки, а существует одна: вторую как будто
+        # уже унесли между выборкой и удалением.
+        monkeypatch.setattr(maintenance, "_doomed",
+                            staticmethod(lambda rows: [real_id, real_id + 999]))
+        return await maintenance.cleanup_irrelevant()
+
+    deleted = run_with_db(scenario)
+    assert deleted == 1, (
+        f"отчёт обязан считать удалённое по факту, а сообщил об {deleted}")
+
+
+def test_collapse_returns_the_representative_and_its_duplicates(run_with_db):
+    """
+    Схлопывание отдаёт и оставшихся, и карту дублей: по ней строка получает
+    пометку «(также: …)», а сами дубли помечаются отправленными вместе с
+    представителем. Потеря карты тихо вернула бы их в каждый следующий выпуск.
+    """
+    from app.services import importance
+
+    async def scenario(maker):
+        async with maker() as session:
+            for n in range(dedup.MIN_IDF_DOCS + 5):
+                session.add(NewsItem(
+                    url=f"https://a.test/history/{n}", source="Championat",
+                    title=f"Зенит провёл тренировку номер {n} перед матчем тура",
+                    dt_pub_utc=0, dt_detect_utc=0, in_digest=True))
+            same = "Семак сообщил, что Вендел не сыграет с «Локомотивом»"
+            for n, source in enumerate(("Championat", "SportExpress")):
+                session.add(NewsItem(url=f"https://a.test/dup{n}", source=source,
+                                     title=same, dt_pub_utc=0, dt_detect_utc=0))
+            session.add(NewsItem(url="https://a.test/other", source="Sovsport",
+                                 title="Зенит объявил об аренде вратаря в «Оренбург»",
+                                 dt_pub_utc=0, dt_detect_utc=0))
+            await session.commit()
+
+            items = (await session.execute(
+                select(NewsItem).where(NewsItem.in_digest == False))).scalars().all()  # noqa: E712
+            scored = [(i, *importance.score(i.title)) for i in items]
+            scored.sort(key=lambda t: -t[1])
+            return await dedup.collapse(scored, session)
+
+    deduped, duplicates = run_with_db(scenario)
+    assert len(deduped) == 2, f"два события из трёх новостей, а вышло {len(deduped)}"
+    assert len(duplicates) == 1, "карта дублей обязана содержать одну группу"
+    (head_id, others), = duplicates.items()
+    assert len(others) == 1
+    assert head_id in {item.id for item, _, _ in deduped}, \
+        "ключ карты — представитель, оставшийся в выпуске"

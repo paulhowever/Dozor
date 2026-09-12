@@ -63,8 +63,33 @@ def _reset_relevance_caches():
     relevance.reset_caches()
 
 
+def _app_modules():
+    """Уже импортированные модули приложения."""
+    return [m for name, m in list(sys.modules.items())
+            if name.startswith("app.") and m is not None]
+
+
 @pytest.fixture
-def run_with_db(tmp_path, monkeypatch):
+def patch_everywhere(monkeypatch):
+    """
+    Подменить атрибут во ВСЕХ модулях приложения, где он есть.
+
+    Модули импортируют async_session и bot по имени и держат собственные
+    ссылки, поэтому подменять надо в каждом. Раньше список писался в конфтесте
+    руками — и это была протечка структуры кода в тесты: любой новый модуль,
+    работающий с базой или с ботом, требовал ручной правки здесь, а забытая
+    правка означала поход в боевую базу или в живой канал.
+    """
+    def patch(name, value):
+        for module in _app_modules():
+            if hasattr(module, name):
+                monkeypatch.setattr(module, name, value, raising=False)
+
+    return patch
+
+
+@pytest.fixture
+def run_with_db(tmp_path, monkeypatch, patch_everywhere):
     """
     Прогнать корутину на временной БД.
 
@@ -80,10 +105,6 @@ def run_with_db(tmp_path, monkeypatch):
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
     from app.core.database import Base
-    from app.services import alerts as alerts_module
-    from app.services import daily_review as daily_review_module
-    from app.services import digest as digest_module
-    from app.services.parser import base as base_module
 
     db_path = tmp_path / "test.db"
 
@@ -93,8 +114,7 @@ def run_with_db(tmp_path, monkeypatch):
             async with engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
             maker = async_sessionmaker(engine, expire_on_commit=False)
-            for module in (base_module, digest_module, alerts_module, daily_review_module):
-                monkeypatch.setattr(module, "async_session", maker)
+            patch_everywhere("async_session", maker)
             try:
                 return await coro_factory(maker)
             finally:
@@ -132,13 +152,12 @@ def _no_network(monkeypatch):
     подменять надо в каждом. Тест, которому нужен свой двойник, ставит его
     своим monkeypatch поверх — последний setattr выигрывает.
     """
-    from app.core import loader
-    from app.services import alerts, daily_review, digest
+    __import__("app.main")  # подтягивает все модули, держащие ссылку на bot
 
     stub = _NoNetworkBot()
-    monkeypatch.setattr(loader, "bot", stub, raising=False)
-    for module in (alerts, digest, daily_review):
-        monkeypatch.setattr(module, "bot", stub, raising=False)
+    for module in _app_modules():
+        if hasattr(module, "bot"):
+            monkeypatch.setattr(module, "bot", stub, raising=False)
 
 
 @pytest.fixture(autouse=True)
