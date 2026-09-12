@@ -89,3 +89,18 @@ def escape_attr(url: str) -> str:
     нашей строке.
     """
     return escape_html(url).replace("'", "&#39;").replace('"', "&quot;")
+
+
+# Источники и рубильники, которыми они включаются. Панель обязана различать
+# «источник молчит» и «источник выключен»: без этого выключенный SportsRu
+# показывал исторический счётчик, в предупреждения попасть не мог — его не
+# опрашивают, — и панель молча утверждала, что он в строю.
+SOURCE_SWITCHES = (
+    ("Championat", "ENABLE_CHAMPIONAT"),
+    ("SportExpress", "ENABLE_SPORTEXPRESS"),
+    ("Sportsdaily", "ENABLE_SPORTSDAILY"),
+    ("Sovsport", "ENABLE_SOVSPORT"),
+    ("SportsRu", "ENABLE_SPORTSRU"),
+    ("Sport24", "ENABLE_SPORT24"),
+    ("X", "X_BEARER"),
+)

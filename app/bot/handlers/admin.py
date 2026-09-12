@@ -2,10 +2,12 @@ from aiogram import Router, F
 from aiogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
 from aiogram.filters import Command
 from app.core.config import settings
-from app.core.constants import get_source_emoji
+from app.core.constants import SOURCE_SWITCHES, get_source_emoji
+from app.core.utils import human_ago
 from app.services.digest import DigestService, DigestOutcome
-from app.services import feedback, relevance
-from app.services.scheduler import source_health
+from app.services import daily_review, feedback, relevance
+from app.services.importance import MIN_EXAMPLES, MIN_POSITIVES
+from app.services.scheduler import EMPTY_POLL_THRESHOLD, scheduler, source_health
 from app.core.database import async_session, NewsItem, DigestHistory
 from sqlalchemy import select, func
 import logging
@@ -49,84 +51,180 @@ async def deny_if_not_admin(callback: CallbackQuery) -> bool:
 
 
 async def build_admin_panel() -> tuple[str, InlineKeyboardMarkup]:
-    """Build admin panel text and keyboard (shared for /admin and refresh)."""
-    digest_service = DigestService()
+    """
+    Собрать панель.
+
+    Правило отбора строк: показываем только то, на основании чего владелец
+    может что-то решить. Пожизненные счётчики («всего новостей», «дайджестов
+    отправлено») его не меняли ни разу — они монотонно растут и одинаково
+    выглядят при здоровой работе и при поломке. Их здесь больше нет.
+    """
+    now = time.time()
+    # Сутки — по настроенному часовому поясу, а не по часам хоста. На сервере
+    # хост почти наверняка в UTC, и «сегодня» уехало бы на три часа.
+    today_start = datetime.now(TZ).replace(
+        hour=0, minute=0, second=0, microsecond=0).timestamp()
+    cutoff = now - DigestService.WINDOW_HOURS * 3600
+
     async with async_session() as session:
-        total_news = await session.scalar(select(func.count(NewsItem.id)))
-        total_digests = await session.scalar(select(func.count(DigestHistory.id)))
+        found_today = await session.scalar(
+            select(func.count(NewsItem.id)).where(NewsItem.dt_detect_utc > today_start))
+        # Алерт ушёл, если новость важная и долга по ней не осталось.
+        alerts_today = await session.scalar(
+            select(func.count(NewsItem.id)).where(
+                NewsItem.is_strict == True,  # noqa: E712 — SQL, не Python
+                NewsItem.alert_pending == False,  # noqa: E712
+                NewsItem.dt_detect_utc > today_start))
+        digested_today = await session.scalar(
+            select(func.count(NewsItem.id)).where(
+                NewsItem.in_digest == True,  # noqa: E712
+                NewsItem.dt_detect_utc > today_start))
         last_digest_row = await session.scalar(
-            select(DigestHistory).order_by(DigestHistory.dt_created.desc()).limit(1)
-        )
+            select(DigestHistory).order_by(DigestHistory.dt_created.desc()).limit(1))
+
         # «В очереди» считаем по окну дайджеста. Раньше брались все строки с
         # in_digest = 0, и панель показывала 44 там, где в канал уходила одна:
         # хвосты старше окна не отправятся никогда, но в счётчике сидели.
-        cutoff = time.time() - DigestService.WINDOW_HOURS * 3600
         in_window = select(NewsItem).where(
-            NewsItem.in_digest == False,
-            NewsItem.dt_detect_utc > cutoff,
-        )
-        pending_all = await session.scalar(
-            select(func.count()).select_from(in_window.subquery())
-        )
+            NewsItem.in_digest == False, NewsItem.dt_detect_utc > cutoff)
+        pending_items = (await session.execute(in_window)).scalars().all()
         stale = await session.scalar(
             select(func.count(NewsItem.id)).where(
-                NewsItem.in_digest == False,
-                NewsItem.dt_detect_utc <= cutoff,
-            )
-        )
-        # Релевантность считается в Python, поэтому строки надо поднять — но
-        # только те, что в окне, а не всю очередь.
-        pending_items = (await session.execute(in_window)).scalars().all()
-        pending_zenit = sum(1 for item in pending_items if relevance.is_zenit_relevant(item.title))
-        # Сутки — по настроенному часовому поясу, а не по часам хоста. На
-        # сервере хост почти наверняка в UTC, и «сегодня» уехало бы на три часа.
-        today_start = datetime.now(TZ).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
-        news_today = await session.scalar(
-            select(func.count(NewsItem.id)).where(NewsItem.dt_detect_utc > today_start)
-        )
-        sources_stmt = select(NewsItem.source, func.count(NewsItem.id)).group_by(NewsItem.source)
-        sources_result = await session.execute(sources_stmt)
-        sources_stats = dict(sources_result.fetchall())
+                NewsItem.in_digest == False, NewsItem.dt_detect_utc <= cutoff))
 
-    last_digest_time = "Никогда"
-    if last_digest_row:
-        last_digest_time = datetime.fromtimestamp(
-            last_digest_row.dt_created, TZ).strftime("%d.%m.%Y %H:%M")
-    night_status = "🌙 Ночной режим" if digest_service.is_night_mode() else "☀️ Дневной режим"
-    sources_text = "".join(
-        f"  {get_source_emoji(source)} {source}: {count}\n"
-        for source, count in sources_stats.items()
-    )
+        fresh = await session.execute(
+            select(NewsItem.source, func.max(NewsItem.dt_detect_utc)).group_by(NewsItem.source))
+        last_seen = dict(fresh.fetchall())
 
-    # Молчащий источник по статистике неотличим от затишья в новостях —
-    # показываем его отдельно, иначе поломку замечают спустя месяцы.
+    pending_all = len(pending_items)
+    # Раньше рядом печаталось «Релевантных Зениту», и почти всегда это была
+    # копия строки выше: в базу и так попадает только прошедшее фильтр. Разница
+    # появляется ровно тогда, когда между вставкой и показом правили словари, —
+    # вот её и показываем, и только когда она есть.
+    dropped_by_rules = sum(
+        1 for item in pending_items if not relevance.is_zenit_relevant(item.title))
+
+    marks_today = feedback.count_between(today_start, now + 1)
     marks = feedback.stats()
+    day_scores = daily_review.stats()
+
+    lines = [
+        "🔧 <b>Панель администратора</b>",
+        "",
+        "📊 <b>Сегодня</b>",
+        f"• Найдено о «Зените»: {found_today}",
+        f"• 🔥 Ушло срочными: {alerts_today}",
+        f"• 📰 В дайджестах: {digested_today}",
+    ]
+    if marks_today["total"]:
+        junk = marks_today["total"] - marks_today["important"]
+        lines.append(f"• 🏷 Оценено вами: {marks_today['total']}, из них неважными {junk}")
+
+    lines += ["", f"📬 <b>Очередь</b> (окно {DigestService.WINDOW_HOURS} ч)",
+              f"• Ждут отправки: {pending_all}"]
+    if stale:
+        lines.append(f"• Протухло вне окна: {stale} — не уйдут никогда")
+    if dropped_by_rules:
+        lines.append(f"• По текущему словарю выпало: {dropped_by_rules} — есть что чистить")
+
+    lines += ["", "📡 <b>Источники</b> — когда была последняя новость"]
+    lines += _source_lines(last_seen, now)
+
+    lines += ["", _digest_line(last_digest_row, now), _next_digest_line(), _night_line()]
+    lines += ["", _alerts_line(), _labels_line(marks), _day_score_line(day_scores)]
+    return "\n".join(line for line in lines if line is not None), ADMIN_KB
+
+
+def _source_lines(last_seen: dict, now: float) -> list[str]:
+    """
+    Возраст последней новости вместо пожизненного счётчика.
+
+    «SportsRu: 431» выглядит одинаково и когда источник качает новости, и когда
+    он умер неделю назад. Возраст переживает перезапуск бота, в отличие от
+    счётчика пустых опросов в памяти процесса, и прямо разблокирует решение
+    «идти смотреть, что сломалось».
+    """
     silent = source_health()
-    if silent:
-        sources_text += "\n⚠️ <b>Молчат:</b>\n" + "".join(
-            f"  {get_source_emoji(source)} {source}: {n} пустых опросов подряд\n"
-            for source, n in sorted(silent.items(), key=lambda kv: -kv[1])
-        )
-    text = (
-        f"🔧 <b>Панель администратора</b>\n\n"
-        f"📊 <b>Статистика:</b>\n"
-        f"• Всего новостей: {total_news}\n"
-        f"• Новостей сегодня: {news_today}\n"
-        f"• Дайджестов отправлено: {total_digests}\n"
-        f"• Последний дайджест: {last_digest_time}\n\n"
-        f"📬 <b>Ожидают отправки</b> (окно {DigestService.WINDOW_HOURS} ч):\n"
-        f"• В очереди: {pending_all}\n"
-        f"• Релевантных Зениту: {pending_zenit}\n"
-        + (f"• Протухло вне окна: {stale} — не уйдут никогда\n" if stale else "")
-        + "\n"
-        f"📡 <b>Источники:</b>\n{sources_text}\n"
-        f"⏰ <b>Режим:</b> {night_status}\n"
-        f"🔔 <b>Порог алерта:</b> {settings.ALERT_MIN_LEVEL} "
-        f"(4 строже, 1 мягче)\n"
-        f"🏷 <b>Ваших оценок:</b> {marks['total']} "
-        f"(важных {marks['important']})\n"
-    )
-    return text, ADMIN_KB
+    out = []
+    for source, switch in SOURCE_SWITCHES:
+        emoji = get_source_emoji(source)
+        if not getattr(settings, switch, False):
+            out.append(f"  {emoji} {source}: выключен")
+            continue
+        seen = last_seen.get(source)
+        if seen is None:
+            out.append(f"  {emoji} {source}: ни одной новости ⚠️")
+            continue
+        age = now - seen
+        # Порог тревоги тот же, при котором ругается лог. Раньше панель кричала
+        # с первого пустого опроса, а лог — с пятого: предупреждение,
+        # загорающееся от сетевой икоты, через неделю перестают читать.
+        alarm = " ⚠️" if silent.get(source, 0) >= EMPTY_POLL_THRESHOLD else ""
+        out.append(f"  {emoji} {source}: {human_ago(age)}{alarm}")
+    return out
+
+
+def _digest_line(row, now: float) -> str:
+    if not row:
+        return "⏱ Последний дайджест: <b>никогда</b>"
+    when = datetime.fromtimestamp(row.dt_created, TZ).strftime("%H:%M")
+    return f"⏱ Последний дайджест: {when} ({human_ago(now - row.dt_created)})"
+
+
+def _next_digest_line() -> str | None:
+    """Следующий запуск берём у самого планировщика, а не считаем в уме."""
+    try:
+        job = scheduler.get_job("digest")
+        if job and job.next_run_time:
+            return f"⏭ Следующий: {job.next_run_time.astimezone(TZ):%H:%M}"
+    except Exception as e:
+        log.debug(f"Admin: could not read the digest schedule: {type(e).__name__}: {e}")
+    return None
+
+
+def _night_line() -> str:
+    """
+    Что именно молчит ночью.
+
+    «🌙 Ночной режим» читалось как «бот спит», и владелец разумно решал, что
+    жать кнопку бесполезно. Молчит только автодайджест: алерты ночью идут, а
+    кнопка отправляет принудительно, обходя проверку.
+    """
+    if DigestService().is_night_mode():
+        return (f"🌙 Ночной режим до {settings.MORNING_DIGEST_HOUR}:00 — автодайджест молчит, "
+                f"алерты идут, кнопка отправит принудительно")
+    return "☀️ Дневной режим"
+
+
+def _alerts_line() -> str:
+    """
+    Порог вместе с его ценой.
+
+    Печатать порог при выключенном рубильнике значило утверждать, что алерты
+    идут, когда их нет вовсе. А сам по себе он не отвечает на вопрос «что
+    будет, если сдвинуть» — замер лежал только в исходнике.
+    """
+    if not settings.ENABLE_INSTANT_ALERTS:
+        return "🔕 <b>Мгновенные алерты выключены</b> (ENABLE_INSTANT_ALERTS)"
+    # Ложных тревог в сутки по замеру на трёх слепых корпусах, см. config.py.
+    cost = {4: "~3", 3: "~5", 2: "~8", 1: "~38"}
+    here = cost.get(settings.ALERT_MIN_LEVEL, "?")
+    return (f"🔔 <b>Порог алерта:</b> {settings.ALERT_MIN_LEVEL} — по замеру {here} ложных "
+            f"в сутки; строже 4 ({cost[4]}), мягче 2 ({cost[2]})")
+
+
+def _labels_line(marks: dict) -> str:
+    """Оценки как прогресс к обучению, а не как безразмерное число."""
+    return (f"🏷 <b>Оценок:</b> {marks['total']}/{MIN_EXAMPLES}, "
+            f"важных {marks['important']}/{MIN_POSITIVES} — до обучения модели")
+
+
+def _day_score_line(day_scores: dict) -> str | None:
+    if not day_scores["total"]:
+        return None
+    last = day_scores["last"]
+    return (f"🗳 <b>Оценка дня:</b> {last['score']}/10 за {last['date']}"
+            f" (среднее за неделю {day_scores['week_avg']})")
 
 
 @router.message(Command("admin"))
@@ -161,31 +259,88 @@ async def cb_refresh(callback: CallbackQuery):
         except Exception:
             await msg.answer(text, reply_markup=kb)
 
-@router.callback_query(F.data == "admin_force_digest")
-async def cb_force_digest(callback: CallbackQuery):
-    if await deny_if_not_admin(callback):
-        return
-    await callback.answer("Генерирую дайджест...")
+async def _pending_in_window() -> int:
+    """
+    Сколько уйдёт, если отправить прямо сейчас.
 
-    # Считаем по тому же окну, что и сам дайджест. Раньше брались все строки с
-    # in_digest = 0, включая хвосты старше окна: кнопка видела «32 ожидающих»,
-    # рапортовала об успехе, а в канал не уходило ничего.
+    Считаем по тому же окну, что и сам дайджест. Раньше брались все строки с
+    in_digest = 0, включая хвосты старше окна: кнопка видела «32 ожидающих»,
+    рапортовала об успехе, а в канал не уходило ничего.
+    """
     cutoff = time.time() - DigestService.WINDOW_HOURS * 3600
     async with async_session() as session:
-        pending = await session.scalar(
+        return await session.scalar(
             select(func.count(NewsItem.id)).where(
                 NewsItem.in_digest == False,
                 NewsItem.dt_detect_utc > cutoff,
             )
         )
 
+
+@router.callback_query(F.data == "admin_force_digest")
+async def cb_force_digest(callback: CallbackQuery):
+    """
+    Первое нажатие только спрашивает.
+
+    Публикация в канал необратима ровно так же, как удаление строк: сообщение
+    не вынуть, а очередь съедена. Подтверждение для чистки написали именно
+    из-за соседства кнопок — а эта стоит прямо над ней и уходила с одного тапа.
+    """
+    if await deny_if_not_admin(callback):
+        return
+    await callback.answer()
+
     msg = callback.message
     if not msg:
+        return
+
+    try:
+        pending = await _pending_in_window()
+    except Exception as e:
+        log.error(f"Admin: counting the digest queue failed: {type(e).__name__}: {e}")
+        await msg.answer(f"⚠️ Не удалось посчитать очередь: {type(e).__name__}. Подробности в логе.")
         return
 
     if pending == 0:
         await msg.answer("❌ Нет новых новостей для дайджеста.")
         return
+
+    await msg.answer(
+        f"📢 Отправить дайджест сейчас? В канал уйдёт новостей: <b>{pending}</b>.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="✅ Отправить", callback_data="admin_digest_go"),
+            InlineKeyboardButton(text="↩️ Отмена", callback_data="admin_digest_no"),
+        ]]))
+
+
+@router.callback_query(F.data == "admin_digest_no")
+async def cb_digest_cancelled(callback: CallbackQuery):
+    if await deny_if_not_admin(callback):
+        return
+    await callback.answer("Отменено.")
+    if callback.message:
+        try:
+            await callback.message.edit_text("↩️ Отправка отменена.")
+        except Exception as e:
+            log.debug(f"Admin: could not edit the digest prompt: {type(e).__name__}: {e}")
+
+
+@router.callback_query(F.data == "admin_digest_go")
+async def cb_digest_confirmed(callback: CallbackQuery):
+    if await deny_if_not_admin(callback):
+        return
+    await callback.answer("Генерирую дайджест...")
+
+    msg = callback.message
+    if not msg:
+        return
+
+    # Клавиатуру снимаем сразу: иначе подтверждение можно нажать второй раз и
+    # получить в канал два выпуска подряд.
+    try:
+        await msg.edit_text("📢 Отправляю дайджест...")
+    except Exception as e:
+        log.debug(f"Admin: could not disarm the digest prompt: {type(e).__name__}: {e}")
 
     try:
         outcome = await DigestService().generate_digest(force=True)

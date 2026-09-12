@@ -1,0 +1,299 @@
+"""
+Панель администратора: каждая строка обязана разблокировать решение.
+
+Проверяется не «панель собралась», а то, ради чего её переделывали: возраст
+источника вместо пожизненного счётчика, честность про ночь и про выключенные
+алерты, подтверждение перед необратимой публикацией.
+"""
+import asyncio
+import time
+
+import pytest
+
+from app.bot.handlers import admin as admin_module
+from app.core.config import settings
+from app.core.database import DigestHistory, NewsItem
+from app.core.utils import human_ago
+from app.services import digest as digest_module
+from app.services import scheduler as scheduler_module
+
+
+@pytest.fixture(autouse=True)
+def _admin_is_us(monkeypatch):
+    monkeypatch.setattr(settings, "ADMIN_IDS_STR", "1")
+
+
+@pytest.fixture
+def panel(run_with_db, monkeypatch):
+    """
+    Собрать панель на временной базе.
+
+    build_admin_panel держит собственную ссылку на async_session, поэтому
+    подменять надо в его модуле, а не в app.core.database.
+    """
+    def build(rows=(), history=()):
+        async def scenario(maker):
+            monkeypatch.setattr(admin_module, "async_session", maker)
+            async with maker() as session:
+                for row in rows:
+                    session.add(row)
+                for entry in history:
+                    session.add(entry)
+                await session.commit()
+            return (await admin_module.build_admin_panel())[0]
+
+        return run_with_db(scenario)
+
+    return build
+
+
+def _news(url, title="Зенит подписал контракт", *, source="Championat", detected=None,
+          strict=False, pending=False, digested=False):
+    when = detected if detected is not None else time.time()
+    return NewsItem(url=url, source=source, title=title, dt_pub_utc=when,
+                    dt_detect_utc=when, is_strict=strict, alert_pending=pending,
+                    in_digest=digested)
+
+
+# ---------- источники ----------
+
+def test_sources_show_the_age_of_the_last_news(panel, monkeypatch):
+    """
+    «SportsRu: 431» выглядит одинаково и когда источник качает новости, и когда
+    он умер неделю назад. Возраст отвечает на вопрос, счётчик — нет.
+    """
+    monkeypatch.setattr(scheduler_module, "_empty_polls", type(scheduler_module._empty_polls)())
+    now = time.time()
+    text = panel(rows=[
+        _news("https://a.test/1", source="Championat", detected=now - 300),
+        _news("https://a.test/2", source="Sovsport", detected=now - 3 * 86400),
+    ])
+    assert "Championat: 5 мин назад" in text
+    assert "Sovsport: 3 дня назад" in text
+    assert "Championat: 2" not in text, "пожизненных счётчиков в панели быть не должно"
+
+
+def test_a_switched_off_source_says_so(panel, monkeypatch):
+    """
+    Выключенный источник показывал исторический счётчик и в предупреждения
+    попасть не мог — его не опрашивают. Панель молча утверждала, что он в строю.
+    """
+    monkeypatch.setattr(settings, "ENABLE_SOVSPORT", False)
+    text = panel(rows=[_news("https://a.test/1", source="Championat")])
+    assert "Sovsport: выключен" in text
+
+
+def test_a_source_with_no_news_at_all_is_flagged(panel):
+    text = panel(rows=[_news("https://a.test/1", source="Championat")])
+    assert "SportExpress: ни одной новости ⚠️" in text
+
+
+def test_the_alarm_waits_for_the_same_threshold_as_the_log(panel, monkeypatch):
+    """
+    Панель кричала с первого пустого опроса, а лог — с пятого. Предупреждение,
+    загорающееся от сетевой икоты, через неделю перестают читать.
+    """
+    counter = type(scheduler_module._empty_polls)()
+    counter["Championat"] = scheduler_module.EMPTY_POLL_THRESHOLD - 1
+    monkeypatch.setattr(scheduler_module, "_empty_polls", counter)
+    text = panel(rows=[_news("https://a.test/1", source="Championat")])
+    assert "⚠️" not in text.split("Championat:")[1].split("\n")[0]
+
+    counter["Championat"] = scheduler_module.EMPTY_POLL_THRESHOLD
+    text = panel(rows=[_news("https://a.test/9", source="Championat")])
+    assert "⚠️" in text.split("Championat:")[1].split("\n")[0]
+
+
+# ---------- честность ----------
+
+def test_the_panel_admits_when_alerts_are_switched_off(panel, monkeypatch):
+    """
+    Печатать порог при выключенном рубильнике значило утверждать, что алерты
+    идут, когда их нет вовсе.
+    """
+    monkeypatch.setattr(settings, "ENABLE_INSTANT_ALERTS", False)
+    text = panel(rows=[_news("https://a.test/1")])
+    assert "Мгновенные алерты выключены" in text
+    assert "Порог алерта" not in text
+
+
+def test_the_threshold_comes_with_its_price(panel, monkeypatch):
+    """Порог без расхода — число, на которое нельзя опереться."""
+    monkeypatch.setattr(settings, "ENABLE_INSTANT_ALERTS", True)
+    monkeypatch.setattr(settings, "ALERT_MIN_LEVEL", 3)
+    text = panel(rows=[_news("https://a.test/1")])
+    assert "Порог алерта:</b> 3" in text
+    assert "ложных в сутки" in text
+    assert "строже 4" in text and "мягче 2" in text
+
+
+def test_night_mode_says_what_actually_goes_silent(panel, monkeypatch):
+    """
+    «🌙 Ночной режим» читалось как «бот спит», и владелец решал, что жать
+    кнопку бесполезно. Молчит только автодайджест.
+    """
+    monkeypatch.setattr(digest_module.DigestService, "is_night_mode", lambda self: True)
+    text = panel(rows=[_news("https://a.test/1")])
+    assert "алерты идут" in text
+    assert "принудительно" in text
+
+
+def test_labels_are_shown_as_progress_to_training(panel):
+    """«Ваших оценок: 37» само по себе не говорит, много это или мало."""
+    from app.services.importance import MIN_EXAMPLES, MIN_POSITIVES
+
+    text = panel(rows=[_news("https://a.test/1")])
+    assert f"/{MIN_EXAMPLES}" in text and f"/{MIN_POSITIVES}" in text
+
+
+def test_the_dictionary_drift_line_appears_only_when_it_matters(panel):
+    """
+    Раньше рядом печаталось «Релевантных Зениту», почти всегда копия строки
+    выше. Разница появляется только после правки словарей — её и показываем.
+    """
+    clean = panel(rows=[_news("https://a.test/1")])
+    assert "По текущему словарю выпало" not in clean
+
+    drifted = panel(rows=[
+        _news("https://a.test/3"),
+        _news("https://a.test/4", title="Соболенко вышла в полуфинал US Open"),
+    ])
+    assert "По текущему словарю выпало: 1" in drifted
+
+
+def test_lifetime_counters_are_gone(panel):
+    """Монотонно растущее число не меняло ничьё поведение ни разу."""
+    text = panel(rows=[_news("https://a.test/1")],
+                  history=[DigestHistory(items_count=3, dt_created=time.time())])
+    assert "Всего новостей" not in text
+    assert "Дайджестов отправлено" not in text
+
+
+def test_the_last_digest_says_how_long_ago(panel):
+    """Абсолютная метка требовала помнить окно и вычитать в уме."""
+    text = panel(rows=[_news("https://a.test/1")],
+                  history=[DigestHistory(items_count=3, dt_created=time.time() - 9000)])
+    assert "2 ч 30 мин назад" in text
+
+
+# ---------- необратимая кнопка ----------
+
+class _FakeMessage:
+    def __init__(self):
+        self.answers = []
+        self.edits = []
+        self.keyboards = []
+
+    async def answer(self, text, **kwargs):
+        self.answers.append(text)
+        self.keyboards.append(kwargs.get("reply_markup"))
+
+    async def edit_text(self, text, **kwargs):
+        self.edits.append(text)
+
+
+class _FakeCallback:
+    def __init__(self):
+        self.from_user = type("U", (), {"id": 1})()
+        self.message = _FakeMessage()
+        self.answers = []
+
+    async def answer(self, text=None, **kwargs):
+        self.answers.append(text)
+
+
+def test_publishing_the_digest_asks_first(run_with_db, monkeypatch):
+    """
+    Публикация необратима так же, как удаление: сообщение из канала не вынуть,
+    а очередь съедена. Подтверждение для чистки написали именно из-за
+    соседства кнопок — эта стояла прямо над ней и уходила с одного тапа.
+    """
+    published = []
+
+    async def must_not_run(self, force=False):
+        published.append(force)
+        return digest_module.DigestOutcome.SENT
+
+    monkeypatch.setattr(digest_module.DigestService, "generate_digest", must_not_run)
+
+    async def scenario(maker):
+        monkeypatch.setattr(admin_module, "async_session", maker)
+        async with maker() as session:
+            session.add(_news("https://a.test/1"))
+            await session.commit()
+        callback = _FakeCallback()
+        await admin_module.cb_force_digest(callback)
+        return callback
+
+    callback = run_with_db(scenario)
+    assert published == [], "первое нажатие не должно ничего публиковать"
+    assert "уйдёт новостей: <b>1</b>" in callback.message.answers[-1], \
+        "владелец должен видеть, что именно улетит"
+    assert callback.message.keyboards[-1] is not None, "нужны кнопки подтверждения"
+
+
+def test_an_empty_queue_is_not_worth_a_question(run_with_db, monkeypatch):
+    async def scenario(maker):
+        monkeypatch.setattr(admin_module, "async_session", maker)
+        callback = _FakeCallback()
+        await admin_module.cb_force_digest(callback)
+        return callback
+
+    callback = run_with_db(scenario)
+    assert "Нет новых новостей" in callback.message.answers[-1]
+    assert callback.message.keyboards[-1] is None
+
+
+def test_the_confirmation_disarms_itself(panel, monkeypatch):
+    """Иначе подтверждение нажимается второй раз и в канал уходят два выпуска."""
+    async def sent(self, force=False):
+        return digest_module.DigestOutcome.SENT
+
+    monkeypatch.setattr(digest_module.DigestService, "generate_digest", sent)
+    callback = _FakeCallback()
+    asyncio.run(admin_module.cb_digest_confirmed(callback))
+    assert callback.message.edits, "клавиатура подтверждения должна сниматься"
+
+
+def test_cancelling_publishes_nothing(monkeypatch):
+    published = []
+
+    async def must_not_run(self, force=False):
+        published.append(force)
+
+    monkeypatch.setattr(digest_module.DigestService, "generate_digest", must_not_run)
+    callback = _FakeCallback()
+    asyncio.run(admin_module.cb_digest_cancelled(callback))
+    assert published == []
+    assert "отменена" in callback.message.edits[-1]
+
+
+# ---------- вспомогательное ----------
+
+@pytest.mark.parametrize("seconds, expected", [
+    (10, "только что"),
+    (300, "5 мин назад"),
+    (3600, "1 ч назад"),
+    (9000, "2 ч 30 мин назад"),
+    (86400, "1 день назад"),
+    (3 * 86400, "3 дня назад"),
+    (10 * 86400, "10 дней назад"),
+])
+def test_human_ago(seconds, expected):
+    assert human_ago(seconds) == expected
+
+
+def test_human_ago_survives_a_clock_jump():
+    """
+    Часы могут уехать назад — «минус две минуты назад» в панели не нужно.
+    Отдельной защиты это не требует, и тест фиксирует именно то, что её не
+    надо добавлять: отрицательная величина и так короче минуты.
+    """
+    assert human_ago(-120) == "только что"
+    assert human_ago(-86400) == "только что"
+
+
+def test_the_panel_survives_an_empty_database(panel):
+    text = panel()
+    assert "Панель администратора" in text
+    assert "Найдено о «Зените»: 0" in text

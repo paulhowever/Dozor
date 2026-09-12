@@ -2,20 +2,33 @@ from aiogram import Router
 from aiogram.types import Message
 from aiogram.filters import CommandStart
 
+from app.core.config import settings
+from app.core.constants import SOURCE_SWITCHES
+
 router = Router()
+
+
+def _enabled_sources() -> int:
+    """Считаем по рубильникам, а не пишем число руками: «4+» врало на шести."""
+    return sum(1 for _, switch in SOURCE_SWITCHES if getattr(settings, switch, False))
+
 
 @router.message(CommandStart())
 async def cmd_start(message: Message):
     """Handler for /start command - welcome message for all users"""
+    # Про ночь раньше стояло «Не беспокою ночью (01:00-08:00)» — неправда:
+    # молчит только автодайджест, а срочная новость прилетит в канал и в три
+    # часа ночи. Это сообщение читают и подписчики, и владелец.
     text = (
         "⚽ <b>Zenit Watcher</b>\n\n"
-        "Я слежу за новостями о ФК «Зенит» и отправляю дайджесты в канал.\n\n"
+        "Я слежу за новостями о ФК «Зенит» и отправляю их в канал.\n\n"
         "📢 Подписывайтесь на канал, чтобы не пропустить важные новости!\n\n"
         "🔔 <b>Что я умею:</b>\n"
-        "• Мониторю 4+ источника новостей\n"
-        "• Отправляю срочные новости мгновенно\n"
-        "• Собираю дайджесты каждые 30 минут\n"
-        "• Не беспокою ночью (01:00-08:00)\n\n"
+        f"• Слежу за источниками: {_enabled_sources()}\n"
+        "• Срочное отправляю сразу, в любое время суток\n"
+        f"• Дайджест собираю каждые {settings.DIGEST_WINDOW_MINUTES} минут\n"
+        f"• Ночью (01:00-{settings.MORNING_DIGEST_HOUR:02d}:00) дайджест молчит "
+        f"и уходит утром одним выпуском\n\n"
         "👨‍💻 Для админов: /admin"
     )
     await message.answer(text)

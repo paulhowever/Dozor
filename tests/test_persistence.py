@@ -568,18 +568,54 @@ def test_a_failed_send_is_reported_as_failure(run_with_db, monkeypatch):
     assert run_with_db(scenario) is digest_module.DigestOutcome.FAILED
 
 
-def test_every_outcome_has_an_admin_message():
+class _FakeMessage:
+    def __init__(self):
+        self.answers = []
+        self.edits = []
+
+    async def answer(self, text, **kwargs):
+        self.answers.append(text)
+
+    async def edit_text(self, text, **kwargs):
+        self.edits.append(text)
+
+
+class _FakeCallback:
+    """Минимальный двойник CallbackQuery: хватает from_user и message."""
+
+    def __init__(self, user_id=1):
+        self.from_user = type("U", (), {"id": user_id})()
+        self.message = _FakeMessage()
+        self.answers = []
+
+    async def answer(self, text=None, **kwargs):
+        self.answers.append(text)
+
+
+def test_every_outcome_has_an_admin_message(monkeypatch):
     """
-    Отображение исходов в ответы админки должно быть полным. Добавить новый
-    исход и забыть сообщение — значит вернуть кнопке невнятный ответ.
+    Добавить новый исход и забыть сообщение — значит вернуть кнопке невнятный
+    ответ. Проверяется вызовом, а не поиском подстрок в исходнике: греп ловит
+    название исхода где угодно в функции, в том числе в комментарии.
     """
     from app.bot.handlers import admin as admin_module
-    import inspect
+    from app.core.config import settings
 
-    source = inspect.getsource(admin_module.cb_force_digest)
+    monkeypatch.setattr(settings, "ADMIN_IDS_STR", "1")
+    seen = {}
     for outcome in digest_module.DigestOutcome:
-        assert f"DigestOutcome.{outcome.name}" in source, \
+        async def fake_digest(self, force=False, _o=outcome):
+            return _o
+
+        monkeypatch.setattr(digest_module.DigestService, "generate_digest", fake_digest)
+        callback = _FakeCallback()
+        asyncio.run(admin_module.cb_digest_confirmed(callback))
+        reply = callback.message.answers[-1]
+        assert "Неизвестный исход" not in reply, \
             f"для исхода {outcome.name} нет ответа в кнопке админки"
+        seen[outcome] = reply
+    assert len(set(seen.values())) == len(seen), \
+        f"исходы отвечают одинаково и неразличимы: {seen}"
 
 
 def test_cleanup_removes_only_irrelevant_news(run_with_db, monkeypatch):
@@ -670,7 +706,7 @@ def test_panel_counts_the_queue_by_the_digest_window(run_with_db, monkeypatch):
         return (await admin_module.build_admin_panel())[0]
 
     text = run_with_db(scenario)
-    assert "В очереди: 1" in text, "в очереди только то, что попадёт в дайджест"
+    assert "Ждут отправки: 1" in text, "в очереди только то, что попадёт в дайджест"
     assert "Протухло вне окна: 3" in text, "протухшие показываются отдельно"
 
 
@@ -715,11 +751,11 @@ def test_panel_renders_times_in_the_configured_timezone(run_with_db, monkeypatch
         return moscow, utc
 
     moscow, utc = run_with_db(scenario)
-    assert "11.09.2026 02:30" in moscow, "в поясе канала это 11 сентября, 02:30"
-    assert "10.09.2026 23:30" in utc, "в UTC — 10 сентября, 23:30"
+    assert "Последний дайджест: 02:30" in moscow, "в поясе канала это 02:30"
+    assert "Последний дайджест: 23:30" in utc, "в UTC — 23:30"
     assert moscow != utc, "панель обязана зависеть от настроенного пояса"
-    assert "Новостей сегодня: 1" in moscow, "по Москве новость сегодняшняя"
-    assert "Новостей сегодня: 0" in utc, "по UTC она ещё вчерашняя"
+    assert "Найдено о «Зените»: 1" in moscow, "по Москве новость сегодняшняя"
+    assert "Найдено о «Зените»: 0" in utc, "по UTC она ещё вчерашняя"
 
 
 def test_counting_irrelevant_news_changes_nothing(run_with_db):

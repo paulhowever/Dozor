@@ -29,9 +29,10 @@ os.environ.setdefault("TELEGRAM_CHANNEL", "@placeholder")
 
 from app.services import importance, relevance  # noqa: E402
 
-# Минимумы, ниже которых обучение бессмысленно.
-MIN_POSITIVES = 80
-MIN_EXAMPLES = 400
+# Минимумы, ниже которых обучение бессмысленно. Определены в сервисе — панель
+# показывает по ним прогресс разметки, и двух источников правды быть не должно.
+MIN_POSITIVES = importance.MIN_POSITIVES
+MIN_EXAMPLES = importance.MIN_EXAMPLES
 
 LEARNING_RATE = 0.5
 EPOCHS = 300
