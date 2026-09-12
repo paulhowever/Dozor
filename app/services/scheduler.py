@@ -13,6 +13,7 @@ from app.services.parser.sportsru import SportsRuParser
 from app.services.parser.sport24 import Sport24Parser
 from app.services.parser.x_collector import XParser
 from app.services.alerts import alert_service
+from app.services import daily_review
 from app.services.digest import DigestService
 import logging
 
@@ -140,6 +141,15 @@ def setup_scheduler():
     # Regular digest (interval)
     digest_service = DigestService()
     scheduler.add_job(digest_service.generate_digest, "interval", minutes=settings.DIGEST_WINDOW_MINUTES)
+
+    # Вечерний вопрос владельцу. Пропущенный запуск не догоняется: спросить
+    # «как сегодня новости» в три часа ночи — не то же самое, что в десять
+    # вечера, а misfire_grace_time у джоб как раз 30 секунд.
+    scheduler.add_job(
+        daily_review.ask,
+        CronTrigger(hour=settings.DAILY_REVIEW_HOUR, minute=0, timezone=settings.TZ),
+        id="daily_review")
+    log.info(f"Daily review scheduled at {settings.DAILY_REVIEW_HOUR}:00 {settings.TZ}")
 
     # Morning digest (cron at 08:00 MSK) - sends accumulated night news
     scheduler.add_job(

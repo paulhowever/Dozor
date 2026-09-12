@@ -1,0 +1,297 @@
+"""
+Вечерний опрос: итоги дня, балл и свободный комментарий.
+
+Проверяется то, что делает оценку пригодной для статистики: границы суток
+местные, а не UTC; счётчики, к которым привязан балл, считают ровно этот день;
+журнал переживает переоценку и не теряется при сбое записи.
+"""
+import json
+import time
+from datetime import datetime, timedelta, timezone
+
+import pytest
+import pytz
+
+from app.core.config import settings
+from app.core.database import NewsItem
+from app.services import daily_review, feedback
+
+MSK = pytz.timezone("Europe/Moscow")
+
+
+@pytest.fixture(autouse=True)
+def _journal_in_tmp(tmp_path, monkeypatch):
+    """Журнал и обратная связь — во временный каталог, не в рабочий data/."""
+    monkeypatch.setattr(feedback, "FEEDBACK_DIR", tmp_path)
+    monkeypatch.setattr(daily_review, "REVIEW_PATH", tmp_path / "daily-review.jsonl")
+    monkeypatch.setattr(settings, "TZ", "Europe/Moscow")
+
+
+# ---------- границы суток ----------
+
+def test_the_day_starts_at_local_midnight():
+    """
+    Час ночи по Москве — это ещё «сегодня» для владельца, но уже вчерашняя дата
+    по UTC. Считать по UTC значило бы подводить итог не тому дню.
+    """
+    moment = MSK.localize(datetime(2026, 9, 12, 1, 30)).timestamp()
+    date, start, end = daily_review.day_bounds(moment)
+    assert date == "2026-09-12"
+    assert datetime.fromtimestamp(start, MSK).hour == 0
+    assert datetime.fromtimestamp(start, timezone.utc).strftime("%Y-%m-%d %H:%M") == \
+        "2026-09-11 21:00", "начало местных суток должно приходиться на 21:00 UTC"
+    assert end - start == 24 * 3600
+
+
+def test_the_evening_belongs_to_the_same_day():
+    moment = MSK.localize(datetime(2026, 9, 12, 22, 0)).timestamp()
+    date, start, end = daily_review.day_bounds(moment)
+    assert date == "2026-09-12"
+    assert start <= moment < end
+
+
+# ---------- счётчики ----------
+
+def _item(url, *, detected, strict=False, pending=False, digested=False):
+    return NewsItem(url=url, source="Championat", title="Зенит подписал контракт",
+                    dt_pub_utc=detected, dt_detect_utc=detected,
+                    is_strict=strict, alert_pending=pending, in_digest=digested)
+
+
+def test_counters_cover_only_this_day(run_with_db):
+    now = time.time()
+    _, start, end = daily_review.day_bounds(now)
+
+    async def scenario(maker):
+        async with maker() as session:
+            session.add_all([
+                _item("https://a.test/1", detected=now, strict=True, digested=True),
+                _item("https://a.test/2", detected=now, strict=True, pending=True),
+                _item("https://a.test/3", detected=now, digested=True),
+                _item("https://a.test/old", detected=start - 3600, strict=True, digested=True),
+            ])
+            await session.commit()
+        return await daily_review.counters(start, end)
+
+    data = run_with_db(scenario)
+    assert data["found"] == 3, "вчерашняя новость не должна попасть в сегодня"
+    assert data["alerts"] == 1, "непогашенный долг значит, что алерт ещё не ушёл"
+    assert data["digested"] == 2
+
+
+def test_counters_read_feedback_by_local_day(run_with_db, tmp_path):
+    """
+    Нажатие в 00:30 МСК лежит во ВЧЕРАШНЕМ файле по UTC. Если считать по имени
+    файла, оценки первых трёх часов суток потеряются.
+    """
+    day = MSK.localize(datetime(2026, 9, 12, 0, 30))
+    _, start, end = daily_review.day_bounds(day.timestamp())
+    stale = day - timedelta(hours=4)  # 20:30 МСК прошлых суток
+
+    (tmp_path / "feedback-2026-09-11.jsonl").write_text(
+        json.dumps({"important": True, "labeled_at": day.astimezone(timezone.utc).isoformat()},
+                   ensure_ascii=False) + "\n"
+        + json.dumps({"important": False,
+                      "labeled_at": stale.astimezone(timezone.utc).isoformat()},
+                     ensure_ascii=False) + "\n",
+        encoding="utf-8")
+
+    async def scenario(maker):
+        return await daily_review.counters(start, end)
+
+    data = run_with_db(scenario)
+    assert data["labeled"] == 1, "оценка из вчерашнего файла, но сегодняшних суток"
+    assert data["labeled_important"] == 1
+
+
+# ---------- карточка ----------
+
+def test_the_card_shows_the_numbers_the_score_refers_to():
+    """
+    Балл без чисел нечитаем: «7» при четырёх алертах и «7» при пятнадцати —
+    разные утверждения, а вспомнить день через месяц неоткуда.
+    """
+    text = daily_review.render("2026-09-12", {
+        "found": 37, "alerts": 4, "digested": 30, "labeled": 6, "labeled_important": 2})
+    for number in ("37", "4", "30", "6"):
+        assert number in text
+    assert "12.09" in text
+
+
+def test_the_keyboard_offers_the_whole_scale():
+    kb = daily_review.keyboard("2026-09-12")
+    buttons = [b for row in kb.inline_keyboard for b in row]
+    assert [b.text for b in buttons] == [str(n) for n in range(1, 11)]
+    assert len(kb.inline_keyboard) == 2, "десять кнопок в один ряд Telegram сожмёт"
+    for b in buttons:
+        assert len(b.callback_data.encode()) <= 64, "Telegram режет callback_data на 64 байтах"
+        assert b.callback_data.startswith("day:2026-09-12:")
+
+
+# ---------- журнал ----------
+
+def test_a_score_attaches_to_its_card(tmp_path):
+    daily_review.record_card("2026-09-12", 555, {"found": 10})
+    assert daily_review.record_score("2026-09-12", 8, user_id=42)
+
+    rows = [json.loads(x) for x in
+            (tmp_path / "daily-review.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 1
+    assert rows[0]["score"] == 8
+    assert rows[0]["scored_by"] == 42
+    assert rows[0]["counters"] == {"found": 10}, "оценка обязана храниться вместе с днём"
+
+
+def test_a_score_without_a_card_is_refused():
+    """Иначе балл повис бы в журнале без дня, к которому относится."""
+    assert daily_review.record_score("2026-09-12", 8, user_id=42) is False
+
+
+def test_rescoring_replaces_rather_than_appends():
+    daily_review.record_card("2026-09-12", 555, {"found": 10})
+    daily_review.record_score("2026-09-12", 3, user_id=42)
+    daily_review.record_score("2026-09-12", 9, user_id=42)
+    rows = daily_review._load()
+    assert len(rows) == 1 and rows[0]["score"] == 9
+
+
+def test_a_comment_finds_its_day_by_the_message_it_answers():
+    daily_review.record_card("2026-09-11", 100, {"found": 1})
+    daily_review.record_card("2026-09-12", 200, {"found": 2})
+
+    card = daily_review.find_by_message(200)
+    assert card is not None and card["date"] == "2026-09-12"
+    assert daily_review.record_comment(card["date"], "много про трансферы")
+
+    rows = {r["date"]: r for r in daily_review._load()}
+    assert rows["2026-09-12"]["comment"] == "много про трансферы"
+    assert rows["2026-09-11"]["comment"] is None
+
+
+def test_an_unknown_message_matches_no_card():
+    daily_review.record_card("2026-09-12", 200, {"found": 2})
+    assert daily_review.find_by_message(999) is None
+
+
+def test_a_failed_write_keeps_the_existing_journal(monkeypatch, tmp_path):
+    """
+    Журнал переписывается целиком. Без os.replace падение посреди записи
+    оставило бы обрезанный файл вместо накопленного за месяцы.
+    """
+    daily_review.record_card("2026-09-11", 100, {"found": 1})
+    before = (tmp_path / "daily-review.jsonl").read_text(encoding="utf-8")
+
+    def boom(*a, **kw):
+        raise OSError("диск кончился")
+
+    monkeypatch.setattr(daily_review.json, "dumps", boom)
+    assert daily_review.record_card("2026-09-12", 200, {"found": 2}) is False
+    assert (tmp_path / "daily-review.jsonl").read_text(encoding="utf-8") == before
+    assert not list(tmp_path.glob("*.tmp")), "временный файл не должен оставаться"
+
+
+# ---------- отправка ----------
+
+def test_an_empty_day_is_not_asked_about(run_with_db, monkeypatch):
+    """Если бот пролежал сутки, «как вам новости» — не вопрос, а шум."""
+    sent = []
+
+    class _Bot:
+        async def send_message(self, **kwargs):
+            sent.append(kwargs)
+            raise AssertionError("в пустой день спрашивать нечего")
+
+    monkeypatch.setattr(daily_review, "bot", _Bot())
+
+    async def scenario(maker):
+        return await daily_review.ask()
+
+    assert run_with_db(scenario) is False
+    assert sent == []
+
+
+def test_a_busy_day_is_asked_about_and_recorded(run_with_db, monkeypatch, tmp_path):
+    now = time.time()
+
+    class _Message:
+        message_id = 777
+
+    class _Bot:
+        def __init__(self):
+            self.text = None
+
+        async def send_message(self, **kwargs):
+            self.text = kwargs["text"]
+            return _Message()
+
+    fake = _Bot()
+    monkeypatch.setattr(daily_review, "bot", fake)
+
+    async def scenario(maker):
+        async with maker() as session:
+            session.add(_item("https://a.test/1", detected=now, strict=True, digested=True))
+            await session.commit()
+        return await daily_review.ask()
+
+    assert run_with_db(scenario) is True
+    assert "Итоги дня" in fake.text
+    rows = daily_review._load()
+    assert len(rows) == 1
+    assert rows[0]["message_id"] == 777
+    assert rows[0]["score"] is None
+
+
+def test_a_telegram_failure_leaves_no_phantom_card(run_with_db, monkeypatch):
+    """
+    Карточка, записанная без отправки, приняла бы чужой ответ за свой: её
+    message_id принадлежал бы другому сообщению канала.
+    """
+    class _Bot:
+        async def send_message(self, **kwargs):
+            raise RuntimeError("telegram недоступен")
+
+    monkeypatch.setattr(daily_review, "bot", _Bot())
+    now = time.time()
+
+    async def scenario(maker):
+        async with maker() as session:
+            session.add(_item("https://a.test/1", detected=now, strict=True))
+            await session.commit()
+        return await daily_review.ask()
+
+    assert run_with_db(scenario) is False
+    assert daily_review._load() == []
+
+
+def test_stats_average_the_last_week():
+    for n, score in enumerate([5, 7, 9], start=10):
+        daily_review.record_card(f"2026-09-{n}", n, {"found": 1})
+        daily_review.record_score(f"2026-09-{n}", score, user_id=1)
+    summary = daily_review.stats()
+    assert summary["total"] == 3
+    assert summary["week_avg"] == 7.0
+    assert summary["last"]["score"] == 9
+
+
+def test_stats_survive_an_unanswered_day():
+    daily_review.record_card("2026-09-12", 1, {"found": 1})
+    summary = daily_review.stats()
+    assert summary["total"] == 0 and summary["week_avg"] is None
+
+
+def test_a_second_card_for_the_same_day_replaces_the_first():
+    """
+    Карточку за одни сутки можно отправить дважды — например, после рестарта
+    или руками. Две строки на день означали бы, что балл уедет в старую, а
+    ответ на новую карточку не найдёт себе дня.
+    """
+    daily_review.record_card("2026-09-12", 100, {"found": 1})
+    daily_review.record_card("2026-09-12", 200, {"found": 5})
+
+    rows = daily_review._load()
+    assert len(rows) == 1, "на сутки приходится ровно одна строка"
+    assert rows[0]["message_id"] == 200
+    assert rows[0]["counters"] == {"found": 5}
+    assert daily_review.find_by_message(100) is None
+    assert daily_review.record_score("2026-09-12", 6, user_id=1)
+    assert daily_review._load()[0]["score"] == 6

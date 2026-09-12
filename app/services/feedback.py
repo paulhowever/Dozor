@@ -73,3 +73,33 @@ def stats() -> dict:
     except Exception as e:
         log.error(f"Failed to read feedback: {type(e).__name__}: {e}")
     return {"total": total, "important": important}
+
+
+def count_between(start_ts: float, end_ts: float) -> dict:
+    """
+    Сколько оценок поставлено в промежутке. Границы — unix-время.
+
+    Файлы названы по дате UTC, а «сутки» в панели и вечернем опросе — местные.
+    Для Москвы это три часа расхождения: нажатия с полуночи до трёх ночи лежат
+    во вчерашнем файле. Поэтому решает метка времени внутри строки, а не имя
+    файла; файлы читаются все — их по одному на сутки, и промах на границе
+    обошёлся бы дороже лишнего чтения.
+    """
+    total = important = 0
+    try:
+        for path in sorted(FEEDBACK_DIR.glob("feedback-*.jsonl")):
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                stamp = row.get("labeled_at")
+                if not stamp:
+                    continue
+                when = datetime.fromisoformat(stamp).timestamp()
+                if start_ts <= when < end_ts:
+                    total += 1
+                    if row.get("important"):
+                        important += 1
+    except Exception as e:
+        log.error(f"Failed to count feedback: {type(e).__name__}: {e}")
+    return {"total": total, "important": important}

@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.database import Base, NewsItem, DigestHistory
 from app.services import alerts as alerts_module
@@ -80,37 +80,6 @@ class _FailingCommit:
 
     async def __aexit__(self, *exc):
         return await self._ctx.__aexit__(*exc)
-
-
-@pytest.fixture
-def run_with_db(tmp_path, monkeypatch):
-    """
-    Прогнать корутину на временной БД.
-
-    Движок создаётся внутри того же цикла событий, что и тест: асинхронный
-    движок привязан к циклу, и переиспользовать его между asyncio.run() нельзя.
-    Модули держат собственные ссылки на async_session (импортируют его по
-    имени), поэтому подменять надо в каждом, а не в app.core.database.
-    """
-    db_path = tmp_path / "test.db"
-
-    def runner(coro_factory):
-        async def main():
-            engine = create_async_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
-            async with engine.begin() as conn:
-                await conn.run_sync(Base.metadata.create_all)
-            maker = async_sessionmaker(engine, expire_on_commit=False)
-            monkeypatch.setattr(base_module, "async_session", maker)
-            monkeypatch.setattr(digest_module, "async_session", maker)
-            monkeypatch.setattr(alerts_module, "async_session", maker)
-            try:
-                return await coro_factory(maker)
-            finally:
-                await engine.dispose()
-
-        return asyncio.run(main())
-
-    return runner
 
 
 @pytest.fixture(autouse=True)

@@ -6,7 +6,7 @@ from app.core.config import settings
 from app.core.loader import bot, dp
 from app.core.database import init_db, engine
 from app.services.scheduler import setup_scheduler, scheduler, wait_for_polls
-from app.bot.handlers import admin, feedback, start
+from app.bot.handlers import admin, daily_review, feedback, start
 from app.core.server import start_server
 
 
@@ -94,6 +94,7 @@ async def main():
     dp.include_router(start.router)
     dp.include_router(admin.router)
     dp.include_router(feedback.router)
+    dp.include_router(daily_review.router)
 
     try:
         # Startup
