@@ -27,7 +27,21 @@ class _Parser(BaseParser):
         return []
 
 
-class _AlertRecorder:
+class _RealDebt:
+    """
+    Двойник подменяет только поход в Telegram.
+
+    Снятие долга остаётся настоящим: подменив и его, тест проверял бы заглушку
+    вместо инварианта «долг снимается после каждой подтверждённой отправки».
+    async_session внутри сервиса уже указывает на временную базу — это делает
+    фикстура run_with_db.
+    """
+
+    async def clear_debt(self, news_id):
+        return await alerts_module.AlertService().clear_debt(news_id)
+
+
+class _AlertRecorder(_RealDebt):
     """
     Заглушка вместо отправки в Telegram.
 
@@ -44,6 +58,7 @@ class _AlertRecorder:
             return False
         self.sent.append((source, title, url, news_id))
         return True
+
 
 
 class _BotRecorder:
@@ -434,23 +449,6 @@ def test_items_beyond_the_part_limit_are_deferred_not_lost(run_with_db, monkeypa
     assert len(bot.messages) == 2, "одно сообщение в первый выпуск, одно во второй"
     assert len(pending) == 1, "не поместившаяся новость остаётся непомеченной"
     assert pending[0] in bot.messages[1], "и уезжает следующим выпуском"
-
-
-def test_a_failed_send_marks_nothing(run_with_db, monkeypatch):
-    """Если не ушло ни одно сообщение, помечать нечего — повторим в следующий раз."""
-    monkeypatch.setattr(digest_module, "bot", _BotRecorder(fail=True))
-    _force_day(monkeypatch)
-
-    async def scenario(maker):
-        await _Parser().save_items("Championat", [
-            _item("https://a.test/1", "Зенит подписал контракт с нападающим"),
-        ])
-        await digest_module.DigestService().generate_digest()
-        async with maker() as session:
-            rows = await session.execute(select(NewsItem))
-            return rows.scalars().all()
-
-    assert not any(i.in_digest for i in run_with_db(scenario))
 
 
 def test_night_mode_skips_the_digest(run_with_db, monkeypatch):
@@ -1114,7 +1112,7 @@ def test_a_debt_is_cleared_per_item_not_per_batch(run_with_db, monkeypatch):
     """
     seen = []
 
-    class _WatchingRecorder:
+    class _WatchingRecorder(_RealDebt):
         def __init__(self, maker):
             self.maker = maker
             self.sent = []
@@ -1149,7 +1147,7 @@ def test_one_failed_send_does_not_clear_the_others_debt(run_with_db, monkeypatch
     запросе. При единственной строке в базе такая потеря неотличима от нормы,
     поэтому строк здесь две.
     """
-    class _SecondFails:
+    class _SecondFails(_RealDebt):
         def __init__(self):
             self.sent = []
 

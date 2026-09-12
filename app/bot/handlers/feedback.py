@@ -61,8 +61,11 @@ async def cb_feedback(callback: CallbackQuery):
     msg = callback.message
     if msg:
         try:
+            # html_text есть не у всякого сообщения — у подписи к медиа его
+            # нет. Защита стояла только во втором обработчике, а здесь падение
+            # молча глоталось except'ом ниже: класс ошибки был закрыт наполовину.
             await msg.edit_text(
-                f"{msg.html_text}\n\n<i>{mark}</i>",
+                f"{getattr(msg, 'html_text', None) or ''}\n\n<i>{mark}</i>",
                 disable_web_page_preview=True,
             )
         except Exception as e:

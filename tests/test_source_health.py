@@ -184,13 +184,9 @@ def test_every_cancellable_job_is_tracked():
     было нечем: обёртка проверялась отдельно от регистрации.
     """
     from app.core.config import settings
-    from app.services import daily_review
-    from app.services.alerts import alert_service
 
-    raw = {
-        "alert_retry": alert_service.retry_pending,
-        "daily_review": daily_review.ask,
-    }
+    # Список джоб не перечисляем руками: именно так и пропустили morning_digest —
+    # тест спрашивал про две из четырёх. Проверяем ВСЕ, что регистрируются с id.
     registered = {}
 
     class _Collector:
@@ -208,9 +204,13 @@ def test_every_cancellable_job_is_tracked():
     finally:
         scheduler.scheduler = original
 
-    for job_id, bare in raw.items():
-        assert job_id in registered, f"джоба {job_id} не зарегистрирована"
-        assert registered[job_id] is not bare, \
-            f"джоба {job_id} зарегистрирована без tracked — остановка её не дождётся"
-    assert "digest" in registered
+    assert set(registered) >= {"alert_retry", "digest", "daily_review", "morning_digest"}, \
+        f"не все джобы зарегистрированы: {sorted(registered)}"
+
+    # Обёрнутая функция — это замыкание tracked.<locals>.run; необёрнутая
+    # сохраняет собственное имя. Различаем по имени, а не по списку в тесте.
+    for job_id, func in sorted(registered.items()):
+        assert getattr(func, "__name__", "") == "run", (
+            f"джоба {job_id} зарегистрирована без tracked "
+            f"(функция {getattr(func, '__name__', func)!r}) — остановка её не дождётся")
     assert settings.DAILY_REVIEW_HOUR  # настройка на месте, иначе джоба не встанет

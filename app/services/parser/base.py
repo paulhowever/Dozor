@@ -6,7 +6,7 @@ import logging
 from abc import ABC, abstractmethod
 from typing import List, Tuple
 from datetime import datetime, timezone, timedelta
-from sqlalchemy import select, func, update
+from sqlalchemy import select, func
 from app.core.database import async_session, NewsItem
 from app.core.config import settings
 from app.core.utils import normalize_url
@@ -196,21 +196,14 @@ class BaseParser(ABC):
                 # Дальше по очереди почти наверняка то же самое: смысла
                 # долбиться нет, долг остаётся, повтор заберёт остаток.
                 break
-            try:
-                async with async_session() as session:
-                    await session.execute(
-                        update(NewsItem).where(NewsItem.id == item.id)
-                        .values(alert_pending=False))
-                    await session.commit()
+            # Снимает долг сам сервис алертов: раньше здесь стоял его дословный
+            # двойник, и инвариант «долг снимается после каждой отправки» жил в
+            # двух местах. Любая правка политики обязана была попасть в оба —
+            # ровно тот класс ошибки, от которого защищает правило «починил
+            # класс — проверь все его экземпляры». Сообщение о неудаче и
+            # предупреждение о возможном дубле теперь тоже одни.
+            if await alert_service.clear_debt(item.id):
                 delivered += 1
-            except Exception as e:
-                # Алерт ушёл, долг снять не удалось — повтор отправит его ещё
-                # раз. Дубль в канале неприятен, но заметен, в отличие от
-                # молчаливой потери, поэтому выбираем его и говорим об этом.
-                self.log.error(
-                    f"Parser {source}: alert for news {item.id} was delivered but the "
-                    f"debt could not be cleared ({type(e).__name__}: {e}); "
-                    f"a duplicate is possible on retry")
 
         undelivered = len(pending_alerts) - delivered
         if undelivered:

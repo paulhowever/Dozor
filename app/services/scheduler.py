@@ -95,13 +95,8 @@ def tracked(coro_fn):
 
 
 async def run_parser(parser_cls, source_name):
-    task = asyncio.current_task()
-    if task is not None:
-        _running_jobs.add(task)
-    try:
-        await _poll_and_save(parser_cls, source_name)
-    finally:
-        _running_jobs.discard(task)
+    """Опрос источника под учётом остановки. Имя оставлено ради тестов."""
+    await tracked(_poll_and_save)(parser_cls, source_name)
 
 
 async def _poll_and_save(parser_cls, source_name):
@@ -184,9 +179,13 @@ def setup_scheduler():
         id="daily_review")
     log.info(f"Daily review scheduled at {settings.DAILY_REVIEW_HOUR}:00 {settings.TZ}")
 
-    # Morning digest (cron at 08:00 MSK) - sends accumulated night news
+    # Morning digest (cron at 08:00 MSK) - sends accumulated night news.
+    # tracked — по той же причине, что и у остальных: утренний выпуск отправляет
+    # сообщения и лишь потом помечает отправленное, и отмена между этими шагами
+    # повторит весь выпуск. Единственная джоба, которая обёртки не получила,
+    # хотя опаснее прочих: за ночь в ней копится всё.
     scheduler.add_job(
-        morning_digest, 
+        tracked(morning_digest),
         CronTrigger(hour=settings.MORNING_DIGEST_HOUR, minute=0, timezone=settings.TZ),
         id="morning_digest"
     )

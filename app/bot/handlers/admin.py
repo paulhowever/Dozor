@@ -228,8 +228,12 @@ def _day_score_line(day_scores: dict) -> str | None:
     if not day_scores["total"]:
         return None
     last = day_scores["last"]
-    week = (f", среднее за 7 дней {day_scores['week_avg']}"
-            if day_scores.get("week_avg") is not None else "")
+    # Число дней в среднем — не украшение: «7.4 за 7 дней» и «7.4 за один день»
+    # это разные утверждения, а подпись у них была одна.
+    week = ""
+    if day_scores.get("week_avg") is not None:
+        days = day_scores.get("week_days", 0)
+        week = f", среднее {day_scores['week_avg']} за {days} дн."
     return f"🗳 <b>Оценка дня:</b> {last['score']}/10 за {last['date']}{week}"
 
 
