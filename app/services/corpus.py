@@ -67,7 +67,7 @@ def _rollover(day: str):
                     _seen_urls.add(json.loads(line)["url"])
         _records_today = len(_seen_urls)
     except Exception as e:
-        log.error(f"Failed to read {path}, corpus may get duplicates: {type(e).__name__}: {e}")
+        log.error(f"Failed to read {path}, corpus may get duplicates: {type(e).__name__}: {e}", exc_info=True)
 
 
 def reset():
@@ -126,4 +126,4 @@ def record(source: str, url: str, title: str, published: datetime = None):
         _seen_urls.add(url)
         _records_today += 1
     except Exception as e:
-        log.error(f"Failed to record a corpus row: {type(e).__name__}: {e}")
+        log.error(f"Failed to record a corpus row: {type(e).__name__}: {e}", exc_info=True)

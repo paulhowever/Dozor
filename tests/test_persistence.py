@@ -1279,8 +1279,20 @@ def test_init_db_runs_the_migration(tmp_path, monkeypatch):
     indexes = {row[1] for row in con.execute("PRAGMA index_list(news_items)")}
     con.close()
     assert "alert_pending" in columns
-    assert "ix_news_items_alert_pending" in indexes, (
-        "ALTER TABLE индекс не создаёт, а джоба повтора ходит ровно по этому столбцу")
+    # Имена закреплены списком, а не взяты из самого модуля: перебор по
+    # _ADDED_INDEXES был бы верен и после удаления записи оттуда — тест
+    # обезоружил бы сам себя. Каждый индекс здесь закрывает измеренный полный
+    # скан, см. EXPLAIN QUERY PLAN в database.py.
+    expected = {
+        "ix_news_items_alert_pending",   # джоба повтора ходит по долгам
+        "ix_news_items_dt_detect_utc",   # счётчики панели и итоги дня
+        "ix_news_items_queue",           # очередь дайджеста, самый частый
+    }
+    missing = expected - indexes
+    assert not missing, f"на живой базе не создались индексы: {sorted(missing)}"
+    # И наоборот: объявленное в модуле обязано доезжать до базы.
+    for name in db_module._ADDED_INDEXES:
+        assert name in indexes, f"индекс {name} объявлен, но не создан"
 
 
 def test_retry_clears_only_the_debt_it_delivered(run_with_db, monkeypatch):
@@ -1649,3 +1661,83 @@ def test_the_part_counter_includes_the_highlights(run_with_db, monkeypatch):
     run_with_db(scenario)
     assert any("из 3 новостей" in m for m in bot.messages), \
         f"в знаменателе должны быть все новости выпуска, включая важные: {bot.messages}"
+
+
+def test_two_digests_cannot_go_out_at_once(run_with_db, monkeypatch):
+    """
+    Выпуск собирается из трёх мест: интервальная джоба, утренний крон и кнопка
+    админки. max_instances у планировщика защищает джобу только от самой себя,
+    а generate_digest читает очередь, отправляет и лишь потом помечает. Два
+    одновременных вызова выбирали один набор и слали в канал два одинаковых
+    выпуска — самый вероятный сценарий: владелец жмёт кнопку, пока идёт
+    плановый выпуск.
+    """
+    sent = []
+
+    class _SlowBot:
+        async def send_message(self, chat_id, text, **kwargs):
+            # Пауза расширяет окно гонки: без замка второй вызов успевает
+            # прочитать ту же очередь, пока первый ещё отправляет.
+            await asyncio.sleep(0.05)
+            sent.append(text)
+
+    monkeypatch.setattr(digest_module, "bot", _SlowBot())
+    _force_day(monkeypatch)
+    monkeypatch.setattr(base_module, "alert_service", _AlertRecorder())
+
+    async def scenario(maker):
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Зенит официально подписал контракт"),
+            _item("https://a.test/2", "Зенит провёл открытую тренировку"),
+        ])
+        service = digest_module.DigestService()
+        return await asyncio.gather(service.generate_digest(), service.generate_digest())
+
+    outcomes = run_with_db(scenario)
+    assert len(sent) == 1, f"в канал ушло {len(sent)} выпуска вместо одного"
+    assert digest_module.DigestOutcome.NOTHING in outcomes, \
+        f"второй вызов должен обнаружить пустую очередь, а вернул {outcomes}"
+
+
+def test_the_night_boundary_follows_the_morning_hour(monkeypatch):
+    """
+    Панель и приветствие печатают MORNING_DIGEST_HOUR, а дайджест держал
+    восьмёрку в коде: при смене настройки интерфейс обещал одно, бот делал
+    другое.
+    """
+    import pytz
+
+    service = digest_module.DigestService()
+    monkeypatch.setattr(digest_module.settings, "MORNING_DIGEST_HOUR", 11)
+    monkeypatch.setattr(digest_module.settings, "TZ", "Europe/Moscow")
+
+    class _Clock:
+        @staticmethod
+        def now(tz=None):
+            return datetime(2026, 9, 12, 9, 30, tzinfo=pytz.timezone("Europe/Moscow"))
+
+    monkeypatch.setattr(digest_module, "datetime", _Clock)
+    assert service.is_night_mode() is True, "в 09:30 при утреннем часе 11 ночной режим ещё идёт"
+
+
+def test_a_multiline_headline_is_flattened(run_with_db, monkeypatch):
+    """
+    selectolax отдаёт текст узла вместе с переносами и отступами чужой вёрстки,
+    а strip() снимает только края. Многострочный заголовок доезжал в лог, где
+    формат «время - модуль - уровень - сообщение» не экранируется: вторая
+    строка становилась неотличима от настоящей записи — ровно тогда, когда лог
+    читают при разборе поломки.
+    """
+    monkeypatch.setattr(base_module, "alert_service", _AlertRecorder())
+    ragged = "Зенит объявил\n    о переходе\t полузащитника"
+
+    async def scenario(maker):
+        await _Parser().save_items("Championat", [_item("https://a.test/1", ragged)])
+        async with maker() as session:
+            return (await session.execute(select(NewsItem))).scalars().all()
+
+    rows = run_with_db(scenario)
+    assert rows, "новость должна сохраниться"
+    stored = rows[0].title
+    assert "\n" not in stored and "\t" not in stored, f"перенос уцелел: {stored!r}"
+    assert stored == "Зенит объявил о переходе полузащитника"

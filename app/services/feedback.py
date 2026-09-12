@@ -55,7 +55,7 @@ def record(source: str, url: str, title: str, important: bool, user_id: int) -> 
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
         return True
     except Exception as e:
-        log.error(f"Failed to record feedback: {type(e).__name__}: {e}")
+        log.error(f"Failed to record feedback: {type(e).__name__}: {e}", exc_info=True)
         return False
 
 
@@ -83,7 +83,7 @@ def load_rows() -> list[dict]:
                 key = row.get("url") or f"<no-url>:{len(by_url)}"
                 by_url[key] = row
     except Exception as e:
-        log.error(f"Failed to read feedback: {type(e).__name__}: {e}")
+        log.error(f"Failed to read feedback: {type(e).__name__}: {e}", exc_info=True)
     return list(by_url.values())
 
 
@@ -116,5 +116,5 @@ def count_between(start_ts: float, end_ts: float) -> dict:
                 if row.get("important"):
                     important += 1
     except Exception as e:
-        log.error(f"Failed to count feedback: {type(e).__name__}: {e}")
+        log.error(f"Failed to count feedback: {type(e).__name__}: {e}", exc_info=True)
     return {"total": total, "important": important}

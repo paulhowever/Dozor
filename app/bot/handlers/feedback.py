@@ -15,6 +15,7 @@ from sqlalchemy import select
 
 from app.bot.handlers.admin import deny_if_not_admin
 from app.core.database import async_session, NewsItem
+from app.core.constants import escape_attr
 from app.services import feedback
 
 log = logging.getLogger("FeedbackHandler")
@@ -39,7 +40,7 @@ async def cb_feedback(callback: CallbackQuery):
         async with async_session() as session:
             item = await session.scalar(select(NewsItem).where(NewsItem.id == news_id))
     except Exception as e:
-        log.error(f"Feedback: lookup failed: {type(e).__name__}: {e}")
+        log.error(f"Feedback: lookup failed: {type(e).__name__}: {e}", exc_info=True)
         await callback.answer("База недоступна, оценка не записана.", show_alert=True)
         return
 
@@ -99,7 +100,7 @@ async def cb_digest_feedback(callback: CallbackQuery):
         async with async_session() as session:
             item = await session.scalar(select(NewsItem).where(NewsItem.id == news_id))
     except Exception as e:
-        log.error(f"Digest feedback: lookup failed: {type(e).__name__}: {e}")
+        log.error(f"Digest feedback: lookup failed: {type(e).__name__}: {e}", exc_info=True)
         await callback.answer("База недоступна, оценка не записана.", show_alert=True)
         return
 
@@ -148,9 +149,13 @@ def mark_line(text: str, url: str, important: bool) -> str:
     """
     mark = MARKS[important]
     other = MARKS[not important]
+    # В сообщении ссылка уже экранирована той же функцией, что и при сборке
+    # дайджеста. Искать сырой url значило не найти строку с «&» в пути: она
+    # лежит в тексте как «&amp;», пометка молча не проставлялась бы.
+    needle = escape_attr(url) if url else ""
     out = []
     for line in text.split("\n"):
-        if url and url in line:
+        if needle and needle in line:
             # Повторное нажатие не должно наращивать хвост из значков.
             line = line.removesuffix(f" {mark}").removesuffix(f" {other}")
             line = f"{line} {mark}"

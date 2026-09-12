@@ -94,7 +94,7 @@ class AlertService:
             self.log.info(f"Alert sent: {title[:50]}...")
             return True
         except Exception as e:
-            self.log.error(f"Failed to send alert: {type(e).__name__}: {e}")
+            self.log.error(f"Failed to send alert: {type(e).__name__}: {e}", exc_info=True)
             return False
 
     async def clear_debt(self, news_id: int) -> bool:

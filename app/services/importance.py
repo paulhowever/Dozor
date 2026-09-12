@@ -64,7 +64,7 @@ def _load_model():
         )
     except Exception as e:
         # Битая модель не должна ронять бота — правила работают всегда.
-        log.error(f"Failed to load importance model from {MODEL_PATH}: {type(e).__name__}: {e}")
+        log.error(f"Failed to load importance model from {MODEL_PATH}: {type(e).__name__}: {e}", exc_info=True)
         _model = None
     return _model
 

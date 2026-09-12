@@ -248,3 +248,31 @@ def test_a_comparison_with_the_club_is_not_news_about_it():
     """
     title = "Слуцкий раскрыл, что необходимо ЦСКА, чтобы претендовать на статус клуба уровня «Зенита»"
     assert relevance.is_zenit_relevant(title) is False
+
+
+def test_a_missing_dictionary_is_loud(caplog, tmp_path):
+    """
+    Пути к словарям относительные. При запуске не из корня репозитория — через
+    launchd, systemd, cron — не находился ни один: блоклист пуст, чужие клубы
+    пусты, неоднозначные фамилии пусты. Бот работал, пропускал в канал то, что
+    обязан был отсечь, и в логе об этом не было ни строки.
+    """
+    import logging
+
+    with caplog.at_level(logging.WARNING):
+        result = relevance._load_from_files([str(tmp_path / "нет-такого.txt")])
+
+    assert result == set()
+    assert any("not found" in r.message for r in caplog.records), \
+        "отсутствие словаря обязано попасть в лог"
+    assert any("cwd=" in r.message for r in caplog.records), \
+        "без рабочего каталога причину не найти"
+
+
+def test_an_existing_dictionary_is_quiet(caplog):
+    """Предупреждение на каждый штатный запуск читать перестанут."""
+    import logging
+
+    with caplog.at_level(logging.WARNING):
+        relevance._load_from_files(["data/other_clubs.txt"])
+    assert not [r for r in caplog.records if "not found" in r.message]

@@ -72,6 +72,13 @@ _ADDED_COLUMNS = {
 # ровно по alert_pending, и без индекса это полный скан.
 _ADDED_INDEXES = {
     "ix_news_items_alert_pending": ("news_items", "alert_pending"),
+    # Почти все запросы бота фильтруют по времени обнаружения: очередь
+    # дайджеста, списание протухшего, счётчики панели, итоги дня, история для
+    # IDF. Без индекса это полный скан — проверено EXPLAIN QUERY PLAN: три из
+    # пяти самых частых запросов сканировали таблицу целиком.
+    "ix_news_items_dt_detect_utc": ("news_items", "dt_detect_utc"),
+    # Составной под самый частый предикат «ждёт отправки в окне».
+    "ix_news_items_queue": ("news_items", "in_digest, dt_detect_utc"),
 }
 
 
@@ -89,5 +96,13 @@ async def _add_missing_columns(conn):
 
 async def init_db():
     async with engine.begin() as conn:
+        # Шесть парсеров опрашивают источники раз в минуту и коммитят в одну
+        # базу, а рядом идут повтор алертов, списание протухшего и дайджест. В
+        # журнальном режиме по умолчанию писатель блокирует читателей, и
+        # таймаут aiosqlite — пять секунд: на медленном диске это
+        # «database is locked» посреди работы. WAL разводит читателей с
+        # писателем, busy_timeout даёт им дождаться вместо падения.
+        await conn.execute(text("PRAGMA journal_mode=WAL"))
+        await conn.execute(text("PRAGMA busy_timeout=5000"))
         await conn.run_sync(Base.metadata.create_all)
         await _add_missing_columns(conn)

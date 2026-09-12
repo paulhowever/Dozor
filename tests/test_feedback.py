@@ -439,3 +439,27 @@ def test_an_empty_url_changes_nothing():
 
     text = "▫️ <a href='https://a.test/1'>Раз</a>\n▫️ <a href='https://a.test/2'>Два</a>"
     assert mark_line(text, "", important=True) == text
+
+
+def test_mark_line_finds_a_link_with_an_ampersand():
+    """
+    В сообщении ссылка уже экранирована при сборке дайджеста. Поиск сырого url
+    не находил строку с «&» в пути — пометка молча не проставлялась, и владелец
+    видел исчезнувшие кнопки без следа своей оценки.
+    """
+    from app.bot.handlers.feedback import mark_line
+    from app.core.constants import escape_attr
+
+    url = "https://a.test/news?a=1&b=2"
+    text = f"▫️ <a href='{escape_attr(url)}'>Заголовок</a>"
+    assert "&amp;" in text, "образец должен содержать экранированную ссылку"
+    assert mark_line(text, url, important=True).endswith(" ✅")
+
+
+def test_mark_line_finds_a_link_with_an_apostrophe():
+    from app.bot.handlers.feedback import mark_line
+    from app.core.constants import escape_attr
+
+    url = "https://a.test/it's-a-deal"
+    text = f"▫️ <a href='{escape_attr(url)}'>Заголовок</a>"
+    assert mark_line(text, url, important=True).endswith(" ✅")

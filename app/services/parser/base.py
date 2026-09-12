@@ -52,6 +52,24 @@ class BaseParser(ABC):
         return href
 
     @staticmethod
+    def clean_title(title: str) -> str:
+        """
+        Схлопнуть пробелы: заголовок приходит из чужой вёрстки как есть.
+
+        selectolax отдаёт текст узла вместе с переносами и отступами исходного
+        HTML, а strip() снимает только края. Многострочный заголовок доезжает в
+        лог, в базу, в корпус и в канал сразу: в логе формат
+        «время - модуль - уровень - сообщение» без экранирования, и вторая
+        строка чужого заголовка становится неотличима от настоящей записи —
+        ровно тогда, когда лог читают при разборе поломки. В канале список
+        разъезжается, а отсечка по длине считает отступы вёрстки.
+
+        Чиним в одном месте на все парсеры: в трёх по отдельности этот класс
+        уже закрывали наполовину.
+        """
+        return " ".join((title or "").split())
+
+    @staticmethod
     def _dedupe(items: List[Tuple[str, str, datetime]]) -> List[Tuple[str, str, datetime]]:
         """Drop repeated links, keeping the first occurrence and page order."""
         seen = set()
@@ -121,6 +139,8 @@ class BaseParser(ABC):
                 if self.is_news_too_old(dt):
                     skipped_old += 1
                     continue
+
+                title = self.clean_title(title)
 
                 # В корпус попадает всё, что дошло сюда, — и то, что фильтр
                 # сейчас отбросит. Иначе в выборке не будет пропусков и recall

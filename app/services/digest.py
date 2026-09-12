@@ -3,6 +3,7 @@ Digest Service - Generates and sends periodic news digests.
 Uses RelevanceService for relevance checks and scoring.
 """
 import logging
+import asyncio
 import time
 import pytz
 from enum import Enum
@@ -30,6 +31,14 @@ class DigestOutcome(str, Enum):
     NOTHING = "nothing"     # нечего слать: пусто, всё вне окна или нерелевантно
     NIGHT = "night"         # ночной режим, вызов без force
     FAILED = "failed"       # отправка или запись не удались
+
+# Выпуск собирается из трёх мест: интервальная джоба, утренний крон и кнопка
+# админки. max_instances у планировщика защищает джобу только от самой себя, а
+# generate_digest читает очередь, отправляет и лишь потом помечает — два
+# одновременных вызова выберут один набор и вышлют в канал два одинаковых
+# выпуска. Процесс один, поэтому хватает замка внутри процесса.
+_digest_lock = asyncio.Lock()
+
 
 class DigestService:
     def __init__(self):
@@ -333,11 +342,19 @@ class DigestService:
             rendered.append((text, items, keyboard))
         return rendered, deferred
 
+    NIGHT_STARTS_AT = 1
+
     def is_night_mode(self) -> bool:
-        """Check if current time is in night mode (01:00-08:00 MSK)"""
+        """
+        Молчит ли автодайджест прямо сейчас.
+
+        Верхняя граница — MORNING_DIGEST_HOUR, а не захардкоженная восьмёрка:
+        панель и приветствие печатают именно настройку, и при её смене они
+        обещали бы одно, а дайджест делал другое.
+        """
         tz = pytz.timezone(settings.TZ)
         now = datetime.now(tz)
-        return 1 <= now.hour < 8
+        return self.NIGHT_STARTS_AT <= now.hour < settings.MORNING_DIGEST_HOUR
 
     async def retire_stale(self) -> int:
         """
@@ -368,125 +385,126 @@ class DigestService:
 
     async def generate_digest(self, force: bool = False):
         """Generate and send digest."""
-        # Уборка идёт до проверки ночного режима: хвосты копятся круглосуточно,
-        # и держать их до утра незачем.
-        await self.retire_stale()
+        async with _digest_lock:
+            # Уборка идёт до проверки ночного режима: хвосты копятся круглосуточно,
+            # и держать их до утра незачем.
+            await self.retire_stale()
 
-        if self.is_night_mode() and not force:
-            self.log.info("Night mode (01:00-08:00) - skipping digest.")
-            return DigestOutcome.NIGHT
+            if self.is_night_mode() and not force:
+                self.log.info("Night mode (01:00-08:00) - skipping digest.")
+                return DigestOutcome.NIGHT
 
-        self.log.info("Generating digest...")
-        async with async_session() as session:
-            cutoff = time.time() - self.WINDOW_HOURS * 3600
+            self.log.info("Generating digest...")
+            async with async_session() as session:
+                cutoff = time.time() - self.WINDOW_HOURS * 3600
             
-            stmt = select(NewsItem).where(
-                NewsItem.in_digest == False,
-                NewsItem.dt_detect_utc > cutoff
-            ).order_by(NewsItem.dt_pub_utc)
+                stmt = select(NewsItem).where(
+                    NewsItem.in_digest == False,
+                    NewsItem.dt_detect_utc > cutoff
+                ).order_by(NewsItem.dt_pub_utc)
             
-            result = await session.execute(stmt)
-            all_items = result.scalars().all()
+                result = await session.execute(stmt)
+                all_items = result.scalars().all()
 
-            # Keep Zenit-relevant news, retire the rest in the same pass
-            items = []
-            for item in all_items:
-                if relevance.is_zenit_relevant(item.title):
-                    items.append(item)
-                else:
-                    item.in_digest = True
-            await session.commit()
-
-            if not items:
-                self.log.info("No Zenit-relevant items for digest.")
-                return DigestOutcome.NOTHING
-
-            # Sort by importance
-            scored_items = []
-            for item in items:
-                score, prefix = importance.score(item.title)
-                scored_items.append((item, score, prefix))
-            
-            scored_items.sort(key=lambda x: -x[1])
-            
-            # Схлопываем дубли между источниками. Ссылки у них разные, поэтому
-            # уникальный url их не ловит: об одном трансфере пишут все сразу.
-            # Представителем группы становится первый, а список отсортирован по
-            # важности — то есть самая весомая формулировка события.
-            idf = dedup.build_idf(await self._recent_titles(session))
-            clusters = dedup.cluster(scored_items, idf, key=lambda triple: triple[0].title)
-            duplicates = {}
-            deduped = []
-            for group in clusters:
-                head = group[0]
-                deduped.append(head)
-                others = [it for it, _, _ in group[1:]]
-                if others:
-                    duplicates[head[0].id] = others
-            if len(deduped) < len(scored_items):
-                self.log.info(
-                    f"Dedup: {len(scored_items)} items collapsed into {len(deduped)} events"
-                )
-            scored_items = deduped
-
-            parts, deferred = self._build_parts(scored_items, duplicates)
-            if deferred:
-                self.log.info(
-                    f"{len(deferred)} items did not fit into {settings.MAX_DIGEST_PARTS} "
-                    f"messages, deferred to the next run"
-                )
-
-            # Каждая часть помечается отправленной сразу после успеха. Если
-            # вторая не уйдёт, первая всё равно в канале — помечать надо ровно
-            # то, что дошло, иначе следующий выпуск повторит уже показанное.
-            sent_items = []
-            for n, (text, items, keyboard) in enumerate(parts, 1):
-                try:
-                    await bot.send_message(
-                        chat_id=settings.TELEGRAM_CHANNEL,
-                        text=text,
-                        reply_markup=keyboard,
-                        disable_web_page_preview=True
-                    )
-                except Exception as e:
-                    self.log.error(
-                        f"Failed to send digest part {n} of {len(parts)}: "
-                        f"{type(e).__name__}: {e}"
-                    )
-                    break
-                sent_items += items
-
-            if not sent_items:
-                # Ничего не помечено, следующий запуск повторит эти новости.
-                return DigestOutcome.FAILED
-
-            # Схлопнутые дубли уходят вместе со своим представителем: показывать
-            # их отдельно незачем, но и перебирать вечно тоже.
-            sent_ids = {item.id for item in sent_items}
-            collapsed = [other for head_id, group in duplicates.items()
-                         if head_id in sent_ids for other in group]
-            for item in sent_items + collapsed:
-                item.in_digest = True
-
-            history = DigestHistory(items_count=len(sent_items))
-            session.add(history)
-            try:
+                # Keep Zenit-relevant news, retire the rest in the same pass
+                items = []
+                for item in all_items:
+                    if relevance.is_zenit_relevant(item.title):
+                        items.append(item)
+                    else:
+                        item.in_digest = True
                 await session.commit()
-            except Exception as e:
-                # Сообщение УЖЕ в канале, а пометка не записалась. Следующий
-                # цикл выберет те же строки и отправит их повторно. Логируем
-                # явно: иначе дубль в канале выглядит необъяснимым, а причина —
-                # сбой записи минутой раньше.
-                await session.rollback()
-                self.log.error(
-                    f"Digest reached the channel but was not marked as sent "
-                    f"({type(e).__name__}: {e}). The next run will resend "
-                    f"{len(sent_items)} items."
-                )
-                return DigestOutcome.FAILED
 
-            self.log.info(
-                f"Digest sent with {len(sent_items)} Zenit items "
-                f"in {len(parts)} message(s), {len(deferred)} deferred."
-            )
-            return DigestOutcome.SENT
+                if not items:
+                    self.log.info("No Zenit-relevant items for digest.")
+                    return DigestOutcome.NOTHING
+
+                # Sort by importance
+                scored_items = []
+                for item in items:
+                    score, prefix = importance.score(item.title)
+                    scored_items.append((item, score, prefix))
+            
+                scored_items.sort(key=lambda x: -x[1])
+            
+                # Схлопываем дубли между источниками. Ссылки у них разные, поэтому
+                # уникальный url их не ловит: об одном трансфере пишут все сразу.
+                # Представителем группы становится первый, а список отсортирован по
+                # важности — то есть самая весомая формулировка события.
+                idf = dedup.build_idf(await self._recent_titles(session))
+                clusters = dedup.cluster(scored_items, idf, key=lambda triple: triple[0].title)
+                duplicates = {}
+                deduped = []
+                for group in clusters:
+                    head = group[0]
+                    deduped.append(head)
+                    others = [it for it, _, _ in group[1:]]
+                    if others:
+                        duplicates[head[0].id] = others
+                if len(deduped) < len(scored_items):
+                    self.log.info(
+                        f"Dedup: {len(scored_items)} items collapsed into {len(deduped)} events"
+                    )
+                scored_items = deduped
+
+                parts, deferred = self._build_parts(scored_items, duplicates)
+                if deferred:
+                    self.log.info(
+                        f"{len(deferred)} items did not fit into {settings.MAX_DIGEST_PARTS} "
+                        f"messages, deferred to the next run"
+                    )
+
+                # Каждая часть помечается отправленной сразу после успеха. Если
+                # вторая не уйдёт, первая всё равно в канале — помечать надо ровно
+                # то, что дошло, иначе следующий выпуск повторит уже показанное.
+                sent_items = []
+                for n, (text, items, keyboard) in enumerate(parts, 1):
+                    try:
+                        await bot.send_message(
+                            chat_id=settings.TELEGRAM_CHANNEL,
+                            text=text,
+                            reply_markup=keyboard,
+                            disable_web_page_preview=True
+                        )
+                    except Exception as e:
+                        self.log.error(
+                            f"Failed to send digest part {n} of {len(parts)}: "
+                            f"{type(e).__name__}: {e}"
+                        )
+                        break
+                    sent_items += items
+
+                if not sent_items:
+                    # Ничего не помечено, следующий запуск повторит эти новости.
+                    return DigestOutcome.FAILED
+
+                # Схлопнутые дубли уходят вместе со своим представителем: показывать
+                # их отдельно незачем, но и перебирать вечно тоже.
+                sent_ids = {item.id for item in sent_items}
+                collapsed = [other for head_id, group in duplicates.items()
+                             if head_id in sent_ids for other in group]
+                for item in sent_items + collapsed:
+                    item.in_digest = True
+
+                history = DigestHistory(items_count=len(sent_items))
+                session.add(history)
+                try:
+                    await session.commit()
+                except Exception as e:
+                    # Сообщение УЖЕ в канале, а пометка не записалась. Следующий
+                    # цикл выберет те же строки и отправит их повторно. Логируем
+                    # явно: иначе дубль в канале выглядит необъяснимым, а причина —
+                    # сбой записи минутой раньше.
+                    await session.rollback()
+                    self.log.error(
+                        f"Digest reached the channel but was not marked as sent "
+                        f"({type(e).__name__}: {e}). The next run will resend "
+                        f"{len(sent_items)} items."
+                    )
+                    return DigestOutcome.FAILED
+
+                self.log.info(
+                    f"Digest sent with {len(sent_items)} Zenit items "
+                    f"in {len(parts)} message(s), {len(deferred)} deferred."
+                )
+                return DigestOutcome.SENT

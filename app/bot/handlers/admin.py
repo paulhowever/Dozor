@@ -244,7 +244,7 @@ async def cmd_admin(message: Message):
     try:
         text, kb = await build_admin_panel()
     except Exception as e:
-        log.error(f"Admin: building the panel failed: {type(e).__name__}: {e}")
+        log.error(f"Admin: building the panel failed: {type(e).__name__}: {e}", exc_info=True)
         await message.answer(f"⚠️ Не удалось собрать панель: {type(e).__name__}. Подробности в логе.")
         return
     await message.answer(text, reply_markup=kb)
@@ -259,7 +259,7 @@ async def cb_refresh(callback: CallbackQuery):
     try:
         text, kb = await build_admin_panel()
     except Exception as e:
-        log.error(f"Admin: refreshing the panel failed: {type(e).__name__}: {e}")
+        log.error(f"Admin: refreshing the panel failed: {type(e).__name__}: {e}", exc_info=True)
         if msg:
             await msg.answer(f"⚠️ Не удалось обновить: {type(e).__name__}. Подробности в логе.")
         return
@@ -307,7 +307,7 @@ async def cb_force_digest(callback: CallbackQuery):
     try:
         pending = await _pending_in_window()
     except Exception as e:
-        log.error(f"Admin: counting the digest queue failed: {type(e).__name__}: {e}")
+        log.error(f"Admin: counting the digest queue failed: {type(e).__name__}: {e}", exc_info=True)
         await msg.answer(f"⚠️ Не удалось посчитать очередь: {type(e).__name__}. Подробности в логе.")
         return
 
@@ -355,7 +355,7 @@ async def cb_digest_confirmed(callback: CallbackQuery):
     try:
         outcome = await DigestService().generate_digest(force=True)
     except Exception as e:
-        log.error(f"Admin: forced digest failed: {type(e).__name__}: {e}")
+        log.error(f"Admin: forced digest failed: {type(e).__name__}: {e}", exc_info=True)
         await msg.answer(f"⚠️ Дайджест упал: {type(e).__name__}. Подробности в логе.")
         return
     await msg.answer({
@@ -385,7 +385,7 @@ async def cb_cleanup(callback: CallbackQuery):
     try:
         doomed = await DigestService().count_irrelevant_news()
     except Exception as e:
-        log.error(f"Admin: counting irrelevant news failed: {type(e).__name__}: {e}")
+        log.error(f"Admin: counting irrelevant news failed: {type(e).__name__}: {e}", exc_info=True)
         await msg.answer(f"⚠️ Не удалось посчитать: {type(e).__name__}. Подробности в логе.")
         return
 
@@ -427,7 +427,7 @@ async def cb_cleanup_confirmed(callback: CallbackQuery):
     try:
         deleted = await DigestService().cleanup_irrelevant_news()
     except Exception as e:
-        log.error(f"Admin: cleanup interrupted: {type(e).__name__}: {e}")
+        log.error(f"Admin: cleanup interrupted: {type(e).__name__}: {e}", exc_info=True)
         await msg.answer(
             f"⚠️ Очистка прервалась: {type(e).__name__}. Удалённое уже удалено, "
             f"остальное осталось. Подробности в логе."

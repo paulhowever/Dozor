@@ -77,6 +77,6 @@ class XParser(BaseParser):
 
         except Exception as e:
             self.log.error(f"Error polling X: {type(e).__name__}: {e}",
-                           exc_info=self.log.isEnabledFor(logging.DEBUG))
+                           exc_info=self.log.isEnabledFor(logging.DEBUG, exc_info=True))
 
         return items

@@ -200,10 +200,24 @@ def reset_caches():
 
 
 def _load_from_files(file_paths: list, min_length: int = 2) -> set:
-    """Load keywords from multiple files"""
+    """
+    Собрать слова из словарей.
+
+    Отсутствие файла кричит, а не молчит. Пути относительные, и при запуске не
+    из корня репозитория — через launchd, systemd, cron — не находился ни один
+    словарь: блоклист пуст, чужие клубы пусты, неоднозначные фамилии пусты. Бот
+    продолжал работать, пропускал в канал то, что обязан был отсечь, и ни одной
+    строки об этом в логе не появлялось. Замеры после такого запуска были бы
+    ложными, а причина — невидима.
+    """
     keywords = set()
     for fpath in file_paths:
-        if os.path.exists(fpath):
+        if not os.path.exists(fpath):
+            log.warning(
+                f"Dictionary {fpath} not found (cwd={os.getcwd()}); "
+                f"the filter will run without it — relevance and importance will be wrong")
+            continue
+        if True:
             try:
                 with open(fpath, "r", encoding="utf-8") as f:
                     for line in f:
@@ -211,7 +225,7 @@ def _load_from_files(file_paths: list, min_length: int = 2) -> set:
                         if line and not line.startswith("#") and len(line) > min_length:
                             keywords.add(line)
             except Exception as e:
-                log.error(f"Error loading {fpath}: {type(e).__name__}: {e}")
+                log.error(f"Error loading {fpath}: {type(e).__name__}: {e}", exc_info=True)
     return keywords
 
 def get_blocklist() -> set:

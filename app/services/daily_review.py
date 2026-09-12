@@ -172,7 +172,7 @@ def record_card(date: str, message_id: int, chat_id=None, data: dict = None) -> 
         _save(sorted(rows, key=lambda r: r.get("date", "")))
         return True
     except Exception as e:
-        log.error(f"Failed to record the daily card: {type(e).__name__}: {e}")
+        log.error(f"Failed to record the daily card: {type(e).__name__}: {e}", exc_info=True)
         return False
 
 
@@ -190,7 +190,7 @@ def record_score(date: str, score: int, user_id: int) -> bool:
         log.error(f"Daily score for {date} has no card to attach to")
         return False
     except Exception as e:
-        log.error(f"Failed to record the daily score: {type(e).__name__}: {e}")
+        log.error(f"Failed to record the daily score: {type(e).__name__}: {e}", exc_info=True)
         return False
 
 
@@ -201,7 +201,7 @@ def find_by_date(date: str) -> dict | None:
             if row.get("date") == date:
                 return row
     except Exception as e:
-        log.error(f"Failed to read the daily journal: {type(e).__name__}: {e}")
+        log.error(f"Failed to read the daily journal: {type(e).__name__}: {e}", exc_info=True)
     return None
 
 
@@ -212,7 +212,7 @@ def find_by_message(message_id: int) -> dict | None:
             if row.get("message_id") == message_id:
                 return row
     except Exception as e:
-        log.error(f"Failed to read the daily journal: {type(e).__name__}: {e}")
+        log.error(f"Failed to read the daily journal: {type(e).__name__}: {e}", exc_info=True)
     return None
 
 
@@ -236,7 +236,7 @@ def record_comment(date: str, comment: str) -> bool:
         log.error(f"Daily comment for {date} has no card to attach to")
         return False
     except Exception as e:
-        log.error(f"Failed to record the daily comment: {type(e).__name__}: {e}")
+        log.error(f"Failed to record the daily comment: {type(e).__name__}: {e}", exc_info=True)
         return False
 
 
@@ -281,7 +281,7 @@ async def ask() -> bool:
             disable_web_page_preview=True,
         )
     except Exception as e:
-        log.error(f"Failed to send the daily review: {type(e).__name__}: {e}")
+        log.error(f"Failed to send the daily review: {type(e).__name__}: {e}", exc_info=True)
         return False
 
     # Исход записи проверяем: без строки в журнале карточка висит в канале с
