@@ -692,20 +692,52 @@ def test_panel_counts_the_queue_by_the_digest_window(run_with_db, monkeypatch):
     assert "Протухло вне окна: 3" in text, "протухшие показываются отдельно"
 
 
-def test_panel_uses_the_configured_timezone(run_with_db, monkeypatch):
+def test_panel_renders_times_in_the_configured_timezone(run_with_db, monkeypatch):
     """
     «Новостей сегодня» и «Последний дайджест» считались по часам хоста. На
     сервере это UTC, и обе цифры уехали бы на три часа относительно канала.
+
+    Тест поведенческий намеренно. Прежняя версия искала подстроки в исходнике и
+    пропускала тонкую мутацию: достаточно было убрать TZ только у последнего
+    дайджеста, не трогая грепаемые строки, и она оставалась зелёной.
     """
-    import inspect
+    import pytz
     from app.bot.handlers import admin as admin_module
 
-    assert admin_module.TZ.zone == digest_module.settings.TZ, \
-        "панель обязана считать в часовом поясе канала, а не хоста"
+    # 10 сентября 2026, 23:30 UTC = 11 сентября 02:30 по Москве. Момент выбран
+    # так, чтобы дата в двух поясах отличалась — иначе тест ничего не различит.
+    moment = datetime(2026, 9, 10, 23, 30, tzinfo=timezone.utc).timestamp()
 
-    source = inspect.getsource(admin_module.build_admin_panel)
-    assert "datetime.now(TZ)" in source, "«сегодня» считается по часам хоста"
-    assert "time.localtime" not in source, "время последнего дайджеста — по часам хоста"
+    # Новость, попадающая в «сегодня» по Москве, но не по UTC: полночь в
+    # Москве наступает на три часа раньше. Без такой строки счётчик «Новостей
+    # сегодня» в обоих поясах совпал бы на машине, где хост и есть Москва, и
+    # тест не заметил бы возврата к часам хоста.
+    msk_midnight = datetime.now(pytz.timezone("Europe/Moscow")).replace(
+        hour=0, minute=0, second=0, microsecond=0)
+    only_in_moscow = (msk_midnight + timedelta(minutes=30)).timestamp()
+
+    async def scenario(maker):
+        monkeypatch.setattr(admin_module, "async_session", maker)
+        async with maker() as session:
+            session.add(DigestHistory(items_count=3, dt_created=moment))
+            session.add(NewsItem(url="https://a.test/edge", source="Championat",
+                                 title="Зенит подписал контракт",
+                                 dt_pub_utc=only_in_moscow,
+                                 dt_detect_utc=only_in_moscow))
+            await session.commit()
+
+        monkeypatch.setattr(admin_module, "TZ", pytz.timezone("Europe/Moscow"))
+        moscow = (await admin_module.build_admin_panel())[0]
+        monkeypatch.setattr(admin_module, "TZ", pytz.utc)
+        utc = (await admin_module.build_admin_panel())[0]
+        return moscow, utc
+
+    moscow, utc = run_with_db(scenario)
+    assert "11.09.2026 02:30" in moscow, "в поясе канала это 11 сентября, 02:30"
+    assert "10.09.2026 23:30" in utc, "в UTC — 10 сентября, 23:30"
+    assert moscow != utc, "панель обязана зависеть от настроенного пояса"
+    assert "Новостей сегодня: 1" in moscow, "по Москве новость сегодняшняя"
+    assert "Новостей сегодня: 0" in utc, "по UTC она ещё вчерашняя"
 
 
 def test_counting_irrelevant_news_changes_nothing(run_with_db):

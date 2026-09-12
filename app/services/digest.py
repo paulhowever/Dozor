@@ -57,15 +57,14 @@ class DigestService:
     # SQL, поэтому строки всё равно надо поднимать — но не все сразу.
     CLEANUP_BATCH = 500
 
-    async def count_irrelevant_news(self) -> int:
+    async def _pages(self):
         """
-        Сколько строк удалит чистка. Ничего не меняет.
+        Пройти таблицу страницами, отдавая список (id, заголовок).
 
-        Нужен админке: спрашивать «удалить N новостей?» без числа бессмысленно,
-        а узнать его иначе, чем перебрав таблицу, нельзя — релевантность
-        считается в Python, а не в SQL. Идём теми же страницами.
+        Общий обход для подсчёта и удаления. Раньше цикл был написан дважды, и
+        любой новый фильтр в одном месте молча разошёлся бы с другим — а число
+        в подтверждении «удалить N?» перестало бы совпадать с удалённым.
         """
-        doomed = 0
         last_id = 0
         while True:
             async with async_session() as session:
@@ -75,10 +74,28 @@ class DigestService:
                         .limit(self.CLEANUP_BATCH))
                 rows = (await session.execute(stmt)).all()
             if not rows:
-                return doomed
+                return
             last_id = rows[-1][0]
-            doomed += sum(1 for _, title in rows
-                          if not relevance.is_zenit_relevant(title))
+            yield rows
+
+    @staticmethod
+    def _doomed(rows) -> list:
+        """Идентификаторы строк, которые не про «Зенит»."""
+        return [row_id for row_id, title in rows
+                if not relevance.is_zenit_relevant(title)]
+
+    async def count_irrelevant_news(self) -> int:
+        """
+        Сколько строк удалит чистка. Ничего не меняет.
+
+        Нужен админке: спрашивать «удалить N новостей?» без числа бессмысленно,
+        а узнать его иначе, чем перебрав таблицу, нельзя — релевантность
+        считается в Python, а не в SQL.
+        """
+        total = 0
+        async for rows in self._pages():
+            total += len(self._doomed(rows))
+        return total
 
     async def cleanup_irrelevant_news(self):
         """
@@ -90,27 +107,19 @@ class DigestService:
         момент. Теперь идём страницами и удаляем одним запросом на страницу.
         """
         deleted = 0
-        last_id = 0
-
-        while True:
+        async for rows in self._pages():
+            doomed = self._doomed(rows)
+            if not doomed:
+                continue
             async with async_session() as session:
-                stmt = (select(NewsItem.id, NewsItem.title)
-                        .where(NewsItem.id > last_id)
-                        .order_by(NewsItem.id)
-                        .limit(self.CLEANUP_BATCH))
-                rows = (await session.execute(stmt)).all()
-                if not rows:
-                    break
-
-                last_id = rows[-1][0]
-                doomed = [row_id for row_id, title in rows
-                          if not relevance.is_zenit_relevant(title)]
-                if doomed:
-                    await session.execute(
-                        delete(NewsItem).where(NewsItem.id.in_(doomed))
-                    )
-                    await session.commit()
-                    deleted += len(doomed)
+                result = await session.execute(
+                    delete(NewsItem).where(NewsItem.id.in_(doomed))
+                )
+                await session.commit()
+            # Считаем по факту удаления, а не по длине списка: при двух чистках
+            # подряд часть строк уже не найдётся, и число в ответе оператору
+            # оказалось бы завышенным.
+            deleted += result.rowcount or 0
 
         self.log.info(f"Cleanup complete: deleted {deleted} irrelevant items")
         return deleted

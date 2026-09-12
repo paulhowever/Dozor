@@ -8,6 +8,7 @@ from app.services import relevance
 from app.services.scheduler import source_health
 from app.core.database import async_session, NewsItem, DigestHistory
 from sqlalchemy import select, func
+import logging
 import time
 import pytz
 from datetime import datetime
@@ -15,6 +16,8 @@ from datetime import datetime
 # Часовой пояс канала. Всё, что панель показывает человеку, считается в нём:
 # на сервере часы хоста почти наверняка в UTC.
 TZ = pytz.timezone(settings.TZ)
+
+log = logging.getLogger("AdminPanel")
 
 router = Router()
 
@@ -127,7 +130,12 @@ async def build_admin_panel() -> tuple[str, InlineKeyboardMarkup]:
 async def cmd_admin(message: Message):
     if not message.from_user or not is_admin(message.from_user.id):
         return
-    text, kb = await build_admin_panel()
+    try:
+        text, kb = await build_admin_panel()
+    except Exception as e:
+        log.error(f"Admin: building the panel failed: {type(e).__name__}: {e}")
+        await message.answer(f"⚠️ Не удалось собрать панель: {type(e).__name__}. Подробности в логе.")
+        return
     await message.answer(text, reply_markup=kb)
 
 
@@ -136,8 +144,14 @@ async def cb_refresh(callback: CallbackQuery):
     if await deny_if_not_admin(callback):
         return
     await callback.answer("Обновляю...")
-    text, kb = await build_admin_panel()
     msg = callback.message
+    try:
+        text, kb = await build_admin_panel()
+    except Exception as e:
+        log.error(f"Admin: refreshing the panel failed: {type(e).__name__}: {e}")
+        if msg:
+            await msg.answer(f"⚠️ Не удалось обновить: {type(e).__name__}. Подробности в логе.")
+        return
     if msg:
         try:
             await msg.edit_text(text, reply_markup=kb)
@@ -170,7 +184,12 @@ async def cb_force_digest(callback: CallbackQuery):
         await msg.answer("❌ Нет новых новостей для дайджеста.")
         return
 
-    outcome = await DigestService().generate_digest(force=True)
+    try:
+        outcome = await DigestService().generate_digest(force=True)
+    except Exception as e:
+        log.error(f"Admin: forced digest failed: {type(e).__name__}: {e}")
+        await msg.answer(f"⚠️ Дайджест упал: {type(e).__name__}. Подробности в логе.")
+        return
     await msg.answer({
         DigestOutcome.SENT: "✅ Дайджест отправлен!",
         DigestOutcome.NOTHING: "❌ Нечего отправлять: всё уже в канале или нерелевантно.",
@@ -198,7 +217,8 @@ async def cb_cleanup(callback: CallbackQuery):
     try:
         doomed = await DigestService().count_irrelevant_news()
     except Exception as e:
-        await msg.answer(f"⚠️ Не удалось посчитать: {type(e).__name__}")
+        log.error(f"Admin: counting irrelevant news failed: {type(e).__name__}: {e}")
+        await msg.answer(f"⚠️ Не удалось посчитать: {type(e).__name__}. Подробности в логе.")
         return
 
     if not doomed:
@@ -208,7 +228,8 @@ async def cb_cleanup(callback: CallbackQuery):
     await msg.answer(
         f"🧹 Удалить <b>{doomed}</b> нерелевантных новостей? Это необратимо.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="Да, удалить", callback_data="admin_cleanup_go"),
+            InlineKeyboardButton(text="Да, удалить",
+                                 callback_data=f"admin_cleanup_go:{doomed}"),
             InlineKeyboardButton(text="Отмена", callback_data="admin_cleanup_no"),
         ]]),
     )
@@ -223,7 +244,7 @@ async def cb_cleanup_cancel(callback: CallbackQuery):
         await callback.message.edit_text("Очистка отменена.")
 
 
-@router.callback_query(F.data == "admin_cleanup_go")
+@router.callback_query(F.data.startswith("admin_cleanup_go"))
 async def cb_cleanup_confirmed(callback: CallbackQuery):
     if await deny_if_not_admin(callback):
         return
@@ -238,10 +259,25 @@ async def cb_cleanup_confirmed(callback: CallbackQuery):
     try:
         deleted = await DigestService().cleanup_irrelevant_news()
     except Exception as e:
+        log.error(f"Admin: cleanup interrupted: {type(e).__name__}: {e}")
         await msg.answer(
             f"⚠️ Очистка прервалась: {type(e).__name__}. Удалённое уже удалено, "
             f"остальное осталось. Подробности в логе."
         )
         return
 
-    await msg.answer(f"🧹 Удалено {deleted} нерелевантных новостей")
+    # Кнопка живёт вместе с сообщением: без снятия клавиатуры её можно нажать
+    # и через час, уже по другим данным. Снимаем сразу после срабатывания.
+    try:
+        await msg.edit_reply_markup(reply_markup=None)
+    except Exception:
+        pass
+
+    # Между вопросом и нажатием парсеры могли добавить новых нерелевантных.
+    # Молча удалить больше, чем обещано, — то же самое враньё оператору, от
+    # которого этот патч и избавлялся.
+    _, _, promised = (callback.data or "").partition(":")
+    note = ""
+    if promised.isdigit() and int(promised) != deleted:
+        note = f" (обещали {promised} — за это время база изменилась)"
+    await msg.answer(f"🧹 Удалено {deleted} нерелевантных новостей{note}")
