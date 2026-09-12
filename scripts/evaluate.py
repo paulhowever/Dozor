@@ -26,6 +26,22 @@ os.environ.setdefault("TELEGRAM_CHANNEL", "@placeholder")
 from app.services import relevance, importance  # noqa: E402
 
 
+def alerts_as_the_bot_sends_them(title: str) -> bool:
+    """
+    Уйдёт ли по этому заголовку мгновенный алерт на самом деле.
+
+    Раньше важность мерилась одной importance.should_alert — в отрыве от
+    пайплайна. Но алерт шлётся только по СОХРАНЁННОЙ новости, а сохраняется
+    лишь прошедшая фильтр релевантности. В результате в ложные срабатывания
+    попадали заголовки вроде «Педро Нету продлил контракт с „Челси"», которых
+    бот никогда не видел: 53 алерта вместо 40, precision 0.470 вместо 0.625.
+
+    Мы полгода считали важность хуже, чем она есть, и по этой заниженной цифре
+    решали, что чинить. Меряем то, что работает.
+    """
+    return relevance.is_zenit_relevant(title) and importance.should_alert(title)
+
+
 def load(paths):
     rows = []
     for pattern in paths:
@@ -120,7 +136,16 @@ def main():
         print(f"Без метки relevant: {unlabeled}")
 
     report("РЕЛЕВАНТНОСТЬ (про Зенит?)", score(rows, "relevant", relevance.is_zenit_relevant), args.errors)
-    report("ВАЖНОСТЬ (слать алерт?)", score(rows, "important", importance.should_alert), args.errors)
+    report("ВАЖНОСТЬ (слать алерт?)", score(rows, "important", alerts_as_the_bot_sends_them), args.errors)
+
+    # Та же важность, но в отрыве от фильтра: полезно при разборе словаря
+    # важности, вредно как итоговая цифра. Печатается одной строкой, чтобы её
+    # нельзя было принять за главную.
+    isolated = score(rows, "important", importance.should_alert)
+    print(f"\n  справочно, важность без фильтра релевантности: "
+          f"precision {isolated['precision']:.3f}  recall {isolated['recall']:.3f}  "
+          f"F1 {isolated['f1']:.3f}")
+    print("  (эта цифра ниже: в неё попадают заголовки, которые бот и так не сохраняет)")
 
     print("\nЭто бейзлайн правил. Любая модель должна сравниваться с ним,")
     print("а не с ощущением «стало лучше».")
