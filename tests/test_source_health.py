@@ -139,3 +139,39 @@ def test_escalates_only_at_threshold(caplog):
         _run(scheduler.run_parser(_Silent, "Dead"))
         assert len(caplog.records) == 1
         assert "Dead" in caplog.records[0].message
+
+
+def test_tracked_jobs_are_waited_for_on_shutdown():
+    """
+    Раньше остановка ждала только опросы. Отмена повтора между отправкой и
+    снятием долга даёт дубль в канале, отмена дайджеста — повтор всего выпуска,
+    и оба этих случая оставались открытыми.
+    """
+    started = asyncio.Event()
+    finished = []
+
+    async def slow_job():
+        started.set()
+        await asyncio.sleep(0.2)
+        finished.append("done")
+
+    async def main():
+        task = asyncio.create_task(scheduler.tracked(slow_job)())
+        await started.wait()
+        await scheduler.wait_for_jobs(timeout=5)
+        assert finished == ["done"], "остановка не дождалась джобы"
+        await task
+
+    _run(main())
+
+
+def test_a_finished_job_leaves_no_trace():
+    """Иначе множество растёт вечно и остановка ждёт давно ушедшие задачи."""
+    async def quick():
+        return None
+
+    async def main():
+        await scheduler.tracked(quick)()
+        assert not scheduler._running_jobs
+
+    _run(main())

@@ -140,3 +140,65 @@ def test_rule_only_alert_follows_the_configured_threshold(monkeypatch, threshold
     monkeypatch.setattr(settings, "ALERT_MIN_LEVEL", threshold)
     assert relevance.calculate_importance(LEVEL_3)[0] == 3, "образец сменил уровень"
     assert relevance.should_alert(LEVEL_3) is alerts
+
+
+def test_the_link_is_escaped_too():
+    """
+    Заголовок экранировали в обоих местах, а ссылку — ни в одном. Апостроф в
+    пути закрывает атрибут href, голый амперсанд даёт незакрытую сущность:
+    Telegram отвечает 400, отправка считается сбоем, повтор бьётся в ту же
+    ошибку до истечения окна — и новость списывается как сетевая потеря.
+    """
+    url = "https://a.test/it's-a-deal?a=1&b=2"
+    text = AlertService().render("Championat", LEVEL_4, url)
+    assert "&#39;" in text and "&amp;" in text
+    assert "href='https://a.test/it's" not in text, "апостроф закрыл атрибут"
+    assert_entities_intact(text)
+
+
+VALID_ENTITY = re.compile(r"&(amp|lt|gt|quot|#39);")
+
+
+def assert_entities_intact(text):
+    """Каждый амперсанд в выводе обязан открывать целую сущность."""
+    for match in re.finditer("&", text):
+        assert VALID_ENTITY.match(text, match.start()), \
+            f"оборванная сущность: ...{text[max(0, match.start() - 20):match.start() + 10]}..."
+
+
+def test_escaping_happens_after_clipping():
+    """
+    Обратный порядок режет уже вставленную сущность пополам: «&amp;»
+    превращается в «&amp…» и ломает разбор на стороне Telegram.
+
+    Длина подобрана так, чтобы граница обрезки пришлась ровно внутрь сущности:
+    при произвольном заголовке ошибка порядка проходит незамеченной.
+    """
+    title = "А" * 194 + "«&»" + "Б" * 80
+    text = AlertService().render("Championat", title, "https://a.test/1")
+    assert "&amp;" in text
+    assert_entities_intact(text)
+
+
+def test_a_degenerate_headline_does_not_produce_empty_tags():
+    """
+    Уровень считается заново в момент отправки, а словари за этот час могли
+    поменяться — досылаемый алерт может оказаться нулевого уровня. Пустой
+    <b></b> и пустая ссылка в канале не нужны.
+    """
+    text = AlertService().render("Championat", "   ", "https://a.test/1")
+    assert "<b></b>" not in text
+    assert "></a>" not in text
+
+
+def test_digest_escapes_the_link_as_well():
+    """Тот же класс ошибки — значит, проверяются оба места."""
+    digest = DigestService()
+
+    class _Item:
+        title = LEVEL_4
+        url = "https://a.test/it's?a=1&b=2"
+        id = 1
+
+    line = digest._render_item(_Item(), "🔥", {})
+    assert "&#39;" in line and "&amp;b=2" in line

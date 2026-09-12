@@ -12,7 +12,8 @@ from sqlalchemy import select, update
 
 from app.core.config import settings
 from app.core.constants import (
-    clip_title, get_source_emoji, importance_emoji, importance_label)
+    clip_title, escape_attr, escape_html, get_source_emoji,
+    importance_emoji, importance_label)
 from app.core.database import NewsItem, async_session
 from app.core.loader import bot
 from app.services import importance
@@ -51,10 +52,15 @@ class AlertService:
         не добавляла — кликать всё равно было некуда больше.
         """
         level, _ = importance.score(title)
-        header = f"{importance_emoji(level)} <b>{importance_label(level)}</b>"
+        label = importance_label(level)
+        # Пустая подпись бывает на нулевом уровне. Он недостижим при постановке
+        # в очередь, но достижим при досылке: render считает уровень заново, а
+        # словари за этот час могли поменяться. «<b></b>» в канале не нужен.
+        header = f"{importance_emoji(level)} <b>{label}</b>" if label else importance_emoji(level)
 
-        clean_title = clip_title(title, self.TITLE_LIMIT)
-        clean_title = clean_title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        clean_title = escape_html(clip_title(title, self.TITLE_LIMIT)).strip()
+        if not clean_title:
+            clean_title = "(без заголовка)"
 
         footer = f"{get_source_emoji(source)} {source}"
         if published:
@@ -65,7 +71,7 @@ class AlertService:
                 pytz.timezone(settings.TZ))
             footer += f" · {local:%H:%M}"
 
-        return f"{header}\n\n<a href='{url}'>{clean_title}</a>\n\n{footer}"
+        return f"{header}\n\n<a href='{escape_attr(url)}'>{clean_title}</a>\n\n{footer}"
 
     async def send_alert(self, source: str, title: str, url: str, news_id: int = None,
                          published: float | None = None) -> bool:
@@ -91,17 +97,40 @@ class AlertService:
             self.log.error(f"Failed to send alert: {type(e).__name__}: {e}")
             return False
 
-    async def clear_debt(self, news_id: int):
-        """Снять долг по алерту. Только после подтверждённой отправки."""
-        async with async_session() as session:
-            await session.execute(
-                update(NewsItem).where(NewsItem.id == news_id).values(alert_pending=False))
-            await session.commit()
+    async def clear_debt(self, news_id: int) -> bool:
+        """
+        Снять долг по алерту. Только после подтверждённой отправки.
 
-    # Новость, обнаруженную только что, мог прямо сейчас отправлять цикл
-    # парсера: он коммитит пачку и лишь потом рассылает. Без этой отсрочки
-    # повтор успел бы схватить ту же строку и выслать алерт дважды.
+        Возвращает исход, а не бросает: исключение отсюда вылетело бы из джобы
+        повтора и оборвало бы остаток очереди, а долг всё равно остался бы —
+        и следующий заход прислал бы дубль молча, без объяснения.
+        """
+        try:
+            async with async_session() as session:
+                await session.execute(
+                    update(NewsItem).where(NewsItem.id == news_id).values(alert_pending=False))
+                await session.commit()
+            return True
+        except Exception as e:
+            self.log.error(
+                f"Alert for news {news_id} was delivered but the debt could not be "
+                f"cleared ({type(e).__name__}: {e}); a duplicate is possible on retry")
+            return False
+
+    # Страховка от гонки с циклом парсера: он коммитит пачку и лишь потом
+    # рассылает, снимая долг после каждой отправки. Между успешным
+    # send_message и снятием долга есть короткое окно, и строка, попавшая в
+    # него, не должна достаться повтору. Двух минут хватает с запасом: окно
+    # измеряется миллисекундами, а интервал опроса источников — 60 секунд.
+    #
+    # Основная защита — всё-таки поштучное снятие долга в парсере. Отсрочка
+    # одна, без него, была бы угадыванием длительности чужого цикла.
     RETRY_GRACE_SECONDS = 120
+
+    # Сколько долгов забирать за один заход. После часового простоя Telegram
+    # все накопленные улетели бы залпом и почти наверняка поймали бы 429 на
+    # середине. Остаток подождёт пять минут — он всё равно в пределах окна.
+    RETRY_BATCH = 10
 
     async def retry_pending(self) -> tuple[int, int]:
         """
@@ -115,16 +144,34 @@ class AlertService:
         now = time.time()
         window = settings.ALERT_RETRY_WINDOW_MINUTES * 60
 
+        if not settings.ENABLE_INSTANT_ALERTS:
+            # Рубильник выключен — слать нечего, и копить долг незачем: иначе
+            # он либо просрочится с пугающей записью в лог, либо дождётся
+            # включения и вывалится в канал залпом.
+            async with async_session() as session:
+                dropped = await session.execute(
+                    update(NewsItem).where(NewsItem.alert_pending == True)  # noqa: E712
+                    .values(alert_pending=False))
+                await session.commit()
+            if dropped.rowcount:
+                self.log.info(f"Instant alerts are off: dropped {dropped.rowcount} pending debt(s)")
+            return 0, dropped.rowcount or 0
+
         async with async_session() as session:
             result = await session.execute(
                 select(NewsItem).where(
                     NewsItem.alert_pending == True,  # noqa: E712 — SQL, не Python
                     NewsItem.dt_detect_utc <= now - self.RETRY_GRACE_SECONDS,
                     NewsItem.dt_detect_utc >= now - window,
-                ).order_by(NewsItem.dt_detect_utc)
+                ).order_by(NewsItem.dt_detect_utc).limit(self.RETRY_BATCH)
             )
             due = list(result.scalars())
 
+            doomed = list((await session.execute(
+                select(NewsItem).where(
+                    NewsItem.alert_pending == True,  # noqa: E712
+                    NewsItem.dt_detect_utc < now - window)
+            )).scalars())
             expired = await session.execute(
                 update(NewsItem)
                 .where(NewsItem.alert_pending == True,  # noqa: E712
@@ -135,9 +182,14 @@ class AlertService:
             abandoned = expired.rowcount or 0
 
         if abandoned:
+            # Поимённо: «потеряли три штуки» не даёт ни проверить, ни доложить
+            # вручную. Безымянная потеря немногим лучше молчаливой.
+            listed = ", ".join(f"#{i.id} {i.url}" for i in doomed[:10])
+            more = f" and {len(doomed) - 10} more" if len(doomed) > 10 else ""
             self.log.error(
                 f"{abandoned} alert(s) were never delivered and are now past the "
-                f"{settings.ALERT_RETRY_WINDOW_MINUTES}-minute retry window; giving up on them")
+                f"{settings.ALERT_RETRY_WINDOW_MINUTES}-minute retry window; "
+                f"giving up on them: {listed}{more}")
 
         resent = 0
         for item in due:
@@ -145,7 +197,7 @@ class AlertService:
                                      news_id=item.id, published=item.dt_pub_utc):
                 await self.clear_debt(item.id)
                 resent += 1
-            else:
+            else:  # noqa: RET508
                 # Следующий заход попробует снова — долг не снят.
                 break
 

@@ -16,9 +16,13 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 # aiogram валидирует формат токена прямо в конструкторе Bot (loader.py),
 # поэтому заглушка должна выглядеть как настоящий токен: <id>:<строка>.
-os.environ.setdefault("BOT_TOKEN", "123456789:AAEtRtEsTtOkEnFoRtEsTsOnLyNoTrEaL00")
-os.environ.setdefault("TELEGRAM_CHANNEL", "@test_channel")
-os.environ.setdefault("ADMIN_IDS", "")
+#
+# Присваиваем, а не setdefault. Раньше был setdefault, и в оболочке с
+# экспортированными BOT_TOKEN и TELEGRAM_CHANNEL — например, после `source .env`
+# — тесты брали боевые значения и могли отправить сообщение в живой канал.
+os.environ["BOT_TOKEN"] = "123456789:AAEtRtEsTtOkEnFoRtEsTsOnLyNoTrEaL00"
+os.environ["TELEGRAM_CHANNEL"] = "@test_channel"
+os.environ["ADMIN_IDS"] = ""
 
 sys.path.insert(0, str(REPO_ROOT))
 
@@ -99,3 +103,39 @@ def run_with_db(tmp_path, monkeypatch):
         return asyncio.run(main())
 
     return runner
+
+
+class _NoNetworkBot:
+    """
+    Двойник бота, который громко падает вместо похода в сеть.
+
+    Заглушки токена мало: тест, забывший подменить alert_service, дёргал
+    настоящий bot.send_message и зависал на таймауте, а при боевых переменных
+    окружения отправил бы сообщение в живой канал. Теперь такой тест падает
+    сразу и с внятной причиной.
+    """
+
+    def __getattr__(self, name):
+        async def _refuse(*args, **kwargs):
+            raise AssertionError(
+                f"тест пытается сходить в Telegram: bot.{name}(). Подмените bot или "
+                f"сервис отправки в самом тесте.")
+        return _refuse
+
+
+@pytest.fixture(autouse=True)
+def _no_network(monkeypatch):
+    """
+    Ни один тест не ходит в Telegram.
+
+    Модули импортируют bot по имени и держат собственную ссылку, поэтому
+    подменять надо в каждом. Тест, которому нужен свой двойник, ставит его
+    своим monkeypatch поверх — последний setattr выигрывает.
+    """
+    from app.core import loader
+    from app.services import alerts, daily_review, digest
+
+    stub = _NoNetworkBot()
+    monkeypatch.setattr(loader, "bot", stub, raising=False)
+    for module in (alerts, digest, daily_review):
+        monkeypatch.setattr(module, "bot", stub, raising=False)

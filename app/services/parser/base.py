@@ -182,27 +182,37 @@ class BaseParser(ABC):
         # Идентификатор нужен кнопкам «важно / не важно»: по нему обработчик
         # находит новость, чтобы записать оценку владельца. expire_on_commit
         # выключен, поэтому после коммита id читается без похода в базу.
-        # Долг снимается только после подтверждённой отправки. Раньше сбой
-        # сети писался в лог и на том заканчивался: новость навсегда оставалась
-        # важной и неотправленной, а счётчик о ней молчал.
-        delivered = []
+        # Долг снимается сразу после каждой подтверждённой отправки, а не одним
+        # запросом в конце. Пачкой было нельзя: отсрочка у джобы повтора
+        # отсчитывается от обнаружения новости, то есть от коммита, и стоит
+        # рассылке затянуться дольше отсрочки — повтор увидит уже доставленные
+        # строки непогашенными и вышлет их вторым экземпляром. Затянуться
+        # несложно: таймаут одного запроса к Telegram в aiogram — 60 секунд.
+        # Та же дыра открывалась при остановке процесса посреди рассылки.
+        delivered = 0
         for item, title, url in pending_alerts:
-            if await alert_service.send_alert(source, title, url, news_id=item.id,
-                                              published=item.dt_pub_utc):
-                delivered.append(item.id)
-            else:
+            if not await alert_service.send_alert(source, title, url, news_id=item.id,
+                                                  published=item.dt_pub_utc):
                 # Дальше по очереди почти наверняка то же самое: смысла
-                # долбиться нет, долг остаётся, повтор заберёт всю пачку.
+                # долбиться нет, долг остаётся, повтор заберёт остаток.
                 break
+            try:
+                async with async_session() as session:
+                    await session.execute(
+                        update(NewsItem).where(NewsItem.id == item.id)
+                        .values(alert_pending=False))
+                    await session.commit()
+                delivered += 1
+            except Exception as e:
+                # Алерт ушёл, долг снять не удалось — повтор отправит его ещё
+                # раз. Дубль в канале неприятен, но заметен, в отличие от
+                # молчаливой потери, поэтому выбираем его и говорим об этом.
+                self.log.error(
+                    f"Parser {source}: alert for news {item.id} was delivered but the "
+                    f"debt could not be cleared ({type(e).__name__}: {e}); "
+                    f"a duplicate is possible on retry")
 
-        if delivered:
-            async with async_session() as session:
-                await session.execute(
-                    update(NewsItem).where(NewsItem.id.in_(delivered))
-                    .values(alert_pending=False))
-                await session.commit()
-
-        undelivered = len(pending_alerts) - len(delivered)
+        undelivered = len(pending_alerts) - delivered
         if undelivered:
             self.log.warning(
                 f"Parser {source}: {undelivered} alert(s) not delivered, "

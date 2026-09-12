@@ -267,6 +267,10 @@ def test_a_mixed_batch_does_not_lose_the_new_item(run_with_db, monkeypatch):
     терялась бы вместе с дубликатом. Тест зелёный с самого начала: его смысл в
     мутационной проверке, а не в текущем дефекте.
     """
+    # Заголовок про травму проходит порог алерта, и без подмены этот тест
+    # дёргал настоящий bot.send_message — то есть ходил в сеть.
+    monkeypatch.setattr(base_module, "alert_service", _AlertRecorder())
+
     async def scenario(maker):
         await _Parser().save_items("Championat", [
             _item("https://a.test/1", "Зенит подписал контракт"),
@@ -1058,3 +1062,219 @@ def test_migration_adds_the_column_to_an_existing_database(tmp_path):
     con.close()
     assert "alert_pending" in columns
     assert debts == [(0,)], "уже лежащая строка не должна получить долг задним числом"
+
+
+def test_a_debt_is_cleared_per_item_not_per_batch(run_with_db, monkeypatch):
+    """
+    Долг снимается сразу после каждой отправки.
+
+    Пачкой было нельзя: отсрочка у джобы повтора отсчитывается от обнаружения
+    новости, и стоит рассылке затянуться дольше отсрочки — повтор увидит уже
+    доставленные строки непогашенными и вышлет их вторым экземпляром. Здесь это
+    проверяется прямо: заглушка на каждой отправке смотрит в базу и запоминает,
+    сколько долгов уже закрыто.
+    """
+    seen = []
+
+    class _WatchingRecorder:
+        def __init__(self, maker):
+            self.maker = maker
+            self.sent = []
+
+        async def send_alert(self, source, title, url, news_id=None, published=None):
+            async with self.maker() as session:
+                closed = (await session.execute(
+                    select(NewsItem).where(NewsItem.is_strict == True,  # noqa: E712
+                                           NewsItem.alert_pending == False))).scalars().all()
+            seen.append(len(closed))
+            self.sent.append(url)
+            return True
+
+    async def scenario(maker):
+        monkeypatch.setattr(base_module, "alert_service", _WatchingRecorder(maker))
+        await _Parser().save_items("Championat", [_item("https://a.test/0", "Зенит провёл тренировку")])
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Зенит официально подписал контракт"),
+            _item("https://a.test/2", "Зенит объявил о травме Вендела"),
+            _item("https://a.test/3", "Зенит объявил об уходе тренера"),
+        ])
+
+    run_with_db(scenario)
+    assert len(seen) == 3, "ожидали три отправки"
+    assert seen == [0, 1, 2], (
+        f"долг должен закрываться после каждой отправки, а закрывался так: {seen}")
+
+
+def test_one_failed_send_does_not_clear_the_others_debt(run_with_db, monkeypatch):
+    """
+    Отправили одну — списали долг у всех: ровно то, от чего защищает WHERE в
+    запросе. При единственной строке в базе такая потеря неотличима от нормы,
+    поэтому строк здесь две.
+    """
+    class _SecondFails:
+        def __init__(self):
+            self.sent = []
+
+        async def send_alert(self, source, title, url, news_id=None, published=None):
+            if len(self.sent) >= 1:
+                return False
+            self.sent.append(url)
+            return True
+
+    recorder = _SecondFails()
+    monkeypatch.setattr(base_module, "alert_service", recorder)
+
+    async def scenario(maker):
+        await _Parser().save_items("Championat", [_item("https://a.test/0", "Зенит провёл тренировку")])
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Зенит официально подписал контракт"),
+            _item("https://a.test/2", "Зенит объявил о травме Вендела"),
+        ])
+        async with maker() as session:
+            rows = (await session.execute(
+                select(NewsItem).where(NewsItem.is_strict == True))).scalars().all()  # noqa: E712
+        return {r.url: r.alert_pending for r in rows}
+
+    debts = run_with_db(scenario)
+    assert debts["https://a.test/1"] is False, "доставленная новость должна потерять долг"
+    assert debts["https://a.test/2"] is True, "недоставленная обязана долг сохранить"
+
+
+def test_retry_still_waits_out_a_whole_poll_interval(run_with_db, monkeypatch):
+    """
+    Отсрочка обязана перекрывать интервал опроса источников (60 с), иначе она
+    не защищает от гонки с циклом парсера. Секунды для этой проверки мало:
+    зелёной осталась бы и отсрочка в пять секунд.
+    """
+    bot = _BotRecorder()
+    monkeypatch.setattr(alerts_module, "bot", bot)
+
+    async def scenario(maker):
+        async with maker() as session:
+            session.add(_pending_row("https://a.test/mid", "Зенит подписал контракт", 60))
+            await session.commit()
+        resent, _ = await alerts_module.AlertService().retry_pending()
+        async with maker() as session:
+            rows = (await session.execute(select(NewsItem))).scalars().all()
+        return resent, rows
+
+    resent, rows = run_with_db(scenario)
+    assert resent == 0, "минутной давности новость всё ещё может рассылать парсер"
+    assert rows[0].alert_pending is True
+
+
+def test_retry_does_nothing_while_alerts_are_switched_off(run_with_db, monkeypatch):
+    """
+    Рубильник выключен — повтор не имеет права слать. Иначе, выключив алерты,
+    владелец получал бы их ещё час.
+    """
+    from app.core.config import settings
+
+    bot = _BotRecorder()
+    monkeypatch.setattr(alerts_module, "bot", bot)
+    monkeypatch.setattr(settings, "ENABLE_INSTANT_ALERTS", False)
+
+    async def scenario(maker):
+        async with maker() as session:
+            session.add(_pending_row("https://a.test/off", "Зенит подписал контракт", 600))
+            await session.commit()
+        resent, dropped = await alerts_module.AlertService().retry_pending()
+        async with maker() as session:
+            rows = (await session.execute(select(NewsItem))).scalars().all()
+        return resent, dropped, rows
+
+    resent, dropped, rows = run_with_db(scenario)
+    assert (resent, dropped) == (0, 1)
+    assert bot.messages == []
+    assert rows[0].alert_pending is False, "долг не должен копиться до включения рубильника"
+
+
+def test_retry_takes_a_bounded_batch(run_with_db, monkeypatch):
+    """
+    После простоя все накопленные долги залпом поймали бы 429 на середине.
+    Остаток подождёт следующего захода — он всё равно в пределах окна.
+    """
+    bot = _BotRecorder()
+    monkeypatch.setattr(alerts_module, "bot", bot)
+    limit = alerts_module.AlertService.RETRY_BATCH
+
+    async def scenario(maker):
+        async with maker() as session:
+            for n in range(limit + 5):
+                session.add(_pending_row(f"https://a.test/{n}", "Зенит подписал контракт", 600))
+            await session.commit()
+        resent, _ = await alerts_module.AlertService().retry_pending()
+        return resent
+
+    assert run_with_db(scenario) == limit
+    assert len(bot.messages) == limit
+
+
+def test_init_db_runs_the_migration(tmp_path, monkeypatch):
+    """
+    Раньше тест звал помощника напрямую и боевой путь не проверял: уберите
+    вызов из init_db — и всё остаётся зелёным, а на живой базе первый запрос
+    падает посреди работы.
+    """
+    import sqlite3
+
+    from sqlalchemy.ext.asyncio import create_async_engine
+
+    from app.core import database as db_module
+
+    db_path = tmp_path / "legacy.db"
+    con = sqlite3.connect(db_path)
+    con.execute("""CREATE TABLE news_items (
+        id INTEGER PRIMARY KEY, url TEXT, source TEXT, title TEXT,
+        dt_pub_utc REAL, dt_detect_utc REAL, is_strict BOOLEAN, in_digest BOOLEAN)""")
+    con.commit()
+    con.close()
+
+    async def go():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+        monkeypatch.setattr(db_module, "engine", engine)
+        await db_module.init_db()
+        await engine.dispose()
+
+    asyncio.run(go())
+
+    con = sqlite3.connect(db_path)
+    columns = {row[1] for row in con.execute("PRAGMA table_info(news_items)")}
+    indexes = {row[1] for row in con.execute("PRAGMA index_list(news_items)")}
+    con.close()
+    assert "alert_pending" in columns
+    assert "ix_news_items_alert_pending" in indexes, (
+        "ALTER TABLE индекс не создаёт, а джоба повтора ходит ровно по этому столбцу")
+
+
+def test_retry_clears_only_the_debt_it_delivered(run_with_db, monkeypatch):
+    """
+    «Отправили одну — списали долг у всех»: при единственной строке в базе
+    такая потеря неотличима от нормы, поэтому строк здесь две, и вторая
+    отправка срывается.
+    """
+    class _FailsAfterFirst:
+        def __init__(self):
+            self.messages = []
+
+        async def send_message(self, chat_id, text, **kwargs):
+            if self.messages:
+                raise RuntimeError("telegram недоступен")
+            self.messages.append(text)
+
+    monkeypatch.setattr(alerts_module, "bot", _FailsAfterFirst())
+
+    async def scenario(maker):
+        async with maker() as session:
+            session.add(_pending_row("https://a.test/first", "Зенит подписал контракт", 600))
+            session.add(_pending_row("https://a.test/second", "Зенит объявил о травме", 500))
+            await session.commit()
+        resent, _ = await alerts_module.AlertService().retry_pending()
+        async with maker() as session:
+            rows = (await session.execute(select(NewsItem))).scalars().all()
+        return resent, {r.url: r.alert_pending for r in rows}
+
+    resent, debts = run_with_db(scenario)
+    assert resent == 1
+    assert debts["https://a.test/first"] is False
+    assert debts["https://a.test/second"] is True, "чужой долг снимать нельзя"

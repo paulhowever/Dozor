@@ -34,6 +34,9 @@ _seen_urls = set()
 _current_day = None
 _records_today = 0
 
+# Про достижение дневного предела говорим один раз за сутки.
+_limit_announced = False
+
 
 def _path_for(day: str) -> str:
     return os.path.join(CORPUS_DIR, f"auto-{day}.jsonl")
@@ -50,6 +53,8 @@ def _rollover(day: str):
     _current_day = day
     _seen_urls = set()
     _records_today = 0
+    global _limit_announced
+    _limit_announced = False
 
     path = _path_for(day)
     if not os.path.exists(path):
@@ -77,11 +82,12 @@ def record(source: str, url: str, title: str, published: datetime = None):
 
     Никогда не бросает: сбор данных не должен мешать боту сохранять новости.
     """
-    global _records_today
+    global _records_today, _limit_announced
 
     if not settings.ENABLE_CORPUS_RECORDING:
         return
     if not url or not title:
+        log.debug(f"Corpus: skipped a record from {source} without a url or a title")
         return
 
     try:
@@ -92,6 +98,16 @@ def record(source: str, url: str, title: str, published: datetime = None):
         if url in _seen_urls:
             return
         if _records_today >= MAX_RECORDS_PER_DAY:
+            # Молча обрывать сбор нельзя: замеры полноты считаются по корпусу,
+            # и после этой отсечки цифра будет посчитана по обрезанной выборке
+            # без единого следа о том, что часть дня в неё не попала. Кричим
+            # один раз за сутки — отсечка одна, повторять её незачем.
+            if not _limit_announced:
+                _limit_announced = True
+                log.warning(
+                    f"Corpus for {day} reached the cap of {MAX_RECORDS_PER_DAY} records; "
+                    f"the rest of the day is NOT collected — recall measured on this file "
+                    f"will be computed on a truncated sample")
             return
 
         row = {

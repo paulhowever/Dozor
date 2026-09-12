@@ -11,7 +11,7 @@ from sqlalchemy import select, delete, update
 from app.core.database import async_session, NewsItem, DigestHistory
 from app.core.config import settings
 from app.core.loader import bot
-from app.core.constants import clip_title, get_source_emoji
+from app.core.constants import clip_title, escape_attr, escape_html, get_source_emoji
 from app.services import relevance
 from app.services import dedup
 from app.services import importance
@@ -131,11 +131,9 @@ class DigestService:
 
     def _render_item(self, item, prefix, duplicates) -> str:
         """Одна строка новости со ссылкой и пометкой о дублях."""
-        clean_title = clip_title(item.title, self.TITLE_LIMIT)
-        clean_title = (clean_title.replace("&", "&amp;")
-                       .replace("<", "&lt;").replace(">", "&gt;"))
+        clean_title = escape_html(clip_title(item.title, self.TITLE_LIMIT))
 
-        line = f"{prefix} <a href='{item.url}'>{clean_title}</a>"
+        line = f"{prefix} <a href='{escape_attr(item.url)}'>{clean_title}</a>"
         also = duplicates.get(item.id)
         if also:
             names = ", ".join(sorted({other.source for other in also}))

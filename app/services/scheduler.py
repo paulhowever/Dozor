@@ -45,37 +45,63 @@ def source_health() -> dict:
     return {source: n for source, n in _empty_polls.items() if n}
 
 
-# Опросы, выполняющиеся прямо сейчас. Нужны при остановке: у AsyncIOScheduler
+# Джобы, выполняющиеся прямо сейчас. Нужны при остановке: у AsyncIOScheduler
 # shutdown(wait=True) — пустышка, в исходниках APScheduler так и написано
 # («There is no way to honor wait=True without converting this method into a
-# coroutine method»), и вместо ожидания он ОТМЕНЯЕТ корутину. А отмена опасна
-# в конкретном месте: save_items сначала коммитит новости, и только потом, уже
-# вне сессии, рассылает алерты. Отмена между этими шагами оставляет новость с
-# непогашенным долгом alert_pending. Насмерть это больше не теряется — долг
-# заберёт джоба повтора, — но алерт придёт позже, а то и вовсе спишется как
-# просроченный, так что дождаться дешевле.
-_running_polls = set()
+# coroutine method»), и вместо ожидания он ОТМЕНЯЕТ корутину.
+#
+# Отмена опасна в трёх местах, и все три сюда попадают:
+#   * опрос — save_items коммитит новости и лишь потом рассылает алерты; отмена
+#     между этими шагами оставляет новость с непогашенным долгом. Насмерть это
+#     больше не теряется, но алерт придёт позже или спишется просроченным;
+#   * повтор — отмена между отправкой и снятием долга даст дубль в канале;
+#   * дайджест — отмена между отправкой и пометкой «отправлено» повторит весь
+#     выпуск.
+# Раньше отслеживались только опросы, и два других случая оставались открытыми.
+_running_jobs = set()
 
 
-async def wait_for_polls(timeout: float = 20.0):
-    """Дождаться опросов, начатых до остановки. По таймауту — сдаться."""
-    pending = set(_running_polls)
+async def wait_for_jobs(timeout: float = 20.0):
+    """Дождаться джоб, начатых до остановки. По таймауту — сдаться."""
+    pending = set(_running_jobs)
     if not pending:
         return
-    log.info(f"Waiting for {len(pending)} poll(s) in flight...")
+    log.info(f"Waiting for {len(pending)} job(s) in flight...")
     _, still_running = await asyncio.wait(pending, timeout=timeout)
     if still_running:
-        log.warning(f"{len(still_running)} poll(s) did not finish in {timeout}s, dropping them")
+        log.warning(f"{len(still_running)} job(s) did not finish in {timeout}s, dropping them")
+
+
+# Прежнее имя: им пользуется main.py и тесты, менять ради переименования нечего.
+wait_for_polls = wait_for_jobs
+
+
+def tracked(coro_fn):
+    """
+    Обернуть корутину джобы так, чтобы остановка её дождалась.
+
+    Обёртка, а не декоратор на месте: retry_pending и generate_digest —
+    методы сервисов, и знать про планировщик им незачем.
+    """
+    async def run(*args, **kwargs):
+        task = asyncio.current_task()
+        if task is not None:
+            _running_jobs.add(task)
+        try:
+            return await coro_fn(*args, **kwargs)
+        finally:
+            _running_jobs.discard(task)
+    return run
 
 
 async def run_parser(parser_cls, source_name):
     task = asyncio.current_task()
     if task is not None:
-        _running_polls.add(task)
+        _running_jobs.add(task)
     try:
         await _poll_and_save(parser_cls, source_name)
     finally:
-        _running_polls.discard(task)
+        _running_jobs.discard(task)
 
 
 async def _poll_and_save(parser_cls, source_name):
@@ -135,12 +161,13 @@ def setup_scheduler():
     # долг мог остаться после падения процесса между коммитом и отправкой, и
     # тогда его некому забрать — опрос про ту новость уже не вспомнит.
     scheduler.add_job(
-        alert_service.retry_pending, "interval",
+        tracked(alert_service.retry_pending), "interval",
         minutes=settings.ALERT_RETRY_INTERVAL_MINUTES, id="alert_retry")
 
     # Regular digest (interval)
     digest_service = DigestService()
-    scheduler.add_job(digest_service.generate_digest, "interval", minutes=settings.DIGEST_WINDOW_MINUTES)
+    scheduler.add_job(tracked(digest_service.generate_digest), "interval",
+                      minutes=settings.DIGEST_WINDOW_MINUTES, id="digest")
 
     # Вечерний вопрос владельцу. Пропущенный запуск не догоняется: спросить
     # «как сегодня новости» в три часа ночи — не то же самое, что в десять

@@ -66,17 +66,25 @@ _ADDED_COLUMNS = {
     },
 }
 
+# Индексы для этих столбцов. ALTER TABLE ADD COLUMN индекс не создаёт, а
+# create_all существующую таблицу не трогает вовсе — объявленный в модели
+# index=True на живой базе так и остался бы обещанием. Джоба повтора ходит
+# ровно по alert_pending, и без индекса это полный скан.
+_ADDED_INDEXES = {
+    "ix_news_items_alert_pending": ("news_items", "alert_pending"),
+}
+
 
 async def _add_missing_columns(conn):
     for table, columns in _ADDED_COLUMNS.items():
         existing = {row[1] for row in await conn.execute(text(f"PRAGMA table_info({table})"))}
-        if not existing:
-            # PRAGMA на несуществующей таблице возвращает пусто. Достраивать
-            # в ней нечего — её создаст create_all по метаданным.
-            continue
         for name, ddl in columns.items():
             if name not in existing:
                 await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+
+    for index, (table, column) in _ADDED_INDEXES.items():
+        await conn.execute(
+            text(f"CREATE INDEX IF NOT EXISTS {index} ON {table} ({column})"))
 
 
 async def init_db():

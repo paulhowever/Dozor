@@ -350,7 +350,7 @@ def calculate_importance(title: str) -> tuple[int, str]:
     канал и дайджест однажды разъедутся.
     """
     if not title or not title.strip():
-        return 0, "•"
+        return 0, importance_emoji(0)
 
     lemmas = lemmatize(title)
     zenit_core = _phrases(_zenit_core)
