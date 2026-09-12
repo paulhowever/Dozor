@@ -12,6 +12,7 @@ from app.services.parser.sovsport import SovsportParser
 from app.services.parser.sportsru import SportsRuParser
 from app.services.parser.sport24 import Sport24Parser
 from app.services.parser.x_collector import XParser
+from app.services.alerts import alert_service
 from app.services.digest import DigestService
 import logging
 
@@ -48,8 +49,10 @@ def source_health() -> dict:
 # («There is no way to honor wait=True without converting this method into a
 # coroutine method»), и вместо ожидания он ОТМЕНЯЕТ корутину. А отмена опасна
 # в конкретном месте: save_items сначала коммитит новости, и только потом, уже
-# вне сессии, рассылает алерты. Отмена между этими шагами оставила бы новость
-# в базе с is_strict=True, но без отправленного алерта — навсегда.
+# вне сессии, рассылает алерты. Отмена между этими шагами оставляет новость с
+# непогашенным долгом alert_pending. Насмерть это больше не теряется — долг
+# заберёт джоба повтора, — но алерт придёт позже, а то и вовсе спишется как
+# просроченный, так что дождаться дешевле.
 _running_polls = set()
 
 
@@ -126,6 +129,13 @@ def setup_scheduler():
 
     if settings.X_BEARER:
         scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(ZoneInfo(settings.TZ)), seconds=settings.X_INTERVAL, args=[XParser, "X"])
+
+    # Досылка сорвавшихся алертов. Отдельной джобой, а не внутри опроса:
+    # долг мог остаться после падения процесса между коммитом и отправкой, и
+    # тогда его некому забрать — опрос про ту новость уже не вспомнит.
+    scheduler.add_job(
+        alert_service.retry_pending, "interval",
+        minutes=settings.ALERT_RETRY_INTERVAL_MINUTES, id="alert_retry")
 
     # Regular digest (interval)
     digest_service = DigestService()

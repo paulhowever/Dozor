@@ -6,7 +6,7 @@ import logging
 from abc import ABC, abstractmethod
 from typing import List, Tuple
 from datetime import datetime, timezone, timedelta
-from sqlalchemy import select, func
+from sqlalchemy import select, func, update
 from app.core.database import async_session, NewsItem
 from app.core.config import settings
 from app.core.utils import normalize_url
@@ -146,6 +146,11 @@ class BaseParser(ABC):
 
                 # Check if should alert
                 should_alert = importance.should_alert(title)
+                # Долг ставим ровно тогда, когда алерт собираемся слать. При
+                # холодном старте и с выключенным рубильником слать нечего, и
+                # долга быть не должно — иначе включение рубильника вывалило бы
+                # в канал всю накопленную историю.
+                owes_alert = should_alert and settings.ENABLE_INSTANT_ALERTS and not seeding
 
                 # Create new item (save normalized URL)
                 item = NewsItem(
@@ -153,14 +158,15 @@ class BaseParser(ABC):
                     source=source,
                     title=title,
                     dt_pub_utc=dt.timestamp(),
-                    is_strict=should_alert
+                    is_strict=should_alert,
+                    alert_pending=owes_alert,
                 )
                 session.add(item)
                 seen_in_batch.add(normalized_link)
                 saved_count += 1
                 self.log.info(f"✅ New Zenit news: {title[:60]}...")
 
-                if should_alert and settings.ENABLE_INSTANT_ALERTS and not seeding:
+                if owes_alert:
                     # Сам объект, а не его id: идентификатор появится только
                     # после коммита, а очередь набирается до него.
                     pending_alerts.append((item, title, normalized_link))
@@ -176,9 +182,31 @@ class BaseParser(ABC):
         # Идентификатор нужен кнопкам «важно / не важно»: по нему обработчик
         # находит новость, чтобы записать оценку владельца. expire_on_commit
         # выключен, поэтому после коммита id читается без похода в базу.
+        # Долг снимается только после подтверждённой отправки. Раньше сбой
+        # сети писался в лог и на том заканчивался: новость навсегда оставалась
+        # важной и неотправленной, а счётчик о ней молчал.
+        delivered = []
         for item, title, url in pending_alerts:
-            await alert_service.send_alert(source, title, url, news_id=item.id,
-                                           published=item.dt_pub_utc)
+            if await alert_service.send_alert(source, title, url, news_id=item.id,
+                                              published=item.dt_pub_utc):
+                delivered.append(item.id)
+            else:
+                # Дальше по очереди почти наверняка то же самое: смысла
+                # долбиться нет, долг остаётся, повтор заберёт всю пачку.
+                break
+
+        if delivered:
+            async with async_session() as session:
+                await session.execute(
+                    update(NewsItem).where(NewsItem.id.in_(delivered))
+                    .values(alert_pending=False))
+                await session.commit()
+
+        undelivered = len(pending_alerts) - len(delivered)
+        if undelivered:
+            self.log.warning(
+                f"Parser {source}: {undelivered} alert(s) not delivered, "
+                f"they stay queued for retry")
 
         # Итог цикла интересен, только когда что-то изменилось. «saved=0» шесть
         # раз в минуту — это 8600 строк в сутки, в которых тонет всё остальное.

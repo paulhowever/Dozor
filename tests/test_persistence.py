@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.core.database import Base, NewsItem, DigestHistory
+from app.services import alerts as alerts_module
 from app.services import digest as digest_module
 from app.services.parser import base as base_module
 from app.services.parser.base import BaseParser
@@ -27,15 +28,22 @@ class _Parser(BaseParser):
 
 
 class _AlertRecorder:
-    """Заглушка вместо отправки в Telegram."""
+    """
+    Заглушка вместо отправки в Telegram.
+
+    Возвращает признак успеха, как настоящий send_alert: по нему вызывающий
+    решает, снимать ли долг. Заглушка, всегда молча возвращавшая None, сделала
+    бы «не отправилось» неотличимым от «отправилось».
+    """
     def __init__(self, fail=False):
         self.sent = []
         self.fail = fail
 
     async def send_alert(self, source, title, url, news_id=None, published=None):
         if self.fail:
-            raise RuntimeError("telegram недоступен")
+            return False
         self.sent.append((source, title, url, news_id))
+        return True
 
 
 class _BotRecorder:
@@ -94,6 +102,7 @@ def run_with_db(tmp_path, monkeypatch):
             maker = async_sessionmaker(engine, expire_on_commit=False)
             monkeypatch.setattr(base_module, "async_session", maker)
             monkeypatch.setattr(digest_module, "async_session", maker)
+            monkeypatch.setattr(alerts_module, "async_session", maker)
             try:
                 return await coro_factory(maker)
             finally:
@@ -845,3 +854,238 @@ def test_retiring_is_not_a_silent_delete(run_with_db, monkeypatch):
     retired, left = run_with_db(scenario)
     assert retired == 1
     assert left == 1, "строка остаётся в базе"
+
+
+# ---------- долг по мгновенному алерту ----------
+#
+# До этого сбой отправки писался в лог и на том заканчивался. Новость
+# оставалась в базе помеченной важной, алерт не уходил никогда, и никакой
+# счётчик об этом не знал — ровно тот класс тихой потери, от которого
+# защищает инвариант «не помечать отправленным, пока отправка не удалась».
+
+def _strict_item(title="Зенит официально подписал контракт с нападающим",
+                 url="https://a.test/strict", detected=None):
+    """Заголовок, гарантированно проходящий порог алерта."""
+    dt = datetime.now(timezone.utc)
+    return {"url": url, "title": title, "dt": dt, "detected": detected}
+
+
+async def _seed_and_save(maker, items, source="Championat"):
+    """Снять защиту холодного старта, затем сохранить настоящую пачку."""
+    parser = _Parser()
+    await parser.save_items(source, [("https://a.test/seed", "Зенит провёл тренировку",
+                                      datetime.now(timezone.utc))])
+    await parser.save_items(source, items)
+
+
+def test_a_failed_alert_keeps_the_debt(run_with_db, monkeypatch):
+    """Отправка не удалась — долг остаётся, новость ждёт повтора."""
+    recorder = _AlertRecorder(fail=True)
+    monkeypatch.setattr(base_module, "alert_service", recorder)
+
+    async def scenario(maker):
+        await _seed_and_save(maker, [(
+            "https://a.test/strict", "Зенит официально подписал контракт с нападающим",
+            datetime.now(timezone.utc))])
+        async with maker() as session:
+            rows = (await session.execute(
+                select(NewsItem).where(NewsItem.url == "https://a.test/strict"))).scalars().all()
+        return rows
+
+    rows = run_with_db(scenario)
+    assert len(rows) == 1
+    assert rows[0].is_strict is True
+    assert rows[0].alert_pending is True, "сорвавшаяся отправка обязана оставить долг"
+
+
+def test_a_delivered_alert_clears_the_debt(run_with_db, monkeypatch):
+    recorder = _AlertRecorder()
+    monkeypatch.setattr(base_module, "alert_service", recorder)
+
+    async def scenario(maker):
+        await _seed_and_save(maker, [(
+            "https://a.test/strict", "Зенит официально подписал контракт с нападающим",
+            datetime.now(timezone.utc))])
+        async with maker() as session:
+            rows = (await session.execute(
+                select(NewsItem).where(NewsItem.url == "https://a.test/strict"))).scalars().all()
+        return rows
+
+    rows = run_with_db(scenario)
+    assert rows[0].is_strict is True
+    assert rows[0].alert_pending is False, "успешная отправка обязана снять долг"
+
+
+def test_a_cold_start_owes_no_alerts(run_with_db, monkeypatch):
+    """
+    На холодном старте бэклог сохраняется без алертов. Долг ставить нельзя:
+    повтор вывалил бы в канал всю историю через пять минут после запуска.
+    """
+    recorder = _AlertRecorder()
+    monkeypatch.setattr(base_module, "alert_service", recorder)
+
+    async def scenario(maker):
+        parser = _Parser()
+        await parser.save_items("Championat", [(
+            "https://a.test/strict", "Зенит официально подписал контракт с нападающим",
+            datetime.now(timezone.utc))])
+        async with maker() as session:
+            return (await session.execute(select(NewsItem))).scalars().all()
+
+    rows = run_with_db(scenario)
+    assert rows[0].is_strict is True, "важность оценивается и на холодном старте"
+    assert rows[0].alert_pending is False
+    assert recorder.sent == []
+
+
+def test_disabled_alerts_owe_nothing(run_with_db, monkeypatch):
+    """С выключенным рубильником долг не копится — иначе включение даст залп."""
+    from app.core.config import settings
+
+    recorder = _AlertRecorder()
+    monkeypatch.setattr(base_module, "alert_service", recorder)
+    monkeypatch.setattr(settings, "ENABLE_INSTANT_ALERTS", False)
+
+    async def scenario(maker):
+        await _seed_and_save(maker, [(
+            "https://a.test/strict", "Зенит официально подписал контракт с нападающим",
+            datetime.now(timezone.utc))])
+        async with maker() as session:
+            rows = (await session.execute(
+                select(NewsItem).where(NewsItem.url == "https://a.test/strict"))).scalars().all()
+        return rows
+
+    rows = run_with_db(scenario)
+    assert rows[0].alert_pending is False
+    assert recorder.sent == []
+
+
+def _pending_row(url, title, detected_ago):
+    import time as _time
+    now = _time.time()
+    return NewsItem(url=url, source="Championat", title=title,
+                    dt_pub_utc=now - detected_ago, dt_detect_utc=now - detected_ago,
+                    is_strict=True, alert_pending=True)
+
+
+def test_retry_resends_a_debt_and_clears_it(run_with_db, monkeypatch):
+    bot = _BotRecorder()
+    monkeypatch.setattr(alerts_module, "bot", bot)
+
+    async def scenario(maker):
+        async with maker() as session:
+            session.add(_pending_row("https://a.test/late", "Зенит подписал контракт", 600))
+            await session.commit()
+        resent, abandoned = await alerts_module.AlertService().retry_pending()
+        async with maker() as session:
+            rows = (await session.execute(select(NewsItem))).scalars().all()
+        return resent, abandoned, rows
+
+    resent, abandoned, rows = run_with_db(scenario)
+    assert (resent, abandoned) == (1, 0)
+    assert len(bot.messages) == 1
+    assert rows[0].alert_pending is False
+
+
+def test_retry_leaves_a_freshly_detected_item_alone(run_with_db, monkeypatch):
+    """
+    Новость, найденную секунду назад, прямо сейчас рассылает цикл парсера: он
+    коммитит пачку и только потом отправляет. Без отсрочки повтор схватил бы ту
+    же строку и выслал алерт вторым экземпляром.
+    """
+    bot = _BotRecorder()
+    monkeypatch.setattr(alerts_module, "bot", bot)
+
+    async def scenario(maker):
+        async with maker() as session:
+            session.add(_pending_row("https://a.test/fresh", "Зенит подписал контракт", 1))
+            await session.commit()
+        resent, abandoned = await alerts_module.AlertService().retry_pending()
+        async with maker() as session:
+            rows = (await session.execute(select(NewsItem))).scalars().all()
+        return resent, abandoned, rows
+
+    resent, abandoned, rows = run_with_db(scenario)
+    assert (resent, abandoned) == (0, 0)
+    assert bot.messages == []
+    assert rows[0].alert_pending is True, "долг снимать рано — его закроет сам парсер"
+
+
+def test_retry_gives_up_past_the_window(run_with_db, monkeypatch):
+    """
+    Новость часовой давности под значком «СРОЧНО» врёт сильнее, чем её
+    отсутствие. Долг закрывается, но с записью в лог, а не молча.
+    """
+    from app.core.config import settings
+
+    bot = _BotRecorder()
+    monkeypatch.setattr(alerts_module, "bot", bot)
+    monkeypatch.setattr(settings, "ALERT_RETRY_WINDOW_MINUTES", 60)
+
+    async def scenario(maker):
+        async with maker() as session:
+            session.add(_pending_row("https://a.test/stale", "Зенит подписал контракт", 7200))
+            await session.commit()
+        resent, abandoned = await alerts_module.AlertService().retry_pending()
+        async with maker() as session:
+            rows = (await session.execute(select(NewsItem))).scalars().all()
+        return resent, abandoned, rows
+
+    resent, abandoned, rows = run_with_db(scenario)
+    assert (resent, abandoned) == (0, 1)
+    assert bot.messages == [], "просроченное не досылаем"
+    assert rows[0].alert_pending is False, "иначе долг висел бы вечно"
+
+
+def test_retry_keeps_the_debt_when_telegram_is_still_down(run_with_db, monkeypatch):
+    bot = _BotRecorder(fail=True)
+    monkeypatch.setattr(alerts_module, "bot", bot)
+
+    async def scenario(maker):
+        async with maker() as session:
+            session.add(_pending_row("https://a.test/late", "Зенит подписал контракт", 600))
+            await session.commit()
+        resent, _ = await alerts_module.AlertService().retry_pending()
+        async with maker() as session:
+            rows = (await session.execute(select(NewsItem))).scalars().all()
+        return resent, rows
+
+    resent, rows = run_with_db(scenario)
+    assert resent == 0
+    assert rows[0].alert_pending is True, "повтор обязан оставить долг до успеха"
+
+
+def test_migration_adds_the_column_to_an_existing_database(tmp_path):
+    """
+    create_all() достраивает только отсутствующие ТАБЛИЦЫ. На живой базе новый
+    столбец не появился бы, и первый запрос упал бы на OperationalError —
+    посреди работы, а не при старте.
+    """
+    import sqlite3
+    from app.core import database as db_module
+
+    db_path = tmp_path / "old.db"
+    con = sqlite3.connect(db_path)
+    con.execute("""CREATE TABLE news_items (
+        id INTEGER PRIMARY KEY, url TEXT, source TEXT, title TEXT,
+        dt_pub_utc REAL, dt_detect_utc REAL, is_strict BOOLEAN, in_digest BOOLEAN)""")
+    con.execute("INSERT INTO news_items (url, source, title, dt_pub_utc, dt_detect_utc,"
+                " is_strict, in_digest) VALUES ('u', 's', 't', 0, 0, 1, 0)")
+    con.commit()
+    con.close()
+
+    async def migrate():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{db_path.as_posix()}")
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+            await db_module._add_missing_columns(conn)
+        await engine.dispose()
+
+    asyncio.run(migrate())
+
+    con = sqlite3.connect(db_path)
+    columns = {row[1] for row in con.execute("PRAGMA table_info(news_items)")}
+    debts = con.execute("SELECT alert_pending FROM news_items").fetchall()
+    con.close()
+    assert "alert_pending" in columns
+    assert debts == [(0,)], "уже лежащая строка не должна получить долг задним числом"
