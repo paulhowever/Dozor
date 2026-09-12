@@ -185,3 +185,29 @@ def test_ambiguous_list_matches_the_roster():
     """
     extra = relevance.get_ambiguous_players() - relevance.get_player_names()
     assert not extra, f"нет в ростере: {sorted(extra)}"
+
+
+@pytest.mark.parametrize("cyrillic, latin", [
+    ("мостовой", "mostovoy"),
+    ("соболев", "sobolev"),
+    ("педро", "pedro"),
+    ("жерсон", "gerson"),
+])
+def test_both_spellings_of_an_ambiguous_name_are_weak(cyrillic, latin):
+    """
+    Ростер хранит каждую фамилию дважды — кириллицей и латиницей. Первая
+    редакция списка перечислила только кириллицу, и «Pedro scores for Chelsea»
+    проходил как новость про «Зенит», хотя «Педро» уже был ослаблен.
+    """
+    strong = relevance.get_strong_player_names()
+    assert cyrillic not in strong
+    assert latin not in strong, "латинская форма осталась сильной"
+
+
+def test_a_foreign_club_does_not_make_a_roster_name_irrelevant():
+    """
+    Зарубежные клубы сознательно НЕ внесены в data/other_clubs.txt: «Зенит»
+    играет в еврокубках, и «Глушенков забил «Бенфике»» — своя новость, а не
+    чужая. Замер показал, что прироста точности такое внесение не даёт.
+    """
+    assert relevance.is_zenit_relevant("Глушенков забил «Бенфике» в Лиге чемпионов") is True
