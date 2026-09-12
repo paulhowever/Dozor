@@ -34,7 +34,9 @@ def test_a_mark_is_written(feedback_dir):
     rows = _rows(feedback_dir)
     assert len(rows) == 1
     assert rows[0]["important"] is True
-    assert rows[0]["labeled_by"] == 42
+    assert "labeled_by" not in rows[0], (
+        "Telegram-id оценивающего не должен попадать в корпус: оценивающий один, "
+        "информации поле не несёт, а файл коммитится в репозиторий")
     assert rows[0]["title"] == "Зенит подписал контракт"
 
 

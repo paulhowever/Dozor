@@ -10,7 +10,6 @@ SOURCE_EMOJI_MAP = {
     "Sovsport": "⚽",
     "SportsRu": "🥅",
     "Sport24": "🕐",
-    "X": "🐦",
 }
 
 
@@ -102,5 +101,4 @@ SOURCE_SWITCHES = (
     ("Sovsport", "ENABLE_SOVSPORT"),
     ("SportsRu", "ENABLE_SPORTSRU"),
     ("Sport24", "ENABLE_SPORT24"),
-    ("X", "X_BEARER"),
 )

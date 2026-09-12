@@ -11,7 +11,6 @@ from app.services.parser.sportsdaily import SportsdailyParser
 from app.services.parser.sovsport import SovsportParser
 from app.services.parser.sportsru import SportsRuParser
 from app.services.parser.sport24 import Sport24Parser
-from app.services.parser.x_collector import XParser
 from app.services.alerts import alert_service
 from app.services import daily_review
 from app.services.digest import DigestService
@@ -149,8 +148,6 @@ def setup_scheduler():
     if settings.ENABLE_SPORT24:
         scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(ZoneInfo(settings.TZ)), seconds=settings.SPORT24_INTERVAL, args=[Sport24Parser, "Sport24"])
 
-    if settings.X_BEARER:
-        scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(ZoneInfo(settings.TZ)), seconds=settings.X_INTERVAL, args=[XParser, "X"])
 
     # Досылка сорвавшихся алертов. Отдельной джобой, а не внутри опроса:
     # долг мог остаться после падения процесса между коммитом и отправкой, и

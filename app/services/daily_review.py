@@ -164,7 +164,7 @@ def record_card(date: str, message_id: int, chat_id=None, data: dict = None) -> 
                 "counters": data or {}, "score": None, "comments": [],
                 "sent_at": datetime.now(pytz.utc).isoformat()}
         if previous:
-            for field in ("score", "scored_by", "scored_at", "comments", "commented_at"):
+            for field in ("score", "scored_at", "comments", "commented_at"):
                 if previous.get(field) not in (None, []):
                     card[field] = previous[field]
             log.info(f"Daily card for {date} replaced; the owner's answers were carried over")
@@ -183,7 +183,6 @@ def record_score(date: str, score: int, user_id: int) -> bool:
         for row in rows:
             if row.get("date") == date:
                 row["score"] = score
-                row["scored_by"] = user_id
                 row["scored_at"] = datetime.now(pytz.utc).isoformat()
                 _save(rows)
                 return True

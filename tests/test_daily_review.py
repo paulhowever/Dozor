@@ -139,7 +139,7 @@ def test_a_score_attaches_to_its_card(tmp_path):
             (tmp_path / "daily-review.jsonl").read_text(encoding="utf-8").splitlines()]
     assert len(rows) == 1
     assert rows[0]["score"] == 8
-    assert rows[0]["scored_by"] == 42
+    assert "scored_by" not in rows[0], "id оценивающего в журнал не пишем"
     assert rows[0]["counters"] == {"found": 10}, "оценка обязана храниться вместе с днём"
 
 

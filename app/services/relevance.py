@@ -245,8 +245,6 @@ def get_club_markers() -> set:
     global _club_markers_cache
     if _club_markers_cache is None:
         _club_markers_cache = ZENIT_CORE | _load_from_files([settings.MARKERS_EXTRA_FILE], min_length=2)
-        if settings.X_KEYWORDS:
-            _club_markers_cache.update(k.lower() for k in settings.X_KEYWORDS)
     return _club_markers_cache
 
 

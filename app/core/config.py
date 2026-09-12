@@ -10,20 +10,8 @@ class Settings(BaseSettings):
     TELEGRAM_CHANNEL: str
 
     # X (Twitter)
-    X_BEARER: str | None = None
-    ACCOUNTS_X_STR: str = Field("", validation_alias="ACCOUNTS_X")
-    X_KEYWORDS_STR: str = Field("", validation_alias="X_KEYWORDS")
-    X_INTERVAL: int = 900
 
-    @property
-    def ACCOUNTS_X(self) -> List[str]:
-        if not self.ACCOUNTS_X_STR: return []
-        return [x.strip() for x in self.ACCOUNTS_X_STR.split(",") if x.strip()]
 
-    @property
-    def X_KEYWORDS(self) -> List[str]:
-        if not self.X_KEYWORDS_STR: return []
-        return [x.strip() for x in self.X_KEYWORDS_STR.split(",") if x.strip()]
 
     # Sources
     ENABLE_CHAMPIONAT: bool = True

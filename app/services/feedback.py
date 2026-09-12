@@ -30,7 +30,7 @@ def _path(day: str) -> Path:
     return FEEDBACK_DIR / f"feedback-{day}.jsonl"
 
 
-def record(source: str, url: str, title: str, important: bool, user_id: int) -> bool:
+def record(source: str, url: str, title: str, important: bool, user_id: int = 0) -> bool:
     """
     Записать оценку. Возвращает True, если записана.
 
@@ -43,12 +43,16 @@ def record(source: str, url: str, title: str, important: bool, user_id: int) -> 
     try:
         day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         FEEDBACK_DIR.mkdir(parents=True, exist_ok=True)
+        # Telegram-id оценивающего не пишем. Оценивающий здесь один, так что
+        # поле не несло информации, зато уезжало в репозиторий с каждой строкой:
+        # прямого доступа это не даёт, но деанонимизирует владельца закрытого
+        # канала. user_id обработчики по-прежнему передают — он нужен им для
+        # проверки прав, и до файла просто не доходит.
         row = {
             "source": source,
             "url": url,
             "title": title,
             "important": important,
-            "labeled_by": user_id,
             "labeled_at": datetime.now(timezone.utc).isoformat(),
         }
         with _path(day).open("a", encoding="utf-8") as f:
