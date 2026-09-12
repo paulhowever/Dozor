@@ -29,6 +29,27 @@ class SovsportParser(BaseParser):
     # создаётся заново каждый цикл.
     _last_undated = None
 
+    # Крупная карточка держит заголовок и лид в РАЗНЫХ узлах, и текст всей
+    # ссылки склеивает их без пробела: «…о женском футболеРазговор со старшим
+    # тренером сборных России». Лид уезжал в дайджест как часть заголовка и
+    # добавлял шум в матчинг ключевиков.
+    TITLE_SELECTOR = "div[class*='truncate_three']"
+
+    def _extract_title(self, anchor) -> str:
+        """
+        Заголовок карточки без лида.
+
+        У компактных карточек отдельного узла нет — там текст ссылки и есть
+        заголовок. Замер 12 сентября: из 91 карточки узел был у 25, и склейка
+        встречалась только у них.
+        """
+        node = anchor.css_first(self.TITLE_SELECTOR)
+        if node:
+            text = (node.text() or "").strip()
+            if text:
+                return text
+        return (anchor.text() or "").strip()
+
     def _find_published(self, anchor):
         """
         Момент публикации из контейнера карточки. UTC или None.
@@ -66,7 +87,7 @@ class SovsportParser(BaseParser):
                         href = a.attributes.get("href", "")
                         # Текст ссылки у части карточек склеен с датой и
                         # рубрикой: «20:10, 06 сентябряФутболКарседо…».
-                        title = dates.strip_date_prefix(a.text() or "")
+                        title = dates.strip_date_prefix(self._extract_title(a))
                         
                         if not href or not title:
                             continue

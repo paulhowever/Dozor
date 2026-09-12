@@ -99,3 +99,49 @@ def test_glued_date_is_stripped_from_the_title():
 def test_clean_title_survives_untouched():
     title = "«Зенит» нашёл замену Венделу"
     assert dates.strip_date_prefix(title) == title
+
+
+# ---------- заголовок и лид ----------
+
+def test_lead_is_not_glued_to_the_title(parser):
+    """
+    Крупная карточка держит заголовок и лид в разных узлах, а текст всей ссылки
+    склеивает их без пробела: «…о женском футболеРазговор со старшим тренером».
+    Лид уезжал в дайджест как часть заголовка.
+    """
+    html = """
+    <a href="/football/articles/intervyu/">
+      <div class="content-widget-line-item_header__x">
+        <span>03:00, 11 сентября</span><span>Футбол</span>
+      </div>
+      <div class="content-widget-line-item_truncate_three__x">
+        <span>«Не считаю нужным доказывать». Интервью Елены Медведь о женском футболе</span>
+      </div>
+      <div class="content-widget-line-item_truncate_two__x">
+        <span>Разговор со старшим тренером сборных России U-15 и U-19.</span>
+      </div>
+    </a>
+    """
+    title = dates.strip_date_prefix(parser._extract_title(_anchor(html)))
+    assert title == "«Не считаю нужным доказывать». Интервью Елены Медведь о женском футболе"
+    assert "Разговор со старшим тренером" not in title
+
+
+def test_compact_card_falls_back_to_the_anchor_text(parser):
+    """
+    У компактных карточек отдельного узла заголовка нет — там текст ссылки и
+    есть заголовок. Замер 12 сентября: из 91 карточки узел был у 25.
+    """
+    html = '<a href="/football/1/">«Зенит» нашёл замену Венделу</a>'
+    assert parser._extract_title(_anchor(html)) == "«Зенит» нашёл замену Венделу"
+
+
+def test_an_empty_title_node_does_not_swallow_the_card(parser):
+    """Пустой узел заголовка не должен оставлять карточку без названия."""
+    html = """
+    <a href="/football/1/">
+      <div class="content-widget-line-item_truncate_three__x"><span>  </span></div>
+      «Зенит» объявил о трансфере нападающего
+    </a>
+    """
+    assert "Зенит" in parser._extract_title(_anchor(html))
