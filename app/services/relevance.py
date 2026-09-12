@@ -165,6 +165,11 @@ IMPORTANCE_EXTRA_FILE = "data/importance_extra.txt"
 # Rival clubs, used to tell a Zenit player from his namesake elsewhere.
 OTHER_CLUBS_FILE = "data/other_clubs.txt"
 
+# Фамилии из ростера, которые сами по себе ничего не доказывают: распространённые
+# фамилии, одиночные имена бразильцев, однофамильцы из мира футбола. Засчитываются
+# только вместе с клубным маркером — см. is_zenit_relevant().
+AMBIGUOUS_PLAYERS_FILE = "data/players_ambiguous.txt"
+
 # ============== CACHES ==============
 
 _player_names_cache = None
@@ -172,6 +177,7 @@ _importance_keywords_cache = None
 _blocklist_cache = None
 _club_markers_cache = None
 _rival_clubs_cache = None
+_ambiguous_players_cache = None
 
 def reset_caches():
     """
@@ -182,11 +188,13 @@ def reset_caches():
     """
     global _player_names_cache, _importance_keywords_cache
     global _blocklist_cache, _club_markers_cache, _rival_clubs_cache
+    global _ambiguous_players_cache
     _player_names_cache = None
     _importance_keywords_cache = None
     _blocklist_cache = None
     _club_markers_cache = None
     _rival_clubs_cache = None
+    _ambiguous_players_cache = None
     _phrase_sets.clear()
 
 
@@ -230,6 +238,25 @@ def get_club_markers() -> set:
 def _zenit_core() -> set:
     """ZENIT_CORE as a loader, so _phrases() can memoise it like the others."""
     return ZENIT_CORE
+
+
+def get_ambiguous_players() -> set:
+    """Фамилии, которых недостаточно без клубного маркера (кэш)."""
+    global _ambiguous_players_cache
+    if _ambiguous_players_cache is None:
+        _ambiguous_players_cache = _load_from_files([AMBIGUOUS_PLAYERS_FILE], min_length=2)
+    return _ambiguous_players_cache
+
+
+def get_strong_player_names() -> set:
+    """
+    Фамилии, которых достаточно самих по себе.
+
+    Ростер минус неоднозначные. Отдельный загрузчик, а не вычитание на месте:
+    результат кэшируется как фразы, и пересобирать его на каждый заголовок
+    слишком дорого.
+    """
+    return get_player_names() - get_ambiguous_players()
 
 
 def get_rival_clubs() -> set:
@@ -293,7 +320,10 @@ def is_zenit_relevant(title: str) -> bool:
     # the Zenit roster, but "Леонид Соболев — о стадионе «Торпедо»" is about
     # someone else entirely. If another club is named and ours is not, the news
     # belongs to that club.
-    if _matches_any(lemmas, _phrases(get_player_names)):
+    # Часть ростера вдобавок неоднозначна: «Мостовой» — и Андрей из «Зенита», и
+    # Александр-эксперт; «Педро» — и бразилец, и просто имя. Такие фамилии
+    # засчитываем только вместе с клубным маркером, а его выше уже не нашлось.
+    if _matches_any(lemmas, _phrases(get_strong_player_names)):
         return not _matches_any(lemmas, _phrases(get_rival_clubs))
 
     return False

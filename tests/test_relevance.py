@@ -133,3 +133,55 @@ def test_keyword_loaders_are_non_empty():
     assert relevance.get_rival_clubs()
     assert relevance.get_importance_keywords()
     assert relevance.get_blocklist()
+
+
+# ---------- неоднозначные фамилии ----------
+#
+# Фамилия сама по себе — слабый сигнал, а часть ростера вдобавок совпадает с
+# чужими людьми и обычными словами. Такие засчитываются только вместе с клубным
+# маркером. Список — data/players_ambiguous.txt.
+
+@pytest.mark.parametrize("title", [
+    "Наумов: «Локомотив» провалил трансферное окно, Мостовой – единственное светлое пятно",
+    "Мостовой о подготовке Овечкина к 22-му сезону в НХЛ",
+    "Жоао Педро впервые стал игроком месяца в АПЛ",
+    "Андреева упустила шанс обыграть сильнейшую американку",
+    "Экс-совладелец «Торпедо» Соболев рассказал о планах построить базу",
+])
+def test_ambiguous_surname_alone_is_not_enough(title):
+    """
+    Александр Мостовой — эксперт, Жоао Педро играет за «Челси», Андреева — из
+    тенниса. Без клубного маркера такие заголовки в канал не идут.
+    """
+    assert relevance.is_zenit_relevant(title) is False
+
+
+@pytest.mark.parametrize("title", [
+    "Андрей Мостовой продлил контракт с «Зенитом»",
+    "Педро забил за «Зенит» в матче с «Локомотивом»",
+    "Соболев вышел в стартовом составе «Зенита»",
+])
+def test_ambiguous_surname_with_a_club_marker_counts(title):
+    """Рядом с клубным маркером неоднозначность исчезает."""
+    assert relevance.is_zenit_relevant(title) is True
+
+
+@pytest.mark.parametrize("title", [
+    "Глушенков признан лучшим нападающим месяца",
+    "Кассьерра оформил дубль",
+])
+def test_unambiguous_surname_is_enough_on_its_own(title):
+    """
+    Полноту это правило снижать не должно: фамилии, которых нет в списке
+    неоднозначных, по-прежнему работают сами по себе.
+    """
+    assert relevance.is_zenit_relevant(title) is True
+
+
+def test_ambiguous_list_matches_the_roster():
+    """
+    Фамилия, которой нет в ростере, в списке неоднозначных бессмысленна:
+    она ничего не ослабляет и только вводит в заблуждение при чтении.
+    """
+    extra = relevance.get_ambiguous_players() - relevance.get_player_names()
+    assert not extra, f"нет в ростере: {sorted(extra)}"
