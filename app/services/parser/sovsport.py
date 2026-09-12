@@ -29,6 +29,13 @@ class SovsportParser(BaseParser):
     # создаётся заново каждый цикл.
     _last_undated = None
 
+    # Сколько карточек с узлом заголовка видели в прошлый раз. Нужен, чтобы
+    # заметить исчезновение узла: селектор завязан на имя CSS-модуля, и при
+    # пересборке сайта он может перестать находиться. Тогда мы молча вернёмся
+    # к тексту всей ссылки — то есть к склейке заголовка с лидом, — и узнаем об
+    # этом не из логов, а из разбора корпуса через несколько дней.
+    _last_titled = None
+
     # Крупная карточка держит заголовок и лид в РАЗНЫХ узлах, и текст всей
     # ссылки склеивает их без пробела: «…о женском футболеРазговор со старшим
     # тренером сборных России». Лид уезжал в дайджест как часть заголовка и
@@ -74,6 +81,7 @@ class SovsportParser(BaseParser):
     async def poll(self):
         items = []
         undated_links = set()
+        titled = 0          # карточек, у которых нашёлся отдельный узел заголовка
         async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
             for url in self.URLS:
                 try:
@@ -88,6 +96,8 @@ class SovsportParser(BaseParser):
                         # Текст ссылки у части карточек склеен с датой и
                         # рубрикой: «20:10, 06 сентябряФутболКарседо…».
                         title = dates.strip_date_prefix(self._extract_title(a))
+                        if a.css_first(self.TITLE_SELECTOR):
+                            titled += 1
                         
                         if not href or not title:
                             continue
@@ -128,5 +138,16 @@ class SovsportParser(BaseParser):
             self.log.info(
                 f"Sovsport: {undated} of {len(unique)} items without a parsable date, "
                 f"fell back to now()")
+
+        # Узел заголовка есть не у всех карточек — у компактных его и не бывает.
+        # Тревожно другое: если он исчез у ВСЕХ, значит сломался селектор.
+        if titled != type(self)._last_titled:
+            type(self)._last_titled = titled
+            if titled:
+                self.log.debug(f"Sovsport: headline node found on {titled} cards")
+            else:
+                self.log.warning(
+                    "Sovsport: headline node not found on a single card — the "
+                    "markup has probably changed, titles may include the lead")
 
         return unique

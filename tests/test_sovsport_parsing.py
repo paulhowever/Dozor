@@ -12,6 +12,8 @@
 без года сделали бы результат зависящим от дня и часа прогона: «06 сентября»,
 разобранное в августе, уедет на год назад.
 """
+import asyncio
+
 import pytest
 from selectolax.parser import HTMLParser
 
@@ -145,3 +147,41 @@ def test_an_empty_title_node_does_not_swallow_the_card(parser):
     </a>
     """
     assert "Зенит" in parser._extract_title(_anchor(html))
+
+
+def test_a_broken_selector_is_reported(parser, caplog, monkeypatch):
+    """
+    Селектор завязан на имя CSS-модуля. При пересборке сайта он может перестать
+    находиться, и мы молча вернёмся к склейке заголовка с лидом — узнав об этом
+    не из логов, а из разбора корпуса через несколько дней.
+
+    В этом же файле такой счётчик уже есть для дат; здесь он для заголовка.
+    """
+    import logging
+    import app.services.parser.sovsport as mod
+
+    html = """
+    <div class="card">
+      <span class="time">21:38 · 09.09.2026</span>
+      <a href="/football/1/">«Зенит» объявил о трансфере нападающего клуба</a>
+    </div>
+    """
+
+    class _Response:
+        text = html
+        def raise_for_status(self): pass
+
+    class _Client:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def get(self, url, headers=None): return _Response()
+
+    monkeypatch.setattr(mod.httpx, "AsyncClient", lambda **kw: _Client())
+    monkeypatch.setattr(type(parser), "URLS", ["https://example.test/football/"])
+    type(parser)._last_titled = None
+
+    with caplog.at_level(logging.WARNING):
+        asyncio.run(parser.poll())
+
+    assert any("markup has probably changed" in r.message for r in caplog.records), \
+        "исчезновение узла заголовка должно попадать в лог"

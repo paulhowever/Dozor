@@ -39,9 +39,13 @@ def _reset_parser_state():
 
     for cls in (SportsdailyParser, SovsportParser):
         cls._last_undated = None
+        if hasattr(cls, '_last_titled'):
+            cls._last_titled = None
     yield
     for cls in (SportsdailyParser, SovsportParser):
         cls._last_undated = None
+        if hasattr(cls, '_last_titled'):
+            cls._last_titled = None
 
 
 @pytest.fixture(autouse=True)
