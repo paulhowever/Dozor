@@ -49,6 +49,10 @@ class DigestService:
     # уходит пустым.
     WINDOW_HOURS = 12
 
+    # Telegram режет сообщение на 4096 символах. Берём с запасом: длину строки
+    # задаёт заголовок, и посчитать её заранее до экранирования нельзя.
+    MESSAGE_BUDGET = 3800
+
     # Сколько строк разбирать за раз. Релевантность считается в Python, а не в
     # SQL, поэтому строки всё равно надо поднимать — но не все сразу.
     CLEANUP_BATCH = 500
@@ -87,6 +91,100 @@ class DigestService:
 
         self.log.info(f"Cleanup complete: deleted {deleted} irrelevant items")
         return deleted
+
+    def _render_item(self, item, prefix, duplicates) -> str:
+        """Одна строка новости со ссылкой и пометкой о дублях."""
+        clean_title = item.title.replace("<", "&lt;").replace(">", "&gt;")
+        if len(clean_title) > 100:
+            clean_title = clean_title[:97] + "..."
+
+        line = f"{prefix} <a href='{item.url}'>{clean_title}</a>"
+        also = duplicates.get(item.id)
+        if also:
+            names = ", ".join(sorted({other.source for other in also}))
+            line += f" <i>(также: {names})</i>"
+        return line
+
+    def _build_parts(self, scored_items, duplicates):
+        """
+        Разложить новости по сообщениям. Возвращает [(текст, [новости])].
+
+        Одно сообщение не резиновое, поэтому раскладываем по частям, а не
+        обрезаем. Каждая часть знает, какие именно новости в неё попали —
+        пометить отправленным можно только то, что действительно ушло.
+
+        Заголовок источника повторяется в каждой части, где есть его новости:
+        читать «Чемпионат» без подписи, потому что она осталась в предыдущем
+        сообщении, неудобно.
+        """
+        tz = pytz.timezone(settings.TZ)
+        groups = {}
+        for item, score, prefix in scored_items:
+            groups.setdefault(item.source, []).append((item, score, prefix))
+
+        parts = []          # [[ (строка, новость|None), ... ], ...]
+        current, size = [], 0
+
+        def flush():
+            nonlocal current, size
+            if current:
+                parts.append(current)
+            current, size = [], 0
+
+        for source in sorted(groups):
+            header = f"{get_source_emoji(source)} <b>{source}</b>"
+            need_header = True
+            for item, score, prefix in groups[source]:
+                line = self._render_item(item, prefix, duplicates)
+                extra = len(line) + 1 + (len(header) + 1 if need_header else 0)
+                if current and size + extra > self.MESSAGE_BUDGET:
+                    flush()
+                    need_header = True
+                    extra = len(line) + 1 + len(header) + 1
+                if need_header:
+                    current.append((header, None))
+                    need_header = False
+                current.append((line, item))
+                size += extra
+            if current:
+                current.append(("", None))
+                size += 1
+        flush()
+
+        # Лишнее не выбрасываем: оно просто не помечается отправленным и уедет
+        # следующим выпуском.
+        dropped = parts[settings.MAX_DIGEST_PARTS:]
+        parts = parts[:settings.MAX_DIGEST_PARTS]
+        deferred = [item for part in dropped for _, item in part if item is not None]
+
+        rendered = []
+        total = len(parts)
+        shown = sum(1 for part in parts for _, item in part if item is not None)
+        for n, part in enumerate(parts, 1):
+            items = [item for _, item in part if item is not None]
+            head = ["📰 <b>Дайджест новостей о Зените</b>"]
+            if n == 1:
+                times = sorted(i.dt_pub_utc for i in items)
+                head[0] += (f" ({datetime.fromtimestamp(times[0], tz):%H:%M}"
+                            f" — {datetime.fromtimestamp(times[-1], tz):%H:%M})")
+                important = sum(1 for _, s, _ in scored_items if s >= 2)
+                if important:
+                    head += ["", f"🔔 <i>Важных новостей: {important}</i>"]
+            if total > 1:
+                head[0] += f" — часть {n} из {total}"
+            head.append("")
+
+            # «Всего» в части — обманка: их там не всего, а только часть.
+            if total > 1:
+                tail = [f"📊 В этой части: {len(items)} из {shown} новостей"]
+            else:
+                tail = [f"📊 Всего: {len(items)} новостей"]
+            if n == total and deferred:
+                tail.append(f"➕ Ещё {len(deferred)} — в следующем выпуске")
+            tail.append("#Digest #Zenit")
+
+            rendered.append(("\n".join(head + [l for l, _ in part] + tail), items))
+        return rendered, deferred
 
     def is_night_mode(self) -> bool:
         """Check if current time is in night mode (01:00-08:00 MSK)"""
@@ -153,77 +251,42 @@ class DigestService:
                 )
             scored_items = deduped
 
-            # Apply limit - excess is dropped, but only marked as sent once the
-            # digest actually goes out (see below). Marking it here would lose
-            # those items for good if send_message failed.
-            max_items = settings.MAX_DIGEST_ITEMS
-            excess_items = []
-            if len(scored_items) > max_items:
-                self.log.warning(f"Too many items ({len(scored_items)}), limiting to {max_items}")
-                excess_items = [item for item, _, _ in scored_items[max_items:]]
-                scored_items = scored_items[:max_items]
-
-            # Group by source
-            groups = {}
-            for item, score, prefix in scored_items:
-                groups.setdefault(item.source, []).append((item, score, prefix))
-
-            # Format message. Window is derived from what actually goes out, and
-            # rendered in the configured timezone rather than the host's.
-            lines = []
-            sent_items = [item for item, _, _ in scored_items]
-            tz = pytz.timezone(settings.TZ)
-            pub_times = sorted(item.dt_pub_utc for item in sent_items)
-            start_time = datetime.fromtimestamp(pub_times[0], tz).strftime("%H:%M")
-            end_time = datetime.fromtimestamp(pub_times[-1], tz).strftime("%H:%M")
-
-            lines.append(f"📰 <b>Дайджест новостей о Зените</b> ({start_time} — {end_time})")
-            lines.append("")
-
-            important_count = sum(1 for _, score, _ in scored_items if score >= 2)
-            if important_count > 0:
-                lines.append(f"🔔 <i>Важных новостей: {important_count}</i>")
-                lines.append("")
-
-            for source in sorted(groups.keys()):
-                source_items = groups[source]
-                emoji = get_source_emoji(source)
-                lines.append(f"{emoji} <b>{source}</b>")
-                
-                for item, score, prefix in source_items:
-                    clean_title = item.title.replace("<", "&lt;").replace(">", "&gt;")
-                    if len(clean_title) > 100:
-                        clean_title = clean_title[:97] + "..."
-                    
-                    line = f"{prefix} <a href='{item.url}'>{clean_title}</a>"
-                    also = duplicates.get(item.id)
-                    if also:
-                        names = ", ".join(sorted({other.source for other in also}))
-                        line += f" <i>(также: {names})</i>"
-                    lines.append(line)
-                
-                lines.append("")
-
-            lines.append(f"📊 Всего: {len(sent_items)} новостей")
-            if excess_items:
-                lines.append(f"➕ Ещё {len(excess_items)} менее важных не поместились")
-            lines.append("#Digest #Zenit")
-
-            text = "\n".join(lines)
-
-            try:
-                await bot.send_message(
-                    chat_id=settings.TELEGRAM_CHANNEL,
-                    text=text,
-                    disable_web_page_preview=True
+            parts, deferred = self._build_parts(scored_items, duplicates)
+            if deferred:
+                self.log.info(
+                    f"{len(deferred)} items did not fit into {settings.MAX_DIGEST_PARTS} "
+                    f"messages, deferred to the next run"
                 )
-            except Exception as e:
-                # Nothing is marked as sent, so the next run retries these items.
-                self.log.error(f"Failed to send digest: {type(e).__name__}: {e}")
+
+            # Каждая часть помечается отправленной сразу после успеха. Если
+            # вторая не уйдёт, первая всё равно в канале — помечать надо ровно
+            # то, что дошло, иначе следующий выпуск повторит уже показанное.
+            sent_items = []
+            for n, (text, items) in enumerate(parts, 1):
+                try:
+                    await bot.send_message(
+                        chat_id=settings.TELEGRAM_CHANNEL,
+                        text=text,
+                        disable_web_page_preview=True
+                    )
+                except Exception as e:
+                    self.log.error(
+                        f"Failed to send digest part {n} of {len(parts)}: "
+                        f"{type(e).__name__}: {e}"
+                    )
+                    break
+                sent_items += items
+
+            if not sent_items:
+                # Ничего не помечено, следующий запуск повторит эти новости.
                 return DigestOutcome.FAILED
 
-            collapsed = [other for group in duplicates.values() for other in group]
-            for item in sent_items + excess_items + collapsed:
+            # Схлопнутые дубли уходят вместе со своим представителем: показывать
+            # их отдельно незачем, но и перебирать вечно тоже.
+            sent_ids = {item.id for item in sent_items}
+            collapsed = [other for head_id, group in duplicates.items()
+                         if head_id in sent_ids for other in group]
+            for item in sent_items + collapsed:
                 item.in_digest = True
 
             history = DigestHistory(items_count=len(sent_items))
@@ -245,6 +308,6 @@ class DigestService:
 
             self.log.info(
                 f"Digest sent with {len(sent_items)} Zenit items "
-                f"({len(excess_items)} dropped as excess)."
+                f"in {len(parts)} message(s), {len(deferred)} deferred."
             )
             return DigestOutcome.SENT

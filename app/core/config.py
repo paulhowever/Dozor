@@ -42,7 +42,11 @@ class Settings(BaseSettings):
     # Digest
     DIGEST_WINDOW_MINUTES: int = 30
     MORNING_DIGEST_HOUR: int = 8  # Send accumulated night digest at this hour
-    MAX_DIGEST_ITEMS: int = 15  # Max items per digest (excess will be marked as sent)
+    # Сколько сообщений подряд готовы вывалить в канал за один выпуск. Одно
+    # сообщение Telegram режет на 4096 символах, поэтому длинный дайджест
+    # делится на части. Всё, что не поместилось, НЕ теряется — уедет следующим
+    # выпуском через DIGEST_WINDOW_MINUTES.
+    MAX_DIGEST_PARTS: int = 2
 
     # Instant Alerts
     ENABLE_INSTANT_ALERTS: bool = True

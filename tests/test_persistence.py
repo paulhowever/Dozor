@@ -394,14 +394,15 @@ def test_digest_retries_after_a_failure(run_with_db, monkeypatch):
     assert len(run_with_db(scenario)) == 1
 
 
-def test_excess_items_are_marked_only_after_a_successful_send(run_with_db, monkeypatch):
+def test_a_long_digest_is_split_into_parts(run_with_db, monkeypatch):
     """
-    Регрессия: «лишние» сверх MAX_DIGEST_ITEMS помечались отправленными ДО
-    отправки. Если она падала, они не попадали ни в этот дайджест, ни в
-    следующий.
+    Длинный дайджест не влезает в одно сообщение Telegram, поэтому делится на
+    части. Раньше всё сверх лимита просто выбрасывалось.
     """
-    monkeypatch.setattr(digest_module, "bot", _BotRecorder(fail=True))
-    monkeypatch.setattr(digest_module.settings, "MAX_DIGEST_ITEMS", 1)
+    bot = _BotRecorder()
+    monkeypatch.setattr(digest_module, "bot", bot)
+    # Бюджет в один символ: гарантирует разбиение на любых данных.
+    monkeypatch.setattr(digest_module.DigestService, "MESSAGE_BUDGET", 1)
     _force_day(monkeypatch)
 
     async def scenario(maker):
@@ -415,8 +416,57 @@ def test_excess_items_are_marked_only_after_a_successful_send(run_with_db, monke
             return rows.scalars().all()
 
     items = run_with_db(scenario)
-    assert len(items) == 2, "обе новости должны быть в базе, иначе лимит не сработал"
-    assert not any(i.in_digest for i in items)
+    assert len(bot.messages) == 2, "две новости обязаны уехать двумя сообщениями"
+    assert all("часть" in m for m in bot.messages), "части должны быть пронумерованы"
+    assert all(i.in_digest for i in items), "обе отправлены — обе помечены"
+
+
+def test_items_beyond_the_part_limit_are_deferred_not_lost(run_with_db, monkeypatch):
+    """
+    Регрессия: не поместившееся помечалось отправленным, не будучи отправленным,
+    и пропадало навсегда. Теперь оно ждёт следующего выпуска.
+    """
+    bot = _BotRecorder()
+    monkeypatch.setattr(digest_module, "bot", bot)
+    monkeypatch.setattr(digest_module.DigestService, "MESSAGE_BUDGET", 1)
+    monkeypatch.setattr(digest_module.settings, "MAX_DIGEST_PARTS", 1)
+    _force_day(monkeypatch)
+
+    async def scenario(maker):
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Зенит подписал контракт с нападающим"),
+            _item("https://a.test/2", "Зенит объявил о травме Вендела"),
+        ])
+        await digest_module.DigestService().generate_digest()
+        async with maker() as session:
+            rows = await session.execute(select(NewsItem))
+            pending = [i.title for i in rows.scalars().all() if not i.in_digest]
+
+        # Следующий выпуск обязан довезти отложенное.
+        await digest_module.DigestService().generate_digest()
+        return pending
+
+    pending = run_with_db(scenario)
+    assert len(bot.messages) == 2, "одно сообщение в первый выпуск, одно во второй"
+    assert len(pending) == 1, "не поместившаяся новость остаётся непомеченной"
+    assert pending[0] in bot.messages[1], "и уезжает следующим выпуском"
+
+
+def test_a_failed_send_marks_nothing(run_with_db, monkeypatch):
+    """Если не ушло ни одно сообщение, помечать нечего — повторим в следующий раз."""
+    monkeypatch.setattr(digest_module, "bot", _BotRecorder(fail=True))
+    _force_day(monkeypatch)
+
+    async def scenario(maker):
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Зенит подписал контракт с нападающим"),
+        ])
+        await digest_module.DigestService().generate_digest()
+        async with maker() as session:
+            rows = await session.execute(select(NewsItem))
+            return rows.scalars().all()
+
+    assert not any(i.in_digest for i in run_with_db(scenario))
 
 
 def test_night_mode_skips_the_digest(run_with_db, monkeypatch):
