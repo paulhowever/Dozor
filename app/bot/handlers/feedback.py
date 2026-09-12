@@ -114,11 +114,42 @@ async def cb_digest_feedback(callback: CallbackQuery):
     msg = callback.message
     if not msg or not msg.reply_markup:
         return
+
     rows = [row for row in msg.reply_markup.inline_keyboard
             if not any((b.callback_data or "").endswith(f":{news_id}") for b in row)]
+    keyboard = InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+    # html_text есть не у всякого сообщения (например, у подписи к медиа), а
+    # ронять отмену клавиатуры из-за этого незачем.
+    text = mark_line(getattr(msg, "html_text", None) or "", item.url, important)
     try:
-        await msg.edit_reply_markup(
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=rows) if rows else None)
+        await msg.edit_text(text, reply_markup=keyboard, disable_web_page_preview=True)
     except Exception as e:
-        # Оценка записана; неудачная правка клавиатуры её не отменяет.
-        log.debug(f"Digest feedback: could not edit the keyboard: {type(e).__name__}: {e}")
+        # Оценка записана; неудачная правка сообщения её не отменяет.
+        log.debug(f"Digest feedback: could not edit the digest: {type(e).__name__}: {e}")
+
+
+MARKS = {True: "\u2705", False: "\u274c"}
+
+
+def mark_line(text: str, url: str, important: bool) -> str:
+    """
+    Дописать пометку в конец строки с этой новостью.
+
+    Под алертом нажатие дописывает «отмечено важной» в текст, и через день
+    видно, оценивал ты новость или пролистал. В дайджесте этого не было: кнопки
+    исчезали, а следа не оставалось. Правим ровно одну строку — ту, где стоит
+    ссылка на оценённую новость; остальные не трогаем, они чужие.
+
+    Строка ищется по ссылке, а не по идентификатору: id в тексте нет, зато href
+    там ровно один на новость.
+    """
+    mark = MARKS[important]
+    other = MARKS[not important]
+    out = []
+    for line in text.split("\n"):
+        if url and url in line:
+            # Повторное нажатие не должно наращивать хвост из значков.
+            line = line.removesuffix(f" {mark}").removesuffix(f" {other}")
+            line = f"{line} {mark}"
+        out.append(line)
+    return "\n".join(out)

@@ -202,3 +202,25 @@ def test_digest_escapes_the_link_as_well():
 
     line = digest._render_item(_Item(), "🔥", {})
     assert "&#39;" in line and "&amp;b=2" in line
+
+
+def test_the_digest_headline_is_shorter_than_the_alert_one():
+    """
+    В алерте новость одна и ей отдано всё сообщение; в дайджесте их десятки, и
+    строка длиной в три экранных должна оставаться списком, а не абзацем.
+    """
+    assert DigestService.TITLE_LIMIT < AlertService.TITLE_LIMIT
+    assert DigestService.TITLE_LIMIT <= 70, "длиннее семидесяти строка снова расползается"
+
+    long_title = ("Экс-судья Федотов о голе «Локо» и стыке Еремеева и Барриоса: "
+                  "«Борьба за владение, первый контакт с мячом, всё по правилам»")
+
+    class _Item:
+        title = long_title
+        url = "https://a.test/1"
+        id = 1
+
+    line = DigestService()._render_item(_Item(), "⚡️", {})
+    shown = line.split(">", 1)[1].split("</a>")[0]
+    assert len(shown) <= DigestService.TITLE_LIMIT + 1, f"строка не обрезана: {shown!r}"
+    assert shown.endswith("…")

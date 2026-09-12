@@ -208,6 +208,8 @@ def test_digest_feedback_records_and_drops_only_its_own_row(monkeypatch, tmp_pat
     edited = {}
 
     class _Msg:
+        html_text = ("🔥 <b>1.</b> <a href='https://a.test/7'>Первая</a> <i>— Championat</i>\n"
+                     "⚡️ <b>2.</b> <a href='https://a.test/9'>Вторая</a> <i>— SportsRu</i>")
         reply_markup = InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="1 ✅", callback_data="fbd:1:7"),
              InlineKeyboardButton(text="1 ❌", callback_data="fbd:0:7")],
@@ -215,11 +217,9 @@ def test_digest_feedback_records_and_drops_only_its_own_row(monkeypatch, tmp_pat
              InlineKeyboardButton(text="2 ❌", callback_data="fbd:0:9")],
         ])
 
-        async def edit_reply_markup(self, reply_markup=None):
-            edited["kb"] = reply_markup
-
-        async def edit_text(self, *a, **kw):
-            raise AssertionError("текст дайджеста править нельзя — он общий")
+        async def edit_text(self, text, **kwargs):
+            edited["text"] = text
+            edited["kb"] = kwargs.get("reply_markup")
 
     class _Callback:
         data = "fbd:1:7"
@@ -241,6 +241,13 @@ def test_digest_feedback_records_and_drops_only_its_own_row(monkeypatch, tmp_pat
 
     left = [b.callback_data for row in edited["kb"].inline_keyboard for b in row]
     assert left == ["fbd:1:9", "fbd:0:9"], "снимать надо только нажатую пару"
+
+    # Пометка остаётся в тексте: иначе через день непонятно, оценивал ты эту
+    # строку или пролистал. Правится ровно одна строка — чужие не трогаем.
+    lines = edited["text"].split("\n")
+    assert lines[0].endswith(" ✅"), f"нет пометки на оценённой строке: {lines[0]!r}"
+    assert not lines[1].endswith(" ✅") and not lines[1].endswith(" ❌"), \
+        "соседняя строка помечена чужой оценкой"
 
 
 def test_digest_feedback_is_closed_to_strangers(monkeypatch):
@@ -389,3 +396,46 @@ def test_a_deleted_news_item_is_reported_not_crashed(monkeypatch):
     callback = _Callback()
     _asyncio.run(handler.cb_digest_feedback(callback))
     assert "удалена" in (callback.answers[-1] or "")
+
+
+# ---------- пометка строки в дайджесте ----------
+
+def test_mark_line_touches_only_the_rated_line():
+    from app.bot.handlers.feedback import mark_line
+
+    text = ("🔥 <b>1.</b> <a href='https://a.test/1'>Первая</a> <i>— Championat</i>\n"
+            "⚡️ <b>2.</b> <a href='https://a.test/2'>Вторая</a> <i>— SportsRu</i>\n"
+            "📊 Всего: 2 новостей")
+    out = mark_line(text, "https://a.test/2", important=True).split("\n")
+    assert out[0].endswith("</i>"), "чужая строка изменилась"
+    assert out[1].endswith(" ✅")
+    assert out[2] == "📊 Всего: 2 новостей", "хвост выпуска трогать нельзя"
+
+
+def test_a_second_press_replaces_the_mark_instead_of_stacking():
+    """
+    Кнопки после нажатия исчезают, но правка могла не пройти — сеть, старое
+    сообщение. Тогда нажмут ещё раз, и хвост из значков рос бы бесконечно.
+    """
+    from app.bot.handlers.feedback import mark_line
+
+    text = "▫️ <a href='https://a.test/1'>Заголовок</a>"
+    once = mark_line(text, "https://a.test/1", important=True)
+    twice = mark_line(once, "https://a.test/1", important=False)
+    assert twice.count("✅") == 0 and twice.count("❌") == 1
+    assert twice.endswith(" ❌")
+
+
+def test_an_unknown_url_changes_nothing():
+    from app.bot.handlers.feedback import mark_line
+
+    text = "▫️ <a href='https://a.test/1'>Заголовок</a>"
+    assert mark_line(text, "https://a.test/999", important=True) == text
+
+
+def test_an_empty_url_changes_nothing():
+    """Пустая ссылка совпала бы с каждой строкой и пометила весь выпуск."""
+    from app.bot.handlers.feedback import mark_line
+
+    text = "▫️ <a href='https://a.test/1'>Раз</a>\n▫️ <a href='https://a.test/2'>Два</a>"
+    assert mark_line(text, "", important=True) == text
