@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.core.database import Base, NewsItem, DigestHistory
 from app.services import alerts as alerts_module
+from app.services import dedup
 from app.services import digest as digest_module
 from app.services.parser import base as base_module
 from app.services.parser.base import BaseParser
@@ -730,9 +731,24 @@ def test_panel_renders_times_in_the_configured_timezone(run_with_db, monkeypatch
     # Москве наступает на три часа раньше. Без такой строки счётчик «Новостей
     # сегодня» в обоих поясах совпал бы на машине, где хост и есть Москва, и
     # тест не заметил бы возврата к часам хоста.
-    msk_midnight = datetime.now(pytz.timezone("Europe/Moscow")).replace(
-        hour=0, minute=0, second=0, microsecond=0)
-    only_in_moscow = (msk_midnight + timedelta(minutes=30)).timestamp()
+    # Час берём фиксированный, а не «сейчас». С реальными часами тест падал в
+    # окне 00:00–03:00 по Москве — двенадцать процентов суток, без единой
+    # правки кода: «сегодня» у панели считается от datetime.now(TZ), а образец
+    # строился от того же now и уезжал во вчера.
+    msk = pytz.timezone("Europe/Moscow")
+    frozen = msk.localize(datetime(2026, 9, 11, 14, 0))
+
+    class _Clock:
+        @staticmethod
+        def now(tz=None):
+            return frozen.astimezone(tz) if tz else frozen
+
+        @staticmethod
+        def fromtimestamp(ts, tz=None):
+            return datetime.fromtimestamp(ts, tz)
+
+    monkeypatch.setattr(admin_module, "datetime", _Clock)
+    only_in_moscow = (frozen.replace(hour=0, minute=30)).timestamp()
 
     async def scenario(maker):
         monkeypatch.setattr(admin_module, "async_session", maker)
@@ -1741,3 +1757,173 @@ def test_a_multiline_headline_is_flattened(run_with_db, monkeypatch):
     stored = rows[0].title
     assert "\n" not in stored and "\t" not in stored, f"перенос уцелел: {stored!r}"
     assert stored == "Зенит объявил о переходе полузащитника"
+
+
+class _PartialBot:
+    """
+    Роняет отправку на заданных попытках, остальные пропускает.
+
+    «Падает начиная с N-го» для проверки обрыва не годится: тогда и с break, и
+    с continue в канал уходит одно сообщение, и мутация неотличима. Ронять надо
+    ровно одну попытку, оставив следующую рабочей.
+    """
+
+    def __init__(self, fail_on=(2,)):
+        self.messages, self.attempts, self.fail_on = [], 0, set(fail_on)
+
+    async def send_message(self, chat_id, text, **kwargs):
+        self.attempts += 1
+        if self.attempts in self.fail_on:
+            raise RuntimeError("telegram недоступен")
+        self.messages.append(text)
+
+
+def test_a_failed_part_is_not_marked_sent(run_with_db, monkeypatch):
+    """
+    Инвариант проекта: ничего не помечать отправленным, пока отправка не
+    удалась. В парсерах он закрыт тестами, в дайджесте — не был.
+
+    Оба прежних теста на сбой клали ОДНУ новость: одна часть, отправка падает,
+    помечать нечего, выход по «ничего не ушло». Сценарий «первая часть ушла,
+    вторая упала» не проверялся ни разу — а новости теряются именно там.
+    """
+    bot = _PartialBot(fail_on=(2,))
+    monkeypatch.setattr(digest_module, "bot", bot)
+    monkeypatch.setattr(digest_module.DigestService, "MESSAGE_BUDGET", 1)
+    _force_day(monkeypatch)
+    monkeypatch.setattr(base_module, "alert_service", _AlertRecorder())
+
+    async def scenario(maker):
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Зенит провёл открытую тренировку"),
+            _item("https://a.test/2", "Болельщики Зенита выбрали лучшего игрока"),
+        ])
+        await digest_module.DigestService().generate_digest()
+        async with maker() as session:
+            rows = (await session.execute(select(NewsItem))).scalars().all()
+        return {r.url: r.in_digest for r in rows}
+
+    marked = run_with_db(scenario)
+    assert len(bot.messages) == 1, "первая часть ушла, вторая — нет"
+    assert sum(1 for v in marked.values() if v) == 1, (
+        f"помечена должна быть ровно доставленная новость, а помечено: {marked}")
+
+
+def test_a_failed_part_stops_the_issue(run_with_db, monkeypatch):
+    """
+    При сбое части выпуск обрывается, а не продолжается следующей. Иначе части
+    уедут в канал с дырой посередине: читатель увидит «часть 1 из 3» и «часть 3
+    из 3», а пропавшее вернётся следующим выпуском вперемешку.
+    """
+    bot = _PartialBot(fail_on=(2,))
+    monkeypatch.setattr(digest_module, "bot", bot)
+    monkeypatch.setattr(digest_module.DigestService, "MESSAGE_BUDGET", 1)
+    monkeypatch.setattr(digest_module.settings, "MAX_DIGEST_PARTS", 3)
+    _force_day(monkeypatch)
+    monkeypatch.setattr(base_module, "alert_service", _AlertRecorder())
+
+    async def scenario(maker):
+        await _Parser().save_items("Championat", [
+            _item(f"https://a.test/{n}", t) for n, t in enumerate([
+                "Зенит провёл открытую тренировку",
+                "Болельщики Зенита выбрали лучшего игрока",
+                "Зенит показал новую форму",
+            ])])
+        await digest_module.DigestService().generate_digest()
+
+    run_with_db(scenario)
+    assert bot.attempts == 2, "после сбоя второй части третью пробовать не должны"
+    assert len(bot.messages) == 1, (
+        f"после сбоя части выпуск должен оборваться, а ушло {len(bot.messages)}")
+
+
+def test_collapsed_duplicates_are_marked_with_their_representative(run_with_db, monkeypatch):
+    """
+    Схлопнутый дубль уезжает вместе с представителем. Не пометить его значит
+    перебирать его в каждом следующем выпуске вечно — он никогда не попадёт в
+    сообщение сам и никогда не устареет по окну, пока его не спишет retire_stale.
+    """
+    bot = _BotRecorder()
+    monkeypatch.setattr(digest_module, "bot", bot)
+    _force_day(monkeypatch)
+    monkeypatch.setattr(base_module, "alert_service", _AlertRecorder())
+
+    async def scenario(maker):
+        # Схлопывание включается только при достаточной истории: на десятке
+        # заголовков даже «лига чемпионов» выглядит редким словом, поэтому в
+        # dedup стоит порог MIN_IDF_DOCS. Набиваем историю уже отправленным.
+        async with maker() as session:
+            for n in range(dedup.MIN_IDF_DOCS + 5):
+                session.add(NewsItem(
+                    url=f"https://a.test/history/{n}", source="Championat",
+                    title=f"Зенит провёл тренировку номер {n} перед матчем тура",
+                    dt_pub_utc=1789000000.0, dt_detect_utc=1789000000.0, in_digest=True))
+            await session.commit()
+
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Семак сообщил, что Вендел не сыграет с «Локомотивом»")])
+        await _Parser().save_items("SportExpress", [
+            _item("https://a.test/2", "Семак сообщил, что Вендел не сыграет с «Локомотивом»")])
+        await digest_module.DigestService().generate_digest()
+        async with maker() as session:
+            rows = (await session.execute(
+                select(NewsItem).where(NewsItem.url.in_(
+                    ["https://a.test/1", "https://a.test/2"])))).scalars().all()
+        return {r.url: r.in_digest for r in rows}, bot.messages
+
+    marked, messages = run_with_db(scenario)
+    assert len(messages) == 1
+    assert messages[0].count("</a>") == 1, "дубль обязан схлопнуться в одну строку"
+    assert all(marked.values()), f"схлопнутый дубль остался непомеченным: {marked}"
+
+
+def test_a_failed_commit_is_not_reported_as_sent(run_with_db, monkeypatch):
+    """
+    Сообщение уже в канале, а пометка не записалась — следующий цикл повторит
+    выпуск. Исход обязан быть FAILED: на SENT кнопка админки отрапортует
+    «отправлено», и причину повтора искать будет негде.
+    """
+    bot = _BotRecorder()
+    monkeypatch.setattr(digest_module, "bot", bot)
+    _force_day(monkeypatch)
+    monkeypatch.setattr(base_module, "alert_service", _AlertRecorder())
+
+    class _FailsNthCommit:
+        """
+        Сессия, у которой падает N-й commit.
+
+        Дайджест коммитит дважды в одной сессии: сначала списывает
+        нерелевантное, потом помечает отправленное. Ломать надо именно второй —
+        первый обязан пройти, иначе выпуск не доедет до отправки и тест будет
+        проверять не то.
+        """
+
+        def __init__(self, ctx, fail_on=2):
+            self._ctx, self._fail_on, self._n = ctx, fail_on, 0
+
+        async def __aenter__(self):
+            session = await self._ctx.__aenter__()
+            real = session.commit
+
+            async def counting():
+                self._n += 1
+                if self._n >= self._fail_on:
+                    raise RuntimeError("база недоступна")
+                return await real()
+
+            session.commit = counting
+            return session
+
+        async def __aexit__(self, *exc):
+            return await self._ctx.__aexit__(*exc)
+
+    async def scenario(maker):
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Зенит провёл открытую тренировку")])
+        monkeypatch.setattr(digest_module, "async_session",
+                            lambda: _FailsNthCommit(maker()))
+        return await digest_module.DigestService().generate_digest()
+
+    outcome = run_with_db(scenario)
+    assert outcome == digest_module.DigestOutcome.FAILED, \
+        f"сбой записи пометок обязан вернуть FAILED, а вернул {outcome}"

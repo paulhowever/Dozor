@@ -276,3 +276,27 @@ def test_an_existing_dictionary_is_quiet(caplog):
     with caplog.at_level(logging.WARNING):
         relevance._load_from_files(["data/other_clubs.txt"])
     assert not [r for r in caplog.records if "not found" in r.message]
+
+
+def test_a_strong_surname_loses_to_a_rival_club():
+    """
+    Вето по чужому клубу: фамилия есть, «Зенита» нет, чужой клуб назван —
+    новость не наша.
+
+    Все прежние тесты этого правила брали «Соболева», а он лежит в
+    players_ambiguous.txt и отсекается веткой ВЫШЕ, не доходя до вето. Тесты
+    были зелёными по неверной причине, а само правило удалялось незаметно.
+    """
+    strong = relevance.get_strong_player_names()
+    assert "глушенков" in strong, "образец должен быть сильной фамилией, иначе проверяется не та ветка"
+    assert "глушенков" not in relevance.get_ambiguous_players(), \
+        "образец не должен быть в списке неоднозначных"
+
+    assert relevance.is_zenit_relevant("Глушенков перешёл в «Спартак»") is False
+    # И обратное: без чужого клуба сильная фамилия проходит.
+    assert relevance.is_zenit_relevant("Глушенков забил победный гол") is True
+
+
+def test_a_rival_club_does_not_veto_when_zenit_is_named():
+    """Вето снимается клубным маркером: «Глушенков забил „Спартаку"» — про нас."""
+    assert relevance.is_zenit_relevant("Глушенков из «Зенита» забил «Спартаку»") is True

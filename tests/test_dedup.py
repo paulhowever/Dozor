@@ -55,15 +55,28 @@ def idf():
     return dedup.build_idf(_corpus_titles())
 
 
+# Абсолютные границы, а не сама настройка. Сравнение с DEFAULT_THRESHOLD было
+# тавтологией: порог можно было сдвинуть до 0.01, и тесты оставались зелёными.
+# Замер на этих же данных: дубли дают 0.68–1.00, разные события — 0.00.
+# Полоса 0.10–0.60 свободна, и держать её пустой — и есть смысл проверки.
+DUPLICATE_FLOOR = 0.60
+DIFFERENT_CEILING = 0.10
+
+
 @pytest.mark.parametrize("a, b", DUPLICATES)
 def test_duplicates_score_above_threshold(a, b, idf):
     score = dedup.similarity(dedup.tokens(a), dedup.tokens(b), idf)
-    assert score >= dedup.DEFAULT_THRESHOLD, f"{score:.2f} для дубля"
+    assert score >= DUPLICATE_FLOOR, f"{score:.2f} для дубля"
+    assert score >= dedup.DEFAULT_THRESHOLD, (
+        f"настроенный порог {dedup.DEFAULT_THRESHOLD} выше измеренной полосы дублей")
 
 
 @pytest.mark.parametrize("a, b", NOT_DUPLICATES)
 def test_different_events_score_below_threshold(a, b, idf):
     score = dedup.similarity(dedup.tokens(a), dedup.tokens(b), idf)
+    assert score <= DIFFERENT_CEILING, f"{score:.2f} для разных событий"
+    assert score < dedup.DEFAULT_THRESHOLD, (
+        f"настроенный порог {dedup.DEFAULT_THRESHOLD} ниже измеренной полосы шума")
     assert score < dedup.DEFAULT_THRESHOLD, f"{score:.2f} для разных событий"
 
 
@@ -110,13 +123,36 @@ def test_cluster_uses_complete_linkage():
     связывании он работает хабом и стягивает всё в одну группу — на корпусе
     из 224 заголовков так склеилось 17 новостей про разные матчи.
     """
-    roundup = "«Ливерпуль» – «Атлетико», «Наполи» – «Арсенал», «Барселона» – «Фейеноорд». Превью матчей ЛЧ"
-    liverpool = "«Ливерпуль» — «Атлетико»: ориентировочные составы на матч Лиги чемпионов"
-    napoli = "«Наполи» — «Арсенал»: ориентировочные составы на матч Лиги чемпионов"
+    # Хаб: «продление контракта с „Реалом"» похоже и на ту же новость про
+    # Гюлера, и на ДРУГУЮ — про Куртуа, а между собой они не похожи вовсе.
+    # Прежние данные (сводка анонсов Лиги чемпионов) хабом не были: все три
+    # пары давали ровно 0.00, и тест был верен при любом коде.
+    hub = "Гюлер близок к продлению контракта с «Реалом» до 2032 года — Романо"
+    same_event = "«Реал» и Гюлер продлят контракт до 2032 года"
+    other_event = "Романо: Куртуа договорился с «Реалом» о продлении контракта до 2028 года"
 
-    titles = [roundup, liverpool, napoli]
-    groups = dedup.cluster(titles, dedup.build_idf(_corpus_titles()))
-    assert max(len(g) for g in groups) < 3, "разные матчи не должны оказаться в одной группе"
+    idf = dedup.build_idf(_corpus_titles())
+    bags = {t: dedup.tokens(t) for t in (hub, same_event, other_event)}
+
+    # Без этих трёх утверждений тест — тавтология. Проверял: на прежних данных
+    # ВСЕ три пары давали сходство 0.000, и «в группе меньше трёх» было верно
+    # при любом связывании, любом пороге и при вовсе выключенной кластеризации.
+    hub_same = dedup.similarity(bags[hub], bags[same_event], idf)
+    hub_other = dedup.similarity(bags[hub], bags[other_event], idf)
+    pair = dedup.similarity(bags[same_event], bags[other_event], idf)
+
+    # Без этих трёх утверждений тест — тавтология.
+    assert hub_same >= dedup.DEFAULT_THRESHOLD, (
+        f"хаб обязан быть похож на ту же новость ({hub_same:.2f}), иначе хаба нет")
+    assert hub_other >= dedup.DEFAULT_THRESHOLD, (
+        f"и на чужую тоже ({hub_other:.2f}) — в этом и ловушка")
+    assert pair < dedup.DEFAULT_THRESHOLD, (
+        f"а две крайние новости похожи быть не должны ({pair:.2f})")
+
+    groups = dedup.cluster([hub, same_event, other_event], idf)
+    assert max(len(g) for g in groups) < 3, (
+        "одноуровневое связывание стянуло бы через хаб два разных трансфера в "
+        "одну группу — на корпусе из 224 заголовков так склеилось 17 новостей")
 
 
 def test_cluster_of_single_item(idf):
@@ -172,3 +208,40 @@ def test_build_idf_on_empty_input():
     assert dedup.build_idf([]).weights == {}
     assert dedup.build_idf([]).documents == 0
     assert dedup.rare_cutoff(dedup.Idf({}, 0)) == 0.0
+
+
+def test_long_stopwords_are_dropped():
+    """
+    Два фильтра маскируют друг друга: короткие служебные слова отсекает длина,
+    длинные — список. Проверять надо порознь, иначе снятие любого из них
+    остаётся незамеченным.
+
+    Здесь — только те стоп-слова, что ДЛИННЕЕ порога длины: «как», «это»,
+    «что». Их держит исключительно список.
+    """
+    long_stopwords = {w for w in dedup.STOPWORDS if len(w) >= dedup.MIN_TOKEN_LENGTH}
+    assert {"как", "это", "что"} <= long_stopwords, "образцы должны быть в списке"
+
+    bag = dedup.tokens("Как это влияет на то что мы ждём")
+    assert not (bag & long_stopwords), f"длинные служебные слова уцелели: {sorted(bag)}"
+    assert "влиять" in bag, "значимые слова обязаны остаться"
+
+
+def test_short_words_are_dropped_even_when_not_stopwords():
+    """
+    А здесь — короткое слово, которого в списке НЕТ: «мы», «то». Их держит
+    только порог длины.
+    """
+    assert "мы" not in dedup.STOPWORDS and "то" not in dedup.STOPWORDS
+
+    bag = dedup.tokens("Как это влияет на то что мы ждём")
+    assert "мы" not in bag and "то" not in bag, f"короткие обрывки прошли: {sorted(bag)}"
+    assert all(len(w) >= dedup.MIN_TOKEN_LENGTH for w in bag), sorted(bag)
+
+
+def test_a_shared_stopword_does_not_make_two_headlines_similar(idf):
+    """Прямое следствие: общие служебные слова не должны склеивать разное."""
+    a = "Зенит и Спартак сыграют в Москве"
+    b = "Динамо и Ростов сыграют в Казани"
+    score = dedup.similarity(dedup.tokens(a), dedup.tokens(b), idf)
+    assert score <= DIFFERENT_CEILING, f"{score:.2f} на одних служебных словах"

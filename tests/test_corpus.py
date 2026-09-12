@@ -115,3 +115,65 @@ def test_unreadable_existing_file_does_not_raise(tmp_path):
     (tmp_path / f"auto-{day}.jsonl").write_text("{ это не json\n", encoding="utf-8")
     corpus.reset()
     corpus.record("Championat", "https://example.com/1", "Зенит подписал контракт")
+
+
+def test_the_corpus_keeps_what_the_filter_rejects(tmp_path, monkeypatch):
+    """
+    В корпус пишется ВСЁ увиденное, включая отклонённое фильтром. Иначе в
+    выборке не будет пропусков и recall посчитать нечем — ровно то, ради чего
+    сбор и заведён. Перенос записи за фильтр релевантности молча превращает
+    корпус в копию базы.
+    """
+    import asyncio
+    from datetime import datetime, timezone
+
+    from app.services import corpus as corpus_module
+    from app.services.parser import base as base_module
+
+    monkeypatch.setattr(corpus_module, "CORPUS_DIR", str(tmp_path))
+    corpus_module._rollover(datetime.now(timezone.utc).strftime("%Y-%m-%d"))
+
+    class _Parser(base_module.BaseParser):
+        BASE_URL = "https://a.test"
+
+        async def poll(self):
+            return []
+
+    recorded = []
+    monkeypatch.setattr(corpus_module, "record",
+                        lambda *a, **kw: recorded.append(a[2]))
+    monkeypatch.setattr(base_module, "corpus", corpus_module)
+
+    asyncio.run(_Parser().save_items("Championat", [
+        ("https://a.test/1", "Теннисистка Соболенко вышла в четвертьфинал", datetime.now(timezone.utc)),
+    ]))
+
+    assert recorded == ["Теннисистка Соболенко вышла в четвертьфинал"], (
+        "отклонённый фильтром заголовок обязан попасть в корпус — "
+        f"записано: {recorded}")
+
+
+def test_the_daily_rollover_resets_the_counter(tmp_path, monkeypatch):
+    """
+    Без переключения суток дневной предел в 5000 строк становится пожизненным:
+    счётчик не обнуляется, и сбор корпуса молча умирает навсегда.
+    """
+    from datetime import datetime, timezone
+
+    from app.services import corpus as corpus_module
+
+    monkeypatch.setattr(corpus_module, "CORPUS_DIR", str(tmp_path))
+    now = datetime.now(timezone.utc)
+
+    # Вчерашний день, счётчик у самого предела.
+    corpus_module._rollover("1999-01-01")
+    corpus_module._records_today = corpus_module.MAX_RECORDS_PER_DAY
+    corpus_module.record("Championat", "https://a.test/1", "Зенит провёл тренировку", now)
+
+    today = now.strftime("%Y-%m-%d")
+    assert corpus_module._current_day == today, "сутки обязаны переключиться"
+    written = (tmp_path / f"auto-{today}.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(written) == 1, (
+        "после смены суток запись обязана пройти: иначе дневной предел "
+        "становится пожизненным и сбор молча умирает навсегда")
+    assert corpus_module._records_today == 1
