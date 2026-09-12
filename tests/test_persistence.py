@@ -32,10 +32,10 @@ class _AlertRecorder:
         self.sent = []
         self.fail = fail
 
-    async def send_alert(self, source, title, url):
+    async def send_alert(self, source, title, url, news_id=None):
         if self.fail:
             raise RuntimeError("telegram недоступен")
-        self.sent.append((source, title, url))
+        self.sent.append((source, title, url, news_id))
 
 
 class _BotRecorder:
@@ -756,3 +756,34 @@ def test_counting_irrelevant_news_changes_nothing(run_with_db):
     doomed, left = run_with_db(scenario)
     assert doomed == 2, "две новости не про Зенит"
     assert left == 3, "подсчёт ничего не удаляет"
+
+
+def test_the_alert_carries_the_news_id(run_with_db, monkeypatch):
+    """
+    Без идентификатора кнопки «важно / не важно» ведут в никуда: обработчик по
+    нему находит новость, чтобы записать оценку владельца.
+
+    Идентификатор появляется только после коммита, а очередь алертов набирается
+    до него — поэтому в очередь кладётся сам объект, а не готовое число.
+    """
+    recorder = _AlertRecorder()
+    monkeypatch.setattr(base_module, "alert_service", recorder)
+
+    async def scenario(maker):
+        # Прогреваем источник: на пустой базе сработает защита холодного старта.
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/0", "Зенит провёл тренировку"),
+        ])
+        recorder.sent.clear()
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Зенит официально подписал контракт с нападающим"),
+        ])
+        async with maker() as session:
+            rows = await session.execute(select(NewsItem))
+            return {i.url: i.id for i in rows.scalars().all()}
+
+    ids = run_with_db(scenario)
+    assert len(recorder.sent) == 1
+    _, _, url, news_id = recorder.sent[0]
+    assert news_id is not None, "алерт обязан нести идентификатор новости"
+    assert news_id == ids[url], "и именно той новости, о которой сообщает"

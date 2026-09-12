@@ -4,7 +4,7 @@ from aiogram.filters import Command
 from app.core.config import settings
 from app.core.constants import get_source_emoji
 from app.services.digest import DigestService, DigestOutcome
-from app.services import relevance
+from app.services import feedback, relevance
 from app.services.scheduler import source_health
 from app.core.database import async_session, NewsItem, DigestHistory
 from sqlalchemy import select, func
@@ -100,6 +100,7 @@ async def build_admin_panel() -> tuple[str, InlineKeyboardMarkup]:
 
     # Молчащий источник по статистике неотличим от затишья в новостях —
     # показываем его отдельно, иначе поломку замечают спустя месяцы.
+    marks = feedback.stats()
     silent = source_health()
     if silent:
         sources_text += "\n⚠️ <b>Молчат:</b>\n" + "".join(
@@ -122,6 +123,8 @@ async def build_admin_panel() -> tuple[str, InlineKeyboardMarkup]:
         f"⏰ <b>Режим:</b> {night_status}\n"
         f"🔔 <b>Порог алерта:</b> {settings.ALERT_MIN_LEVEL} "
         f"(4 строже, 1 мягче)\n"
+        f"🏷 <b>Ваших оценок:</b> {marks['total']} "
+        f"(важных {marks['important']})\n"
     )
     return text, ADMIN_KB
 

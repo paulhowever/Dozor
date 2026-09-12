@@ -161,7 +161,9 @@ class BaseParser(ABC):
                 self.log.info(f"✅ New Zenit news: {title[:60]}...")
 
                 if should_alert and settings.ENABLE_INSTANT_ALERTS and not seeding:
-                    pending_alerts.append((title, normalized_link))
+                    # Сам объект, а не его id: идентификатор появится только
+                    # после коммита, а очередь набирается до него.
+                    pending_alerts.append((item, title, normalized_link))
 
             try:
                 await session.commit()
@@ -171,8 +173,11 @@ class BaseParser(ABC):
                     f"{type(e).__name__}: {e}")
                 return
 
-        for title, url in pending_alerts:
-            await alert_service.send_alert(source, title, url)
+        # Идентификатор нужен кнопкам «важно / не важно»: по нему обработчик
+        # находит новость, чтобы записать оценку владельца. expire_on_commit
+        # выключен, поэтому после коммита id читается без похода в базу.
+        for item, title, url in pending_alerts:
+            await alert_service.send_alert(source, title, url, news_id=item.id)
 
         # Итог цикла интересен, только когда что-то изменилось. «saved=0» шесть
         # раз в минуту — это 8600 строк в сутки, в которых тонет всё остальное.

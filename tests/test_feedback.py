@@ -1,0 +1,171 @@
+"""
+Оценка важности от владельца канала.
+
+Смысл механизма — в app/services/feedback.py: обучать классификатор не на чем,
+потому что размеченных положительных примеров шестнадцать и разметка эта не
+редакционная. Кнопка под алертом это и закрывает.
+"""
+import asyncio
+import json
+from pathlib import Path
+
+import pytest
+
+from app.services import feedback
+from app.services.alerts import AlertService
+
+
+@pytest.fixture
+def feedback_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr(feedback, "FEEDBACK_DIR", tmp_path)
+    return tmp_path
+
+
+def _rows(directory: Path):
+    rows = []
+    for path in sorted(directory.glob("feedback-*.jsonl")):
+        rows += [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    return rows
+
+
+def test_a_mark_is_written(feedback_dir):
+    assert feedback.record("Championat", "https://a.test/1",
+                           "Зенит подписал контракт", True, 42) is True
+    rows = _rows(feedback_dir)
+    assert len(rows) == 1
+    assert rows[0]["important"] is True
+    assert rows[0]["labeled_by"] == 42
+    assert rows[0]["title"] == "Зенит подписал контракт"
+
+
+def test_the_format_matches_the_labelled_corpora(feedback_dir):
+    """
+    scripts/evaluate.py читает размеченные корпуса по полям source/url/title и
+    булевой метке. Формат обязан совпадать, иначе накопленное придётся
+    перекладывать перед каждым замером.
+    """
+    feedback.record("Championat", "https://a.test/1", "Зенит подписал контракт", True, 42)
+    row = _rows(feedback_dir)[0]
+    assert {"source", "url", "title", "important"} <= set(row)
+    assert isinstance(row["important"], bool)
+    assert "relevant" not in row, (
+        "оценка владельца — только про важность; вписывать сюда суждение "
+        "фильтра о релевантности значит выдавать его за мнение владельца"
+    )
+
+
+def test_an_empty_title_is_not_recorded(feedback_dir):
+    assert feedback.record("Championat", "https://a.test/1", "", True, 42) is False
+    assert _rows(feedback_dir) == []
+
+
+def test_a_broken_directory_does_not_raise(tmp_path, monkeypatch):
+    """
+    Сбой записи не должен ломать ответ на нажатие: владелец увидел бы ошибку
+    вместо подтверждения, а причина была бы в файле, к сообщению отношения не
+    имеющем.
+    """
+    busy = tmp_path / "occupied"
+    busy.write_text("не каталог")
+    monkeypatch.setattr(feedback, "FEEDBACK_DIR", busy)
+    assert feedback.record("Championat", "https://a.test/1", "Зенит", True, 42) is False
+
+
+def test_stats_counts_marks(feedback_dir):
+    feedback.record("Championat", "https://a.test/1", "Зенит подписал контракт", True, 42)
+    feedback.record("Championat", "https://a.test/2", "Зенит провёл тренировку", False, 42)
+    feedback.record("Championat", "https://a.test/3", "Зенит объявил о травме", True, 42)
+    assert feedback.stats() == {"total": 3, "important": 2}
+
+
+def test_stats_on_an_empty_directory(feedback_dir):
+    assert feedback.stats() == {"total": 0, "important": 0}
+
+
+# ---------- клавиатура под алертом ----------
+
+def test_alert_keyboard_carries_the_news_id():
+    kb = AlertService.feedback_keyboard(176)
+    data = [b.callback_data for row in kb.inline_keyboard for b in row]
+    assert data == ["fb:1:176", "fb:0:176"]
+    for d in data:
+        assert len(d.encode()) <= 64, "Telegram обрезает callback_data на 64 байтах"
+
+
+def test_alert_without_an_id_has_no_keyboard(monkeypatch):
+    """
+    Алерт может уйти и без идентификатора — тогда кнопок быть не должно, а не
+    кнопки, ведущие в никуда.
+    """
+    import app.services.alerts as alerts_module
+
+    sent = {}
+
+    class _Bot:
+        async def send_message(self, chat_id, text, **kwargs):
+            sent.update(kwargs)
+
+    monkeypatch.setattr(alerts_module, "bot", _Bot())
+    asyncio.run(alerts_module.AlertService().send_alert(
+        "Championat", "Зенит подписал контракт", "https://a.test/1"))
+    assert sent.get("reply_markup") is None
+
+
+def test_alert_with_an_id_gets_the_keyboard(monkeypatch):
+    import app.services.alerts as alerts_module
+
+    sent = {}
+
+    class _Bot:
+        async def send_message(self, chat_id, text, **kwargs):
+            sent.update(kwargs)
+
+    monkeypatch.setattr(alerts_module, "bot", _Bot())
+    asyncio.run(alerts_module.AlertService().send_alert(
+        "Championat", "Зенит подписал контракт", "https://a.test/1", news_id=7))
+    kb = sent.get("reply_markup")
+    assert kb is not None
+    assert [b.callback_data for row in kb.inline_keyboard for b in row] == ["fb:1:7", "fb:0:7"]
+
+
+# ---------- права на нажатие ----------
+
+class _Callback:
+    """Минимальный двойник CallbackQuery: нужны только data и from_user."""
+
+    def __init__(self, data, user_id):
+        self.data = data
+        self.from_user = type("U", (), {"id": user_id})()
+        self.message = None
+        self.answers = []
+
+    async def answer(self, text="", show_alert=False):
+        self.answers.append(text)
+
+
+def test_a_stranger_cannot_label(feedback_dir, monkeypatch):
+    """
+    Канал закрытый, но клавиатура путешествует вместе с сообщением. Если канал
+    когда-нибудь откроют, оценка постороннего попадёт в обучающую выборку и
+    отравит её молча.
+    """
+    from app.bot.handlers import admin as admin_module
+    from app.bot.handlers import feedback as handler
+
+    # ADMIN_IDS — вычисляемое свойство поверх строки из .env, подменяем её.
+    monkeypatch.setattr(admin_module.settings, "ADMIN_IDS_STR", "42")
+    cb = _Callback("fb:1:1", user_id=999)
+    asyncio.run(handler.cb_feedback(cb))
+
+    assert _rows(feedback_dir) == [], "оценка постороннего не должна записываться"
+    assert any("прав" in a for a in cb.answers), "и ему надо об этом сказать"
+
+
+def test_a_malformed_button_is_rejected(feedback_dir, monkeypatch):
+    from app.bot.handlers import admin as admin_module
+    from app.bot.handlers import feedback as handler
+
+    monkeypatch.setattr(admin_module.settings, "ADMIN_IDS_STR", "42")
+    cb = _Callback("fb:мусор", user_id=42)
+    asyncio.run(handler.cb_feedback(cb))
+    assert _rows(feedback_dir) == []

@@ -3,6 +3,7 @@ Alert Service - Sends instant alerts for important Zenit news.
 Uses RelevanceService for scoring logic.
 """
 import logging
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from app.core.config import settings
 from app.core.loader import bot
 from app.services import importance
@@ -13,7 +14,22 @@ class AlertService:
     def __init__(self):
         self.log = logging.getLogger("AlertService")
 
-    async def send_alert(self, source: str, title: str, url: str):
+    @staticmethod
+    def feedback_keyboard(news_id: int) -> InlineKeyboardMarkup:
+        """
+        Кнопки «важно / не важно» под алертом.
+
+        Канал закрытый — в нём бот, владелец и администратор, — поэтому
+        клавиатура идёт прямо в канал. Нажатие всё равно проверяется по
+        ADMIN_IDS: клавиатура путешествует вместе с сообщением, и доверять ей
+        самой нельзя.
+        """
+        return InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="✅ Важно", callback_data=f"fb:1:{news_id}"),
+            InlineKeyboardButton(text="❌ Не важно", callback_data=f"fb:0:{news_id}"),
+        ]])
+
+    async def send_alert(self, source: str, title: str, url: str, news_id: int = None):
         """Send instant alert to channel"""
         score, _ = importance.score(title)
         
@@ -37,6 +53,7 @@ class AlertService:
             await bot.send_message(
                 chat_id=settings.TELEGRAM_CHANNEL,
                 text=text,
+                reply_markup=self.feedback_keyboard(news_id) if news_id else None,
                 disable_web_page_preview=False
             )
             self.log.info(f"🔥 Alert sent: {title[:50]}...")

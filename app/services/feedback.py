@@ -1,0 +1,75 @@
+"""
+Оценка важности от владельца канала.
+
+Замер 11 сентября показал, что важность правилами решена плохо: F1 0.638 при
+подогнанном словаре. Обучить классификатор (P-17) не на чем — размеченных
+положительных примеров шестнадцать, и это не редакционная разметка, тогда как важность
+редакционна и судить о ней должен владелец.
+
+Кнопка под мгновенным алертом закрывает ровно это: каждое нажатие — строка
+обучающей выборки, размеченная тем, чьё мнение и есть истина.
+
+Формат совпадает с размеченными корпусами, так что scripts/evaluate.py читает
+эти файлы без переделки. Поля `relevant` здесь нет намеренно: алерт уже прошёл
+фильтр релевантности, а кнопка отвечает только на вопрос о важности — записывать
+суждение фильтра как мнение владельца было бы подлогом.
+"""
+import json
+import logging
+from datetime import datetime, timezone
+from pathlib import Path
+
+from app.core.config import settings
+
+log = logging.getLogger("Feedback")
+
+FEEDBACK_DIR = Path(settings.DATA_DIR) / "corpus"
+
+
+def _path(day: str) -> Path:
+    return FEEDBACK_DIR / f"feedback-{day}.jsonl"
+
+
+def record(source: str, url: str, title: str, important: bool, user_id: int) -> bool:
+    """
+    Записать оценку. Возвращает True, если записана.
+
+    Никогда не бросает: сбой записи не должен ломать ответ на нажатие кнопки —
+    иначе владелец увидит ошибку вместо подтверждения, а причина будет в файле,
+    к отправке сообщения отношения не имеющем.
+    """
+    if not url or not title:
+        return False
+    try:
+        day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        FEEDBACK_DIR.mkdir(parents=True, exist_ok=True)
+        row = {
+            "source": source,
+            "url": url,
+            "title": title,
+            "important": important,
+            "labeled_by": user_id,
+            "labeled_at": datetime.now(timezone.utc).isoformat(),
+        }
+        with _path(day).open("a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        return True
+    except Exception as e:
+        log.error(f"Failed to record feedback: {type(e).__name__}: {e}")
+        return False
+
+
+def stats() -> dict:
+    """Сколько оценок накоплено. Показывается в панели администратора."""
+    total = important = 0
+    try:
+        for path in sorted(FEEDBACK_DIR.glob("feedback-*.jsonl")):
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                total += 1
+                if json.loads(line).get("important"):
+                    important += 1
+    except Exception as e:
+        log.error(f"Failed to read feedback: {type(e).__name__}: {e}")
+    return {"total": total, "important": important}
