@@ -57,6 +57,29 @@ class DigestService:
     # SQL, поэтому строки всё равно надо поднимать — но не все сразу.
     CLEANUP_BATCH = 500
 
+    async def count_irrelevant_news(self) -> int:
+        """
+        Сколько строк удалит чистка. Ничего не меняет.
+
+        Нужен админке: спрашивать «удалить N новостей?» без числа бессмысленно,
+        а узнать его иначе, чем перебрав таблицу, нельзя — релевантность
+        считается в Python, а не в SQL. Идём теми же страницами.
+        """
+        doomed = 0
+        last_id = 0
+        while True:
+            async with async_session() as session:
+                stmt = (select(NewsItem.id, NewsItem.title)
+                        .where(NewsItem.id > last_id)
+                        .order_by(NewsItem.id)
+                        .limit(self.CLEANUP_BATCH))
+                rows = (await session.execute(stmt)).all()
+            if not rows:
+                return doomed
+            last_id = rows[-1][0]
+            doomed += sum(1 for _, title in rows
+                          if not relevance.is_zenit_relevant(title))
+
     async def cleanup_irrelevant_news(self):
         """
         Удалить из базы всё, что не про «Зенит».

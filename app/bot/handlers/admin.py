@@ -9,7 +9,12 @@ from app.services.scheduler import source_health
 from app.core.database import async_session, NewsItem, DigestHistory
 from sqlalchemy import select, func
 import time
+import pytz
 from datetime import datetime
+
+# Часовой пояс канала. Всё, что панель показывает человеку, считается в нём:
+# на сервере часы хоста почти наверняка в UTC.
+TZ = pytz.timezone(settings.TZ)
 
 router = Router()
 
@@ -49,12 +54,30 @@ async def build_admin_panel() -> tuple[str, InlineKeyboardMarkup]:
         last_digest_row = await session.scalar(
             select(DigestHistory).order_by(DigestHistory.dt_created.desc()).limit(1)
         )
-        pending_all = await session.scalar(select(func.count(NewsItem.id)).where(NewsItem.in_digest == False))
-        pending_stmt = select(NewsItem).where(NewsItem.in_digest == False)
-        pending_result = await session.execute(pending_stmt)
-        pending_items = pending_result.scalars().all()
+        # «В очереди» считаем по окну дайджеста. Раньше брались все строки с
+        # in_digest = 0, и панель показывала 44 там, где в канал уходила одна:
+        # хвосты старше окна не отправятся никогда, но в счётчике сидели.
+        cutoff = time.time() - DigestService.WINDOW_HOURS * 3600
+        in_window = select(NewsItem).where(
+            NewsItem.in_digest == False,
+            NewsItem.dt_detect_utc > cutoff,
+        )
+        pending_all = await session.scalar(
+            select(func.count()).select_from(in_window.subquery())
+        )
+        stale = await session.scalar(
+            select(func.count(NewsItem.id)).where(
+                NewsItem.in_digest == False,
+                NewsItem.dt_detect_utc <= cutoff,
+            )
+        )
+        # Релевантность считается в Python, поэтому строки надо поднять — но
+        # только те, что в окне, а не всю очередь.
+        pending_items = (await session.execute(in_window)).scalars().all()
         pending_zenit = sum(1 for item in pending_items if relevance.is_zenit_relevant(item.title))
-        today_start = datetime.now().replace(hour=0, minute=0, second=0).timestamp()
+        # Сутки — по настроенному часовому поясу, а не по часам хоста. На
+        # сервере хост почти наверняка в UTC, и «сегодня» уехало бы на три часа.
+        today_start = datetime.now(TZ).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
         news_today = await session.scalar(
             select(func.count(NewsItem.id)).where(NewsItem.dt_detect_utc > today_start)
         )
@@ -64,7 +87,8 @@ async def build_admin_panel() -> tuple[str, InlineKeyboardMarkup]:
 
     last_digest_time = "Никогда"
     if last_digest_row:
-        last_digest_time = time.strftime("%d.%m.%Y %H:%M", time.localtime(last_digest_row.dt_created))
+        last_digest_time = datetime.fromtimestamp(
+            last_digest_row.dt_created, TZ).strftime("%d.%m.%Y %H:%M")
     night_status = "🌙 Ночной режим" if digest_service.is_night_mode() else "☀️ Дневной режим"
     sources_text = "".join(
         f"  {get_source_emoji(source)} {source}: {count}\n"
@@ -86,11 +110,15 @@ async def build_admin_panel() -> tuple[str, InlineKeyboardMarkup]:
         f"• Новостей сегодня: {news_today}\n"
         f"• Дайджестов отправлено: {total_digests}\n"
         f"• Последний дайджест: {last_digest_time}\n\n"
-        f"📬 <b>Ожидают отправки:</b>\n"
-        f"• Всего в очереди: {pending_all}\n"
-        f"• Релевантных Зениту: {pending_zenit}\n\n"
+        f"📬 <b>Ожидают отправки</b> (окно {DigestService.WINDOW_HOURS} ч):\n"
+        f"• В очереди: {pending_all}\n"
+        f"• Релевантных Зениту: {pending_zenit}\n"
+        + (f"• Протухло вне окна: {stale} — не уйдут никогда\n" if stale else "")
+        + "\n"
         f"📡 <b>Источники:</b>\n{sources_text}\n"
         f"⏰ <b>Режим:</b> {night_status}\n"
+        f"🔔 <b>Порог алерта:</b> {settings.ALERT_MIN_LEVEL} "
+        f"(4 строже, 1 мягче)\n"
     )
     return text, ADMIN_KB
 
@@ -152,11 +180,68 @@ async def cb_force_digest(callback: CallbackQuery):
 
 @router.callback_query(F.data == "admin_cleanup")
 async def cb_cleanup(callback: CallbackQuery):
+    """
+    Первое нажатие только спрашивает.
+
+    Кнопка удаляет строки безвозвратно, а стояла в одном ряду с безобидным
+    «Обновить статистику» — промах пальцем стоил бы базы. Сколько именно
+    удалится, считаем заранее и показываем.
+    """
+    if await deny_if_not_admin(callback):
+        return
+    await callback.answer()
+
+    msg = callback.message
+    if not msg:
+        return
+
+    try:
+        doomed = await DigestService().count_irrelevant_news()
+    except Exception as e:
+        await msg.answer(f"⚠️ Не удалось посчитать: {type(e).__name__}")
+        return
+
+    if not doomed:
+        await msg.answer("✨ Нерелевантных новостей нет — чистить нечего.")
+        return
+
+    await msg.answer(
+        f"🧹 Удалить <b>{doomed}</b> нерелевантных новостей? Это необратимо.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="Да, удалить", callback_data="admin_cleanup_go"),
+            InlineKeyboardButton(text="Отмена", callback_data="admin_cleanup_no"),
+        ]]),
+    )
+
+
+@router.callback_query(F.data == "admin_cleanup_no")
+async def cb_cleanup_cancel(callback: CallbackQuery):
+    if await deny_if_not_admin(callback):
+        return
+    await callback.answer("Отменено")
+    if callback.message:
+        await callback.message.edit_text("Очистка отменена.")
+
+
+@router.callback_query(F.data == "admin_cleanup_go")
+async def cb_cleanup_confirmed(callback: CallbackQuery):
     if await deny_if_not_admin(callback):
         return
     await callback.answer("Очищаю...")
-    service = DigestService()
-    deleted = await service.cleanup_irrelevant_news()
+
     msg = callback.message
-    if msg:
-        await msg.answer(f"🧹 Удалено {deleted} нерелевантных новостей")
+    if not msg:
+        return
+
+    # Без этого сбой на середине оставлял админа с одним лишь «Очищаю…»:
+    # часть страниц уже удалена, а сколько именно — не сказано нигде.
+    try:
+        deleted = await DigestService().cleanup_irrelevant_news()
+    except Exception as e:
+        await msg.answer(
+            f"⚠️ Очистка прервалась: {type(e).__name__}. Удалённое уже удалено, "
+            f"остальное осталось. Подробности в логе."
+        )
+        return
+
+    await msg.answer(f"🧹 Удалено {deleted} нерелевантных новостей")

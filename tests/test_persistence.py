@@ -659,3 +659,68 @@ def test_irrelevant_items_are_retired_not_sent(run_with_db, monkeypatch):
     items = run_with_db(scenario)
     assert bot.messages == [], "нерелевантное в канал не уходит"
     assert all(i.in_digest for i in items), "но и перебирать его больше не нужно"
+
+
+# ---------- админка ----------
+
+def test_panel_counts_the_queue_by_the_digest_window(run_with_db, monkeypatch):
+    """
+    Панель показывала все строки с in_digest = 0, включая хвосты старше окна:
+    «В очереди: 44» там, где в канал уходила одна. Протухшие не отправятся
+    никогда, и смешивать их с очередью — врать оператору.
+    """
+    from app.bot.handlers import admin as admin_module
+    monkeypatch.setattr(admin_module, "async_session", None, raising=False)
+
+    async def scenario(maker):
+        monkeypatch.setattr(admin_module, "async_session", maker)
+        now = datetime.now(timezone.utc).timestamp()
+        async with maker() as session:
+            session.add(NewsItem(url="https://a.test/fresh", source="Championat",
+                                 title="Зенит подписал контракт с нападающим",
+                                 dt_pub_utc=now, dt_detect_utc=now))
+            for i in range(3):
+                old = now - 13 * 3600
+                session.add(NewsItem(url=f"https://a.test/stale{i}", source="Championat",
+                                     title="Зенит объявил о травме Вендела",
+                                     dt_pub_utc=old, dt_detect_utc=old))
+            await session.commit()
+        return (await admin_module.build_admin_panel())[0]
+
+    text = run_with_db(scenario)
+    assert "В очереди: 1" in text, "в очереди только то, что попадёт в дайджест"
+    assert "Протухло вне окна: 3" in text, "протухшие показываются отдельно"
+
+
+def test_panel_uses_the_configured_timezone(run_with_db, monkeypatch):
+    """
+    «Новостей сегодня» и «Последний дайджест» считались по часам хоста. На
+    сервере это UTC, и обе цифры уехали бы на три часа относительно канала.
+    """
+    import inspect
+    from app.bot.handlers import admin as admin_module
+
+    assert admin_module.TZ.zone == digest_module.settings.TZ, \
+        "панель обязана считать в часовом поясе канала, а не хоста"
+
+    source = inspect.getsource(admin_module.build_admin_panel)
+    assert "datetime.now(TZ)" in source, "«сегодня» считается по часам хоста"
+    assert "time.localtime" not in source, "время последнего дайджеста — по часам хоста"
+
+
+def test_counting_irrelevant_news_changes_nothing(run_with_db):
+    """Подсчёт для подтверждения не должен ничего удалять."""
+    async def scenario(maker):
+        async with maker() as session:
+            for i, title in enumerate(["Зенит подписал контракт",
+                                       "Теннисистка вышла в четвертьфинал",
+                                       "Соболенко вышла в полуфинал US Open"]):
+                session.add(NewsItem(url=f"https://a.test/{i}", source="X", title=title,
+                                     dt_pub_utc=datetime.now(timezone.utc).timestamp()))
+            await session.commit()
+        doomed = await digest_module.DigestService().count_irrelevant_news()
+        return doomed, len(await _titles(maker))
+
+    doomed, left = run_with_db(scenario)
+    assert doomed == 2, "две новости не про Зенит"
+    assert left == 3, "подсчёт ничего не удаляет"
