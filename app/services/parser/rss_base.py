@@ -29,10 +29,6 @@ class RssParser(BaseParser):
     # recent head is processed. Feeds are ordered newest first.
     MAX_ENTRIES = 60
 
-    HEADERS = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-    }
-
     async def poll(self):
         items = []
         async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:

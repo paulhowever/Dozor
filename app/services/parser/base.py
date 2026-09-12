@@ -26,6 +26,20 @@ class BaseParser(ABC):
     # Origin used to expand site-relative hrefs; set by HTML parsers.
     BASE_URL: str = ""
 
+    # Все источники ходят под одним User-Agent: строка была скопирована в трёх
+    # парсерах, и разойтись ей ничто не мешало. HTML-парсеры добавляют к этому
+    # Accept и Accept-Language через HTML_HEADERS.
+    USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+
+    HEADERS = {"User-Agent": USER_AGENT}
+
+    # Листинги отдают HTML; RSS-лентам эти заголовки не нужны.
+    HTML_HEADERS = {
+        "User-Agent": USER_AGENT,
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
+    }
+
     def __init__(self):
         self.log = logging.getLogger(self.__class__.__name__)
 

@@ -13,8 +13,6 @@ class Settings(BaseSettings):
     X_BEARER: str | None = None
     ACCOUNTS_X_STR: str = Field("", validation_alias="ACCOUNTS_X")
     X_KEYWORDS_STR: str = Field("", validation_alias="X_KEYWORDS")
-    X_REQUIRE_ZENIT: bool = True
-    X_LINK_MODE: str = "pretty"
     X_INTERVAL: int = 900
 
     @property

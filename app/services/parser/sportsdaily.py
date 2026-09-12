@@ -25,12 +25,6 @@ class SportsdailyParser(BaseParser):
         "https://www.sportsdaily.ru/news/",
     ]
 
-    HEADERS = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "ru-RU,ru;q=0.9,en;q=0.8",
-    }
-
     # Карточка статьи и узел с её временем. Вынесены в константы, потому что
     # используются и при обходе листинга, и при проверке «одна ли карточка в
     # контейнере» — расхождение между этими местами дало бы чужие даты.
@@ -107,7 +101,7 @@ class SportsdailyParser(BaseParser):
         async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
             for url in self.URLS:
                 try:
-                    r = await client.get(url, headers=self.HEADERS)
+                    r = await client.get(url, headers=self.HTML_HEADERS)
                     r.raise_for_status()
 
                     html = HTMLParser(r.text)
