@@ -39,30 +39,39 @@ def load(paths):
 
 
 def score(rows, label_key, predict):
-    """Считаем по размеченным строкам; неразмеченные пропускаем."""
+    """
+    Считаем по размеченным строкам; неразмеченные пропускаем.
+
+    У строки может стоять `weight` — сколько строк корпуса она представляет.
+    Так размечают расслоённую выборку: редкий класс берут целиком, частый —
+    долей, и без веса метрика окажется смещённой в пользу редкого. Без поля
+    вес равен единице, то есть сплошная разметка считается как раньше.
+    """
     labeled = [r for r in rows if isinstance(r.get(label_key), bool)]
-    tp = fp = fn = tn = 0
+    tp = fp = fn = tn = 0.0
     errors = {"fp": [], "fn": []}
 
     for r in labeled:
         truth = r[label_key]
         guess = predict(r["title"])
+        w = float(r.get("weight", 1.0))
         if guess and truth:
-            tp += 1
+            tp += w
         elif guess and not truth:
-            fp += 1
+            fp += w
             errors["fp"].append(r)
         elif not guess and truth:
-            fn += 1
+            fn += w
             errors["fn"].append(r)
         else:
-            tn += 1
+            tn += w
 
     precision = tp / (tp + fp) if tp + fp else 0.0
     recall = tp / (tp + fn) if tp + fn else 0.0
     f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
     return {
         "labeled": len(labeled), "positives": tp + fn,
+        "weighted": any(r.get("weight", 1.0) != 1.0 for r in labeled),
         "tp": tp, "fp": fp, "fn": fn, "tn": tn,
         "precision": precision, "recall": recall, "f1": f1,
         "errors": errors,
@@ -74,9 +83,16 @@ def report(name, s, show_errors):
     if not s["labeled"]:
         print("  нет размеченных строк — проставьте метки в корпусе")
         return
-    print(f"  размечено: {s['labeled']}  (положительных: {s['positives']})")
-    print(f"  TP {s['tp']}   FP {s['fp']}   FN {s['fn']}   TN {s['tn']}")
-    print(f"  precision {s['precision']:.3f}   recall {s['recall']:.3f}   F1 {s['f1']:.3f}")
+    weighted = " (с весами страт)" if s["weighted"] else ""
+    print(f"  размечено: {s['labeled']}  (положительных: {s['positives']:.0f}){weighted}")
+    print(f"  TP {s['tp']:.0f}   FP {s['fp']:.0f}   FN {s['fn']:.0f}   TN {s['tn']:.0f}")
+    if not s["positives"]:
+        # Ноль положительных — метрика не определена, а не равна нулю. Печатать
+        # «F1 0.000» здесь значит соврать: делить не на что.
+        print("  положительных в выборке нет — precision/recall/F1 не определены")
+        print(f"  можно сказать одно: ложных срабатываний {s['fp']:.0f}")
+    else:
+        print(f"  precision {s['precision']:.3f}   recall {s['recall']:.3f}   F1 {s['f1']:.3f}")
 
     for kind, title in (("fp", "Ложные срабатывания (лишнее пропустили)"),
                         ("fn", "Пропуски (нужное отбросили)")):
