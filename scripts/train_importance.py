@@ -15,7 +15,6 @@
 прекрасные метрики на своей же выборке и разваливается на живом потоке.
 """
 import argparse
-import glob
 import json
 import math
 import os
@@ -27,7 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("BOT_TOKEN", "123456789:AAEtrainImportancePlaceholderXXXX")
 os.environ.setdefault("TELEGRAM_CHANNEL", "@placeholder")
 
-from app.services import importance, relevance  # noqa: E402
+from app.services import corpus, importance, relevance  # noqa: E402
 
 # Минимумы, ниже которых обучение бессмысленно. Определены в сервисе — панель
 # показывает по ним прогресс разметки, и двух источников правды быть не должно.
@@ -40,15 +39,15 @@ L2 = 0.01
 
 
 def load(patterns):
-    rows = []
-    for pattern in patterns:
-        for path in sorted(glob.glob(pattern)) or [pattern]:
-            with open(path, encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if line:
-                        rows.append(json.loads(line))
-    return [r for r in rows if isinstance(r.get("important"), bool)]
+    """
+    Одна новость — один голос, последняя оценка побеждает.
+
+    Свой обход файлов давал новости, оценённой и под алертом, и под дайджестом,
+    два-три голоса при обучении. Перекос не случайный: лишний вес получали
+    именно важные — класс, который модель и должна научиться отличать.
+    """
+    return [r for r in corpus.load_labelled(patterns)
+            if isinstance(r.get("important"), bool)]
 
 
 def train(rows, seed=0):

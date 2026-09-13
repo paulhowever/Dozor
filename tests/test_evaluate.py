@@ -68,3 +68,29 @@ def test_an_undefined_metric_is_not_reported_as_zero():
     rows = [{"title": "Погода в Москве", "important": False, "weight": 1.0}]
     result = evaluate.score(rows, "important", evaluate.alerts_as_the_bot_sends_them)
     assert result["tp"] + result["fn"] == 0
+
+
+def test_the_measurement_counts_one_vote_per_news(tmp_path):
+    """
+    Скрипт замера читал журнал оценок сырым, и заголовок входил в метрику
+    столько раз, сколько раз по нему нажали. Важная новость получает две
+    кнопки — под алертом и под блоком «Главное», — так что перекос доставался
+    ровно важным: на боевых данных 41 строка против 26 новостей.
+    """
+    import json
+
+    path = tmp_path / "feedback-2026-09-12.jsonl"
+    path.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in [
+        {"url": "https://a.test/1", "title": OURS, "important": True},
+        {"url": "https://a.test/1", "title": OURS, "important": True},
+        {"url": "https://a.test/1", "title": OURS, "important": True},
+        {"url": "https://a.test/2", "title": "Погода в Москве", "important": False},
+    ]) + "\n", encoding="utf-8")
+
+    rows = evaluate.load([str(path)])
+    assert len(rows) == 2, f"одна новость — один голос, а загружено {len(rows)}"
+
+    # И то же на уровне метрики: тройной вес у единственного важного заголовка
+    # поднял бы recall на ровном месте.
+    result = evaluate.score(rows, "important", evaluate.alerts_as_the_bot_sends_them)
+    assert result["tp"] == 1.0, f"важный заголовок обязан войти один раз, вошёл {result['tp']}"

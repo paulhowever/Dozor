@@ -177,3 +177,69 @@ def test_the_daily_rollover_resets_the_counter(tmp_path, monkeypatch):
         "после смены суток запись обязана пройти: иначе дневной предел "
         "становится пожизненным и сбор молча умирает навсегда")
     assert corpus_module._records_today == 1
+
+
+# ---------- чтение размеченных выборок ----------
+
+def test_one_news_item_is_one_vote(tmp_path):
+    """
+    Важная новость штатно получает две кнопки: под мгновенным алертом и под
+    блоком «Главное» в дайджесте. Владелец жмёт обе — и в журнале появляются
+    две строки на один заголовок.
+
+    Для панели это уже схлопывается, а замер и обучение читали журнал сырым:
+    на боевых данных 41 строка против 26 новостей, причём тройной вес получали
+    ровно те, что попали и в алерт, и в блок. То есть выборка раздувалась в
+    сторону класса, который и надо научиться отличать.
+    """
+    import json as _json
+
+    from app.services import corpus as corpus_module
+
+    path = tmp_path / "feedback-2026-09-12.jsonl"
+    path.write_text("\n".join(_json.dumps(r, ensure_ascii=False) for r in [
+        {"url": "https://a.test/1", "title": "Первая", "important": True,
+         "labeled_at": "2026-09-12T10:00:00+00:00"},
+        {"url": "https://a.test/1", "title": "Первая", "important": True,
+         "labeled_at": "2026-09-12T11:00:00+00:00"},
+        {"url": "https://a.test/2", "title": "Вторая", "important": False,
+         "labeled_at": "2026-09-12T10:30:00+00:00"},
+    ]) + "\n", encoding="utf-8")
+
+    rows = corpus_module.load_labelled([str(path)])
+    assert len(rows) == 2, f"одна новость — один голос, а получено {len(rows)}"
+    assert {r["url"] for r in rows} == {"https://a.test/1", "https://a.test/2"}
+
+
+def test_the_last_verdict_wins(tmp_path):
+    """Владелец вправе передумать: в выборку идёт последняя оценка, не первая."""
+    import json as _json
+
+    from app.services import corpus as corpus_module
+
+    path = tmp_path / "feedback-2026-09-12.jsonl"
+    path.write_text("\n".join(_json.dumps(r, ensure_ascii=False) for r in [
+        {"url": "https://a.test/1", "title": "Новость", "important": True,
+         "labeled_at": "2026-09-12T10:00:00+00:00"},
+        {"url": "https://a.test/1", "title": "Новость", "important": False,
+         "labeled_at": "2026-09-12T12:00:00+00:00"},
+    ]) + "\n", encoding="utf-8")
+
+    rows = corpus_module.load_labelled([str(path)])
+    assert len(rows) == 1
+    assert rows[0]["important"] is False, "победить должна последняя оценка"
+
+
+def test_rows_without_a_url_survive(tmp_path):
+    """Ключ схлопывания — ссылка; у строк без неё ключ был бы общий."""
+    import json as _json
+
+    from app.services import corpus as corpus_module
+
+    path = tmp_path / "labeled-2026-09-12.jsonl"
+    path.write_text("\n".join(_json.dumps(r, ensure_ascii=False) for r in [
+        {"title": "Раз", "important": True},
+        {"title": "Два", "important": False},
+    ]) + "\n", encoding="utf-8")
+
+    assert len(corpus_module.load_labelled([str(path)])) == 2

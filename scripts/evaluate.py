@@ -13,8 +13,6 @@
 также сами ошибки — по ним видно, что чинить.
 """
 import argparse
-import glob
-import json
 import os
 import sys
 
@@ -23,7 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("BOT_TOKEN", "123456789:AAEevaluatePlaceholderTokenXXXXXXX")
 os.environ.setdefault("TELEGRAM_CHANNEL", "@placeholder")
 
-from app.services import relevance, importance  # noqa: E402
+from app.services import corpus, relevance, importance  # noqa: E402
 
 
 def alerts_as_the_bot_sends_them(title: str) -> bool:
@@ -43,15 +41,16 @@ def alerts_as_the_bot_sends_them(title: str) -> bool:
 
 
 def load(paths):
-    rows = []
-    for pattern in paths:
-        for path in sorted(glob.glob(pattern)) or [pattern]:
-            with open(path, encoding="utf-8") as f:
-                for line in f:
-                    line = line.strip()
-                    if line:
-                        rows.append(json.loads(line))
-    return rows
+    """
+    Читаем через общий загрузчик: одна новость — один голос.
+
+    Раньше здесь был свой обход файлов, и журнал оценок владельца читался
+    сырым. Важная новость получает две кнопки — под алертом и под блоком
+    «Главное», — и на боевых данных это давало 41 строку против 26 новостей.
+    Заголовок входил в метрику по нескольку раз, причём перекос доставался
+    ровно важным.
+    """
+    return corpus.load_labelled(paths)
 
 
 def score(rows, label_key, predict):
