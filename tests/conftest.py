@@ -160,6 +160,44 @@ def _no_network(monkeypatch):
             monkeypatch.setattr(module, "bot", stub, raising=False)
 
 
+class _NoRealDB:
+    """
+    Двойник фабрики сессий, который громко падает вместо похода в боевую базу.
+
+    Тот же класс, что и поход в сеть, и найден он тем же способом. Подмена
+    `async_session` жила ТОЛЬКО внутри фикстуры `run_with_db`, поэтому тест,
+    её не запросивший, молча работал с `data/zenit.db` владельца. На маке такой
+    тест зелёный — база есть; на чистом клоне в CI он падает с «no such table».
+    Так и было: `test_the_corpus_keeps_what_the_filter_rejects` читал и писал
+    настоящую базу, а CI на чистом checkout был красный.
+
+    Теперь забытая подмена видна сразу и с внятной причиной.
+    """
+
+    def __call__(self, *args, **kwargs):
+        raise AssertionError(
+            "тест обращается к боевой БД: async_session(). Запросите фикстуру "
+            "run_with_db или подмените async_session в самом тесте.")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_db(monkeypatch):
+    """
+    Ни один тест не трогает data/zenit.db.
+
+    Модули импортируют async_session по имени и держат свою ссылку, поэтому
+    подменять надо в каждом — как и с bot. Фикстура `run_with_db` ставит
+    настоящую временную фабрику поверх уже из тела теста, и последний setattr
+    выигрывает.
+    """
+    __import__("app.main")  # подтягивает все модули, держащие ссылку
+
+    stub = _NoRealDB()
+    for module in _app_modules():
+        if hasattr(module, "async_session"):
+            monkeypatch.setattr(module, "async_session", stub, raising=False)
+
+
 @pytest.fixture(autouse=True)
 def _no_writes_to_real_data(tmp_path, monkeypatch):
     """

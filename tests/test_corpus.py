@@ -117,14 +117,17 @@ def test_unreadable_existing_file_does_not_raise(tmp_path):
     corpus.record("Championat", "https://example.com/1", "Зенит подписал контракт")
 
 
-def test_the_corpus_keeps_what_the_filter_rejects(tmp_path, monkeypatch):
+def test_the_corpus_keeps_what_the_filter_rejects(tmp_path, monkeypatch, run_with_db):
     """
     В корпус пишется ВСЁ увиденное, включая отклонённое фильтром. Иначе в
     выборке не будет пропусков и recall посчитать нечем — ровно то, ради чего
     сбор и заведён. Перенос записи за фильтр релевантности молча превращает
     корпус в копию базы.
+
+    `run_with_db` здесь обязателен: `save_items` открывает сессию. Без него
+    тест работал с боевой `data/zenit.db` — зелёный на маке, красный на чистом
+    клоне в CI.
     """
-    import asyncio
     from datetime import datetime, timezone
 
     from app.services import corpus as corpus_module
@@ -144,7 +147,7 @@ def test_the_corpus_keeps_what_the_filter_rejects(tmp_path, monkeypatch):
                         lambda *a, **kw: recorded.append(a[2]))
     monkeypatch.setattr(base_module, "corpus", corpus_module)
 
-    asyncio.run(_Parser().save_items("Championat", [
+    run_with_db(lambda maker: _Parser().save_items("Championat", [
         ("https://a.test/1", "Теннисистка Соболенко вышла в четвертьфинал", datetime.now(timezone.utc)),
     ]))
 
