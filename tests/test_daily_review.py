@@ -268,10 +268,15 @@ def test_a_telegram_failure_leaves_no_phantom_card(run_with_db, monkeypatch):
 
 
 def test_stats_average_the_last_week():
+    """
+    `now` передаётся явно: окно — семь КАЛЕНДАРНЫХ дней от сегодняшнего числа,
+    а даты в выборке прибиты гвоздями. Без аргумента тест покраснел бы сам
+    17 сентября, когда 10-е выпадет из окна, — без единой правки кода.
+    """
     for n, score in enumerate([5, 7, 9], start=10):
         daily_review.record_card(f"2026-09-{n}", n, chat_id=-100, data={"found": 1})
         daily_review.record_score(f"2026-09-{n}", score, user_id=1)
-    summary = daily_review.stats()
+    summary = daily_review.stats(now=MSK.localize(datetime(2026, 9, 12, 23, 0)).timestamp())
     assert summary["total"] == 3
     assert summary["week_avg"] == 7.0
     assert summary["last"]["score"] == 9
