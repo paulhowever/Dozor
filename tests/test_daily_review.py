@@ -370,3 +370,88 @@ def test_a_card_that_was_not_journalled_is_not_reported_as_sent(run_with_db, mon
         return await daily_review.ask()
 
     assert run_with_db(scenario) is False, "провал записи не должен выглядеть успехом"
+
+
+# ---------- когда карточка должна уйти ----------
+#
+# Крон ловит момент, а на спящем маке момента нет: 13 сентября джоба была
+# должна в 22:00:00, процесс получил управление в 22:01:13, и
+# misfire_grace_time в тридцать секунд её снял. Карточка не ушла ни разу за
+# двое суток. Поэтому теперь не «наступило 22:00», а «за какие сутки карточки
+# ещё нет».
+
+def _at(h, m=0, day=12):
+    return MSK.localize(datetime(2026, 9, day, h, m)).timestamp()
+
+
+def test_nothing_is_due_before_the_hour():
+    assert daily_review.due_day(_at(21, 59)) is None
+
+
+def test_today_is_due_after_the_hour():
+    assert daily_review.due_day(_at(22, 0)) == "2026-09-12"
+    assert daily_review.due_day(_at(23, 30)) == "2026-09-12"
+
+
+def test_nothing_is_due_when_the_card_already_went_out():
+    daily_review.record_card("2026-09-12", 1, chat_id=-100, data={"found": 3})
+    assert daily_review.due_day(_at(23, 0)) is None
+
+
+def test_a_missed_evening_is_caught_the_next_morning():
+    """
+    Мак проспал вечер — карточка обязана уйти при первом же пробуждении, а не
+    пропасть. Иначе сутки молча выпадают из журнала, и через месяц пропуск
+    неотличим от «владелец не ответил».
+    """
+    assert daily_review.due_day(_at(9, 0, day=13)) == "2026-09-12"
+
+
+def test_a_long_outage_does_not_spam_old_cards():
+    """
+    После долгого простоя уходит карточка за последние завершённые сутки — и
+    только одна. Вываливать в канал неделю задним числом незачем: оценивать их
+    некому, а лента засорится.
+    """
+    # Бот лежал с 12-го, проснулся утром 15-го. Кандидат ровно один — 14-е.
+    assert daily_review.due_day(_at(9, 0, day=15)) == "2026-09-14"
+    assert daily_review.due_day(_at(9, 0, day=15)) != "2026-09-12"
+
+
+def test_a_card_too_late_to_matter_is_dropped():
+    """
+    Позже полутора суток итог дня уже не спросить: мнение о нём стёрлось, а
+    карточка в канале только путает. Такой день молча выпадает — сознательно.
+    """
+    # 22:00 тринадцатого + 14 часов = полдень четырнадцатого.
+    assert daily_review.due_day(_at(11, 59, day=14)) == "2026-09-13"
+    assert daily_review.due_day(_at(12, 30, day=14)) is None
+
+
+def test_the_late_card_carries_the_right_day(run_with_db, monkeypatch):
+    """Утренняя карточка подводит итог ВЧЕРАШНИХ суток, а не начавшихся."""
+    class _Message:
+        message_id = 777
+        chat = type("C", (), {"id": -100})()
+
+    class _Bot:
+        def __init__(self):
+            self.text = None
+
+        async def send_message(self, **kwargs):
+            self.text = kwargs["text"]
+            return _Message()
+
+    fake = _Bot()
+    monkeypatch.setattr(daily_review, "bot", fake)
+    yesterday = _at(15, 0, day=12)
+
+    async def scenario(maker):
+        async with maker() as session:
+            session.add(_item("https://a.test/1", detected=yesterday, strict=True))
+            await session.commit()
+        return await daily_review.ask(for_date="2026-09-12", now=_at(9, 0, day=13))
+
+    assert run_with_db(scenario) is True
+    assert "12.09" in fake.text, f"карточка должна быть за 12-е, а в тексте: {fake.text[:80]}"
+    assert daily_review._load()[0]["date"] == "2026-09-12"

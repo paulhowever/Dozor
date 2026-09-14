@@ -58,6 +58,38 @@ def day_bounds(now: float | None = None) -> tuple[str, float, float]:
     return moment.strftime("%Y-%m-%d"), start.timestamp(), (start + timedelta(days=1)).timestamp()
 
 
+# Сколько часов после назначенного времени карточка ещё имеет смысл. Мак спит
+# по пятнадцать минут из шестнадцати, и вечер он может проспать целиком —
+# тогда карточка уйдёт утром. Но подводить итог позапрошлого дня уже незачем:
+# оценивать его задним числом некому, а канал засорится.
+MAX_LATE_HOURS = 14
+
+
+def due_day(now: float | None = None) -> str | None:
+    """
+    За какие сутки карточки ещё нет. None — значит слать нечего.
+
+    Крон ловил момент, и на спящем маке момента не было: 13 сентября джоба была
+    должна в 22:00:00, процесс получил управление в 22:01:13, и
+    misfire_grace_time в тридцать секунд её снял. За двое суток карточка не
+    ушла ни разу.
+
+    Проверять надо не «наступило ли 22:00», а «подведены ли итоги». Тогда
+    пропущенный вечер догоняется первым же пробуждением, а не пропадает.
+    """
+    moment = datetime.fromtimestamp(now if now is not None else time.time(), _tz())
+    # Если час ещё не наступил, кандидат — вчерашние сутки: вечер мог быть проспан.
+    day = moment.date() if moment.hour >= settings.DAILY_REVIEW_HOUR \
+        else moment.date() - timedelta(days=1)
+    date = day.strftime("%Y-%m-%d")
+
+    due_at = _tz().localize(datetime(day.year, day.month, day.day,
+                                     settings.DAILY_REVIEW_HOUR))
+    if (moment - due_at).total_seconds() > MAX_LATE_HOURS * 3600:
+        return None
+    return None if find_by_date(date) else date
+
+
 async def counters(start_ts: float, end_ts: float) -> dict:
     """
     Чем сегодня был занят бот. Числа, к которым привязывается оценка.
@@ -259,17 +291,39 @@ def stats(now: float | None = None) -> dict:
     }
 
 
-async def ask() -> bool:
+async def ask_if_due(now: float | None = None) -> bool:
+    """
+    Спросить, если за какие-то сутки итогов ещё нет. Зовётся по интервалу.
+
+    Раньше здесь стоял крон на 22:00, и он ни разу не сработал: мак просыпается
+    на минуту из шестнадцати, и попасть в тридцатисекундное окно допуска ему не
+    удалось ни в один из двух вечеров.
+    """
+    date = due_day(now)
+    if date is None:
+        return False
+    return await ask(for_date=date, now=now)
+
+
+async def ask(for_date: str | None = None, now: float | None = None) -> bool:
     """
     Отправить вечерний вопрос. Возвращает, ушёл ли он.
 
     В пустой день не спрашиваем: если бот пролежал сутки, «как вам новости» —
     не вопрос, а шум, и ответ на него ничего не измерит.
     """
-    date, start_ts, end_ts = day_bounds()
+    if for_date is None:
+        date, start_ts, end_ts = day_bounds(now)
+    else:
+        # Догоняем пропущенный вечер: границы берём у ТЕХ суток, а не у текущих.
+        date = for_date
+        tz = _tz()
+        day = datetime.strptime(for_date, "%Y-%m-%d")
+        start = tz.localize(datetime(day.year, day.month, day.day))
+        start_ts, end_ts = start.timestamp(), (start + timedelta(days=1)).timestamp()
     data = await counters(start_ts, end_ts)
     if data["found"] == 0:
-        log.info(f"Daily review for {date} skipped: nothing was found today")
+        log.info(f"Daily review for {date} skipped: nothing was found that day")
         return False
 
     try:

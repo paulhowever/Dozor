@@ -161,20 +161,19 @@ def setup_scheduler():
     scheduler.add_job(tracked(digest_service.generate_digest), "interval",
                       minutes=settings.DIGEST_WINDOW_MINUTES, id="digest")
 
-    # Вечерний вопрос владельцу. Пропущенный запуск не догоняется: спросить
-    # «как сегодня новости» в три часа ночи — не то же самое, что в десять
-    # вечера, а misfire_grace_time у джоб как раз 30 секунд. Следствие принято
-    # сознательно: если процесс занят в 22:00 дольше этого, за день не будет
-    # ни карточки, ни строки в журнале.
+    # Вечерний вопрос владельцу. Не крон, а проверка состояния по интервалу.
     #
-    # tracked — потому что ask() отправляет сообщение и только потом пишет в
-    # журнал: отмена между этими шагами оставит карточку в канале, на которую
-    # нельзя ответить.
+    # Кроном он не сработал ни разу за двое суток: мак просыпается на минуту из
+    # шестнадцати, 13 сентября джоба была должна в 22:00:00, процесс получил
+    # управление в 22:01:13, и misfire_grace_time в тридцать секунд её снял.
+    # Момент на спящем хосте поймать нельзя — можно только спросить «за какие
+    # сутки итогов ещё нет», и тогда пропущенный вечер догоняется первым же
+    # пробуждением.
     scheduler.add_job(
-        tracked(daily_review.ask),
-        CronTrigger(hour=settings.DAILY_REVIEW_HOUR, minute=0, timezone=settings.TZ),
-        id="daily_review")
-    log.info(f"Daily review scheduled at {settings.DAILY_REVIEW_HOUR}:00 {settings.TZ}")
+        tracked(daily_review.ask_if_due), "interval",
+        minutes=settings.DAILY_REVIEW_CHECK_MINUTES, id="daily_review")
+    log.info(f"Daily review: checking every {settings.DAILY_REVIEW_CHECK_MINUTES} min "
+             f"whether the card for a finished day is still missing")
 
     # Morning digest (cron at 08:00 MSK) - sends accumulated night news.
     # tracked — по той же причине, что и у остальных: утренний выпуск отправляет

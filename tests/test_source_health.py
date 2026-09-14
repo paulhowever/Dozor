@@ -192,7 +192,9 @@ def test_every_cancellable_job_is_tracked():
     class _Collector:
         def add_job(self, func, *args, **kwargs):
             if kwargs.get("id"):
-                registered[kwargs["id"]] = func
+                # Запоминаем и триггер: тип расписания — часть поведения, а не
+                # деталь регистрации.
+                registered[kwargs["id"]] = (func, args[0] if args else None)
 
         def start(self):
             pass
@@ -209,8 +211,41 @@ def test_every_cancellable_job_is_tracked():
 
     # Обёрнутая функция — это замыкание tracked.<locals>.run; необёрнутая
     # сохраняет собственное имя. Различаем по имени, а не по списку в тесте.
-    for job_id, func in sorted(registered.items()):
+    for job_id, (func, _trigger) in sorted(registered.items()):
         assert getattr(func, "__name__", "") == "run", (
             f"джоба {job_id} зарегистрирована без tracked "
             f"(функция {getattr(func, '__name__', func)!r}) — остановка её не дождётся")
     assert settings.DAILY_REVIEW_HOUR  # настройка на месте, иначе джоба не встанет
+
+
+def test_the_daily_review_is_not_scheduled_by_the_clock():
+    """
+    Крон ловит момент, и на спящем маке момента нет: 13 сентября джоба была
+    должна в 22:00:00, процесс получил управление в 22:01:13, и допуск в
+    тридцать секунд её снял. За двое суток карточка не ушла ни разу.
+
+    На таком хосте расписание обязано быть проверкой состояния по интервалу, а
+    не попаданием в минуту.
+    """
+    registered = {}
+
+    class _Collector:
+        def add_job(self, func, *args, **kwargs):
+            if kwargs.get("id"):
+                registered[kwargs["id"]] = (func, args[0] if args else None, kwargs)
+
+        def start(self):
+            pass
+
+    original, scheduler.scheduler = scheduler.scheduler, _Collector()
+    try:
+        scheduler.setup_scheduler()
+    finally:
+        scheduler.scheduler = original
+
+    func, trigger, kwargs = registered["daily_review"]
+    assert trigger == "interval", (
+        f"вечерний опрос зарегистрирован как {trigger!r} — на спящем хосте "
+        f"попадание в минуту не работает, нужна проверка состояния")
+    assert kwargs.get("minutes"), "интервальная джоба без периода"
+    assert getattr(func, "__name__", "") == "run", "и по-прежнему под tracked"
