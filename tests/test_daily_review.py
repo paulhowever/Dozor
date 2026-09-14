@@ -25,6 +25,9 @@ def _journal_in_tmp(tmp_path, monkeypatch):
     monkeypatch.setattr(feedback, "FEEDBACK_DIR", tmp_path)
     monkeypatch.setattr(daily_review, "REVIEW_PATH", tmp_path / "daily-review.jsonl")
     monkeypatch.setattr(settings, "TZ", "Europe/Moscow")
+    # Память о недоставленных карточках живёт в модуле — иначе результат теста
+    # зависит от порядка запуска.
+    monkeypatch.setattr(daily_review, "_undeliverable", set())
 
 
 # ---------- границы суток ----------
@@ -455,3 +458,91 @@ def test_the_late_card_carries_the_right_day(run_with_db, monkeypatch):
     assert run_with_db(scenario) is True
     assert "12.09" in fake.text, f"карточка должна быть за 12-е, а в тексте: {fake.text[:80]}"
     assert daily_review._load()[0]["date"] == "2026-09-12"
+
+
+def test_a_card_that_could_not_be_journalled_is_not_sent_again(run_with_db, monkeypatch):
+    """
+    Провал записи в журнал не должен превращаться в рассылку карточек.
+
+    `due_day` решает «слать ли» по ОТСУТСТВИЮ строки в журнале. Если карточка
+    ушла в канал, а запись не удалась, строки нет — и следующая проверка через
+    двадцать минут отправляет её снова. За окно опоздания в четырнадцать часов
+    это сорок две карточки в канале.
+
+    Тот же класс, что и инвариант про долг по алерту: решение о повторе нельзя
+    принимать по отсутствию записи об успехе, если сама попытка нигде не
+    отмечена.
+    """
+    sent = []
+
+    class _Message:
+        message_id = 777
+        chat = type("C", (), {"id": -100})()
+
+    class _Bot:
+        async def send_message(self, **kwargs):
+            sent.append(kwargs)
+            return _Message()
+
+    monkeypatch.setattr(daily_review, "bot", _Bot())
+    monkeypatch.setattr(daily_review, "record_card", lambda *a, **kw: False)
+
+    evening = _at(22, 30)
+
+    async def scenario(maker):
+        async with maker() as session:
+            session.add(_item("https://a.test/1", detected=_at(15), strict=True))
+            await session.commit()
+        for tick in range(5):
+            await daily_review.ask_if_due(now=evening + tick * 20 * 60)
+
+    run_with_db(scenario)
+
+    assert len(sent) == 1, (
+        f"карточка ушла в канал {len(sent)} раз(а): провал журнала превратился "
+        f"в рассылку")
+
+
+def test_the_catch_up_card_sums_the_day_it_is_about(run_with_db, monkeypatch):
+    """
+    Догоняющая карточка считает счётчики ТЕХ суток, за которые подводит итог.
+
+    Планировщик зовёт только `ask_if_due` — `ask(for_date=...)` в бою не
+    вызывается никем. Шов между ними не был покрыт: мутация
+    `ask(for_date=date, now=now)` → `ask(now=now)` оставляла набор зелёным,
+    и утренняя карточка подводила бы итог трём часам начавшейся ночи вместо
+    прошедшего дня. Предыдущий тест проверяет `ask` напрямую и этого не видит.
+    """
+    class _Message:
+        message_id = 777
+        chat = type("C", (), {"id": -100})()
+
+    class _Bot:
+        def __init__(self):
+            self.text = None
+
+        async def send_message(self, **kwargs):
+            self.text = kwargs["text"]
+            return _Message()
+
+    fake = _Bot()
+    monkeypatch.setattr(daily_review, "bot", fake)
+
+    async def scenario(maker):
+        async with maker() as session:
+            # Три новости во вчерашнем дне и одна в наступивших сутках.
+            for n, moment in enumerate((_at(11, 0, day=12), _at(15, 0, day=12),
+                                        _at(19, 0, day=12), _at(2, 0, day=13))):
+                session.add(_item(f"https://a.test/{n}", detected=moment, strict=True))
+            await session.commit()
+        # Вечер 12-го проспан; первая проверка — утром 13-го.
+        return await daily_review.ask_if_due(now=_at(9, 0, day=13))
+
+    assert run_with_db(scenario) is True, "проспанный вечер должен догоняться утром"
+    assert "12.09" in fake.text, f"карточка должна быть за 12-е, а в тексте: {fake.text[:80]}"
+
+    card = daily_review._load()[0]
+    assert card["date"] == "2026-09-12"
+    assert card["counters"]["found"] == 3, (
+        f"счётчики обязаны накрывать 12-е (три новости), а не начавшуюся ночь: "
+        f"{card['counters']}")

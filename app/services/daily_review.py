@@ -64,6 +64,19 @@ def day_bounds(now: float | None = None) -> tuple[str, float, float]:
 # оценивать его задним числом некому, а канал засорится.
 MAX_LATE_HOURS = 14
 
+# Сутки, чья карточка ДОШЛА до канала, но её не удалось записать в журнал.
+#
+# `due_day` решает «слать ли» по отсутствию строки в журнале, поэтому без этой
+# памяти провал записи превращался в рассылку: карточка уходила заново каждые
+# двадцать минут всё окно опоздания — до сорока двух штук в канале. Тот же
+# класс, что инвариант про долг по алерту: нельзя решать о повторе по
+# отсутствию записи об успехе, если сама попытка нигде не отмечена.
+#
+# Память процесса, не файл: рестарт её обнуляет, и карточка уйдёт ещё раз. Одна
+# лишняя после перезапуска лучше, чем ни одной из-за строки в файле, которую
+# некому вычистить.
+_undeliverable: set[str] = set()
+
 
 def due_day(now: float | None = None) -> str | None:
     """
@@ -86,6 +99,8 @@ def due_day(now: float | None = None) -> str | None:
     due_at = _tz().localize(datetime(day.year, day.month, day.day,
                                      settings.DAILY_REVIEW_HOUR))
     if (moment - due_at).total_seconds() > MAX_LATE_HOURS * 3600:
+        return None
+    if date in _undeliverable:
         return None
     return None if find_by_date(date) else date
 
@@ -342,8 +357,11 @@ async def ask(for_date: str | None = None, now: float | None = None) -> bool:
     # комментарием молча уходит в никуда.
     chat_id = getattr(getattr(message, "chat", None), "id", None)
     if not record_card(date, message.message_id, chat_id, data):
+        # Карточка уже в канале. Больше её за эти сутки не предлагать: строки в
+        # журнале нет, и без отметки due_day слал бы её снова каждую проверку.
+        _undeliverable.add(date)
         log.error(f"Daily review for {date} reached the channel but was not journalled; "
-                  f"the owner's answers to it cannot be recorded")
+                  f"the owner's answers to it cannot be recorded. No further attempts today")
         return False
     log.info(f"Daily review for {date} sent: {data}")
     return True
