@@ -353,6 +353,7 @@ async def cb_digest_confirmed(callback: CallbackQuery):
         DigestOutcome.NOTHING: "❌ Нечего отправлять: всё уже в канале или нерелевантно.",
         DigestOutcome.FAILED: "⚠️ Не удалось отправить дайджест. Подробности в логе.",
         DigestOutcome.NIGHT: "🌙 Ночной режим.",
+        DigestOutcome.WAITING: "⏳ Очередь ещё копится — новостей меньше порога.",
     }.get(outcome, f"⚠️ Неизвестный исход: {outcome}"))
 
 @router.callback_query(F.data == "admin_cleanup")

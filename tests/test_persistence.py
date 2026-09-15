@@ -11,6 +11,8 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 
 import pytest
+
+from app.core.config import settings
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -105,6 +107,22 @@ def _forget_seeded_sources():
     base_module._seeded_sources.clear()
     yield
     base_module._seeded_sources.clear()
+
+
+@pytest.fixture(autouse=True)
+def _digest_goes_out_at_once(monkeypatch):
+    """
+    Порог накопления выпуска убран для тестов, которые проверяют не его.
+
+    Полтора десятка тестов дайджеста писались, когда выпуск уходил при любом
+    размере очереди, и каждый из них ставит одну-две новости. Порог связал бы
+    их с настройкой, к которой они отношения не имеют: сломав отправку частей,
+    получили бы падение теста про кнопки.
+
+    Тесты самого порога ставят его себе сами; поставляемое значение закреплено
+    отдельно — test_the_shipped_threshold_actually_holds_a_thin_queue.
+    """
+    monkeypatch.setattr(settings, "DIGEST_MIN_ITEMS", 1, raising=False)
 
 
 def _item(url, title, minutes_ago=5):
@@ -1865,7 +1883,9 @@ def test_collapsed_duplicates_are_marked_with_their_representative(run_with_db, 
             _item("https://a.test/1", "Семак сообщил, что Вендел не сыграет с «Локомотивом»")])
         await _Parser().save_items("SportExpress", [
             _item("https://a.test/2", "Семак сообщил, что Вендел не сыграет с «Локомотивом»")])
-        await digest_module.DigestService().generate_digest()
+        # force: в паре меньше DIGEST_MIN_ITEMS, а тест про пометку схлопнутого
+        # дубля — то есть про поведение ПОСЛЕ решения об отправке.
+        await digest_module.DigestService().generate_digest(force=True)
         async with maker() as session:
             rows = (await session.execute(
                 select(NewsItem).where(NewsItem.url.in_(
@@ -2020,3 +2040,196 @@ def test_collapse_returns_the_representative_and_its_duplicates(run_with_db):
     assert len(others) == 1
     assert head_id in {item.id for item, _, _ in deduped}, \
         "ключ карты — представитель, оставшийся в выпуске"
+
+
+# ---------- порог накопления дайджеста ----------
+#
+# 29% выпусков за всю историю содержали ровно ОДНУ новость: джоба просыпалась
+# раз в полчаса и отправляла всё, что накопилось, без нижнего порога. Выпуск из
+# одной новости — это не дайджест, а медленный алерт с лишней шапкой.
+#
+# Придержать неважное безопасно: важное (уровень >= 3) уходит мгновенным
+# алертом отдельно и дайджеста не ждёт.
+
+def _digest_row(n, minutes_ago=5):
+    import time as _time
+    moment = _time.time() - minutes_ago * 60
+    return NewsItem(url=f"https://a.test/acc{n}", source="Championat",
+                    title=f"Зенит объявил о продлении контракта с игроком {n}",
+                    dt_pub_utc=moment, dt_detect_utc=moment)
+
+
+def test_a_thin_queue_waits_instead_of_going_out(run_with_db, monkeypatch):
+    """Двух новостей мало для выпуска — они ждут следующего окна, а не уходят."""
+    from app.services import digest as digest_module
+    sent = []
+
+    class _Bot:
+        async def send_message(self, **kw):
+            sent.append(kw)
+            raise AssertionError("тонкая очередь не должна уходить в канал")
+
+    monkeypatch.setattr(digest_module, "bot", _Bot())
+    monkeypatch.setattr(settings, "DIGEST_MIN_ITEMS", 3, raising=False)
+
+    async def scenario(maker):
+        async with maker() as session:
+            for n in range(2):
+                session.add(_digest_row(n))
+            await session.commit()
+        outcome = await digest_module.DigestService().generate_digest()
+        async with maker() as session:
+            rows = (await session.execute(select(NewsItem))).scalars().all()
+            return outcome, [r.in_digest for r in rows]
+
+    outcome, marks = run_with_db(scenario)
+    assert outcome == digest_module.DigestOutcome.WAITING, (
+        f"две новости должны копиться, а не уходить: {outcome}")
+    assert not any(marks), "придержанное не помечается отправленным"
+    assert sent == []
+
+
+def test_the_threshold_releases_the_whole_queue(run_with_db, monkeypatch):
+    """Третья новость выпускает выпуск, и в нём все три, а не одна последняя."""
+    from app.services import digest as digest_module
+    sent = []
+
+    class _Bot:
+        async def send_message(self, **kw):
+            sent.append(kw["text"])
+            return type("M", (), {"message_id": 1, "chat": type("C", (), {"id": -100})()})()
+
+    monkeypatch.setattr(digest_module, "bot", _Bot())
+    monkeypatch.setattr(settings, "DIGEST_MIN_ITEMS", 3, raising=False)
+
+    async def scenario(maker):
+        async with maker() as session:
+            for n in range(3):
+                session.add(_digest_row(n))
+            await session.commit()
+        return await digest_module.DigestService().generate_digest()
+
+    outcome = run_with_db(scenario)
+    assert outcome == digest_module.DigestOutcome.SENT, f"три новости должны уйти: {outcome}"
+    body = "\n".join(sent)
+    for n in range(3):
+        assert f"игроком {n}" in body, f"новость {n} обязана быть в выпуске: {body[:300]}"
+
+
+def test_a_thin_queue_goes_out_once_it_has_waited_long_enough(run_with_db, monkeypatch):
+    """
+    Страховка от «две новости висят до утра»: если самая старая ждёт дольше
+    порога, выпуск уходит любого размера.
+    """
+    from app.services import digest as digest_module
+    sent = []
+
+    class _Bot:
+        async def send_message(self, **kw):
+            sent.append(kw["text"])
+            return type("M", (), {"message_id": 1, "chat": type("C", (), {"id": -100})()})()
+
+    monkeypatch.setattr(digest_module, "bot", _Bot())
+    monkeypatch.setattr(settings, "DIGEST_MIN_ITEMS", 3, raising=False)
+    monkeypatch.setattr(settings, "DIGEST_MAX_HOLD_HOURS", 3, raising=False)
+
+    async def scenario(maker):
+        async with maker() as session:
+            session.add(_digest_row(0, minutes_ago=4 * 60))
+            session.add(_digest_row(1, minutes_ago=10))
+            await session.commit()
+        return await digest_module.DigestService().generate_digest()
+
+    outcome = run_with_db(scenario)
+    assert outcome == digest_module.DigestOutcome.SENT, (
+        f"провисевшее дольше порога уходит любого размера: {outcome}")
+    assert len(sent) == 1
+
+
+def test_the_admin_button_ignores_the_threshold(run_with_db, monkeypatch):
+    """Кнопка админки и утренний крон зовут с force — порог их не касается."""
+    from app.services import digest as digest_module
+    sent = []
+
+    class _Bot:
+        async def send_message(self, **kw):
+            sent.append(kw["text"])
+            return type("M", (), {"message_id": 1, "chat": type("C", (), {"id": -100})()})()
+
+    monkeypatch.setattr(digest_module, "bot", _Bot())
+    monkeypatch.setattr(settings, "DIGEST_MIN_ITEMS", 3, raising=False)
+
+    async def scenario(maker):
+        async with maker() as session:
+            session.add(_digest_row(0))
+            await session.commit()
+        return await digest_module.DigestService().generate_digest(force=True)
+
+    assert run_with_db(scenario) == digest_module.DigestOutcome.SENT
+    assert len(sent) == 1
+
+
+def test_a_single_item_digest_shows_one_time_not_a_zero_span(run_with_db, monkeypatch):
+    """
+    Шапка печатала минимум и максимум времени публикации. При одной новости они
+    совпадали, и выходило «(09:52 — 09:52)» — окно нулевой длины, выглядящее
+    как поломка.
+    """
+    from app.services import digest as digest_module
+    sent = []
+
+    class _Bot:
+        async def send_message(self, **kw):
+            sent.append(kw["text"])
+            return type("M", (), {"message_id": 1, "chat": type("C", (), {"id": -100})()})()
+
+    monkeypatch.setattr(digest_module, "bot", _Bot())
+
+    async def scenario(maker):
+        async with maker() as session:
+            session.add(_digest_row(0))
+            await session.commit()
+        return await digest_module.DigestService().generate_digest(force=True)
+
+    run_with_db(scenario)
+    head = sent[0].splitlines()[0]
+    assert "—" not in head, f"при одной новости диапазон не печатается: {head}"
+    import re
+    assert re.search(r"\(\d{2}:\d{2}\)", head), f"время выпуска должно остаться: {head}"
+
+
+def test_the_shipped_threshold_actually_holds_a_thin_queue(run_with_db, monkeypatch):
+    """
+    Порог берётся из ПОСТАВЛЯЕМОЙ настройки, а не из подмены.
+
+    Остальные тесты порога ставят значение себе сами, а фикстура модуля убирает
+    его для всех прочих — значит замена DIGEST_MIN_ITEMS на единицу не покраснела
+    бы ни одним тестом. Этот берёт число из самого класса настроек и строит
+    сценарий от него: при поставляемой тройке кладутся две новости и обязаны
+    ждать, при подменённой единице класть было бы нечего и исход стал бы другим.
+
+    Ровно та дыра, которую разбор мутациями нашёл у MAX_HIGHLIGHTS.
+    """
+    from app.core.config import Settings
+    from app.services import digest as digest_module
+
+    shipped = Settings.model_fields["DIGEST_MIN_ITEMS"].default
+    monkeypatch.setattr(settings, "DIGEST_MIN_ITEMS", shipped)
+    monkeypatch.setattr(settings, "DIGEST_MAX_HOLD_HOURS",
+                        Settings.model_fields["DIGEST_MAX_HOLD_HOURS"].default)
+
+    class _Bot:
+        async def send_message(self, **kw):
+            raise AssertionError("очередь ниже поставляемого порога не должна уходить")
+
+    monkeypatch.setattr(digest_module, "bot", _Bot())
+
+    async def scenario(maker):
+        async with maker() as session:
+            for n in range(shipped - 1):
+                session.add(_digest_row(n))
+            await session.commit()
+        return await digest_module.DigestService().generate_digest()
+
+    assert run_with_db(scenario) == digest_module.DigestOutcome.WAITING, (
+        f"{shipped - 1} новостей при поставляемом пороге {shipped} обязаны ждать")

@@ -30,6 +30,7 @@ class DigestOutcome(str, Enum):
     SENT = "sent"           # ушло в канал
     NOTHING = "nothing"     # нечего слать: пусто, всё вне окна или нерелевантно
     NIGHT = "night"         # ночной режим, вызов без force
+    WAITING = "waiting"     # очередь ещё копится: меньше порога и ждёт недолго
     FAILED = "failed"       # отправка или запись не удались
 
 # Выпуск собирается из трёх мест: интервальная джоба, утренний крон и кнопка
@@ -264,8 +265,12 @@ class DigestService:
             if n == 1:
                 items = [item for item, _, _ in highlights] + items
                 times = sorted(i.dt_pub_utc for i in items)
-                head[0] += (f" ({datetime.fromtimestamp(times[0], tz):%H:%M}"
-                            f" — {datetime.fromtimestamp(times[-1], tz):%H:%M})")
+                first = f"{datetime.fromtimestamp(times[0], tz):%H:%M}"
+                last = f"{datetime.fromtimestamp(times[-1], tz):%H:%M}"
+                # Одна новость (или все в одну минуту) давала «(09:52 — 09:52)»
+                # — формально честный диапазон нулевой длины, читающийся как
+                # поломка.
+                head[0] += f" ({first})" if first == last else f" ({first} — {last})"
                 if block:
                     head.append("")
                     head += block
@@ -296,6 +301,33 @@ class DigestService:
                 continue
             rendered.append((text, items, keyboard))
         return rendered, deferred
+
+    def _still_accumulating(self, items) -> bool:
+        """
+        Рано ли слать: новостей меньше порога и самая старая ждёт недолго.
+
+        Выпуск из одной новости — это не дайджест, а медленный алерт с лишней
+        шапкой; таких за историю набралось 29%. Порог придерживает только
+        неважное: важное уходит мгновенным алертом отдельно и дайджеста не
+        ждёт.
+
+        Вторая половина условия — страховка от «две новости висят до утра».
+        Возраст считается от обнаружения, а не от публикации: ждём мы с того
+        момента, как узнали.
+        """
+        if len(items) >= settings.DIGEST_MIN_ITEMS:
+            return False
+        oldest = min(i.dt_detect_utc for i in items)
+        waited_h = (time.time() - oldest) / 3600
+        if waited_h >= settings.DIGEST_MAX_HOLD_HOURS:
+            self.log.info(
+                f"Digest goes out short ({len(items)} items): the oldest has "
+                f"waited {waited_h:.1f} h")
+            return False
+        self.log.info(
+            f"Digest accumulating: {len(items)} of {settings.DIGEST_MIN_ITEMS} items, "
+            f"the oldest waited {waited_h:.1f} h of {settings.DIGEST_MAX_HOLD_HOURS}")
+        return True
 
     def is_night_mode(self) -> bool:
         """
@@ -375,6 +407,9 @@ class DigestService:
                 if not items:
                     self.log.info("No Zenit-relevant items for digest.")
                     return DigestOutcome.NOTHING
+
+                if not force and self._still_accumulating(items):
+                    return DigestOutcome.WAITING
 
                 # Sort by importance
                 scored_items = []
