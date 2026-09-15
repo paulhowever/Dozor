@@ -26,6 +26,7 @@ from aiogram.types import (CallbackQuery, InlineKeyboardButton, InlineKeyboardMa
                            LabeledPrice, Message, PreCheckoutQuery)
 
 from app.core.config import settings
+from app.core.constants import IMPORTANCE_SCALE
 from app.core.database import async_session, Subscriber
 from app.core.loader import bot
 from app.bot.handlers.admin import is_admin
@@ -40,19 +41,59 @@ PAY_PREFIX = "buy:"
 NAMES = {4: "Только срочное", 3: "Важное", 0: "Всё подряд"}
 
 
-def tariffs() -> dict[int, int]:
-    """Уровень важности -> цена в звёздах. Разбор настройки «4:150,3:250»."""
-    out = {}
+def _read_tariffs() -> tuple[dict[int, int], list[str]]:
+    """
+    Разбор настройки «4:150,3:250» — и список всего, что в ней не так.
+
+    Один проход на оба ответа намеренно: две функции, читающие строку по
+    отдельности, разошлись бы молча, и жалоба при старте перестала бы
+    соответствовать тому, что реально продаётся.
+
+    Испорченная пара ВЫБРАСЫВАЕТСЯ, а не чинится догадкой. Продать тариф,
+    который мы не поняли, — это взять деньги за то, о чём не договорились.
+    """
+    prices, problems = {}, []
     for pair in settings.TARIFF_STARS.split(","):
         pair = pair.strip()
-        if not pair or ":" not in pair:
+        if not pair:
+            continue
+        if ":" not in pair:
+            problems.append(f"{pair!r}: нет двоеточия между уровнем и ценой")
             continue
         level, price = pair.split(":", 1)
         try:
-            out[int(level)] = int(price)
+            level, price = int(level), int(price)
         except ValueError:
-            log.error(f"Broken tariff in TARIFF_STARS: {pair!r}")
-    return out
+            problems.append(f"{pair!r}: уровень и цена должны быть целыми числами")
+            continue
+
+        # Уровень сверяется СО ШКАЛОЙ, а не с диапазоном по месту: шкала
+        # важности живёт в одном месте, и второе определение «какие уровни
+        # бывают» разъехалось бы с ней при первом же её расширении.
+        #
+        # Эта ветка — единственная, где опечатка берёт деньги и не даёт ничего:
+        # `9:150` вместо `4:150` выглядит рабочей кнопкой, подписка становится
+        # активной, а новостей выше четвёртого уровня не существует.
+        if level not in IMPORTANCE_SCALE:
+            problems.append(f"{pair!r}: уровня {level} нет на шкале важности "
+                            f"{min(IMPORTANCE_SCALE)}..{max(IMPORTANCE_SCALE)} — "
+                            f"подписчик не получил бы ни одной новости")
+            continue
+        if price < 1:
+            problems.append(f"{pair!r}: цена {price} — Telegram не примет такой счёт")
+            continue
+        prices[level] = price
+    return prices, problems
+
+
+def tariffs() -> dict[int, int]:
+    """Уровень важности -> цена в звёздах. Только то, что можно продавать."""
+    return _read_tariffs()[0]
+
+
+def tariff_problems() -> list[str]:
+    """Что не так с настройкой тарифов. Пустой список — всё в порядке."""
+    return _read_tariffs()[1]
 
 
 def _parse_payload(payload: str) -> int | None:

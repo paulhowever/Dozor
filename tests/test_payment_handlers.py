@@ -9,6 +9,7 @@
 * бот обязан отвечать на /paysupport. Это прямое требование ToS для платных
   ботов, а не вежливость.
 """
+import asyncio
 import time
 
 from sqlalchemy import select
@@ -533,3 +534,156 @@ def test_every_router_is_registered():
     for module in (start, admin, feedback, daily_review, post, handler):
         assert module.router in registered, (
             f"роутер {module.__name__} не подключён — его обработчики молча мертвы")
+
+
+# ---------- разбор тарифов ----------
+
+def _with_tariffs(value):
+    """Подменить строку тарифов на время одной проверки."""
+    import contextlib
+
+    @contextlib.contextmanager
+    def cm():
+        before = handler.settings.TARIFF_STARS
+        handler.settings.TARIFF_STARS = value
+        try:
+            yield
+        finally:
+            handler.settings.TARIFF_STARS = before
+    return cm()
+
+
+def test_a_level_no_news_can_reach_is_not_sold():
+    """
+    Тариф с несуществующим уровнем не продаётся вовсе.
+
+    Опечатка `9:150` вместо `4:150` даёт кнопку, которая выглядит рабочей:
+    подписчик платит, получает min_level=9 и НИ ОДНОЙ новости — шкала важности
+    кончается на четвёрке. Подписка при этом активна, деньги списаны, в логе
+    пусто. Из всех способов сломать настройку этот единственный берёт деньги
+    и не даёт ничего, поэтому уровень сверяется со шкалой, а не с int().
+    """
+    with _with_tariffs("9:150,3:250"):
+        prices = handler.tariffs()
+        assert 9 not in prices, f"недостижимый уровень выставлен на продажу: {prices}"
+        assert prices == {3: 250}, f"остальные тарифы пострадали: {prices}"
+        assert handler._parse_payload("tier:9") is None, (
+            "заказ на недостижимый уровень обязан отклоняться до оплаты")
+
+
+def test_a_tariff_that_costs_nothing_is_not_sold():
+    """
+    Нулевая и отрицательная цена не продаются.
+
+    Telegram не примет счёт на ноль звёзд — подписчик увидит ошибку оплаты и
+    решит, что бот сломан. Но опаснее, если бы принял: `0:400` с перепутанными
+    местами полями это тариф «всё подряд даром».
+    """
+    with _with_tariffs("4:0,3:-10,0:400"):
+        prices = handler.tariffs()
+        assert prices == {0: 400}, f"бесплатный тариф выставлен на продажу: {prices}"
+
+
+def test_a_broken_tariff_list_is_named_out_loud():
+    """
+    Каждая испорченная пара названа поимённо, а не молча выброшена.
+
+    Молчаливый пропуск — это как раз то, из-за чего опечатку в `.env` замечает
+    клиент, а не владелец: `4-150` вместо `4:150` просто убирает тариф из
+    списка, и бот выглядит исправным.
+    """
+    with _with_tariffs("4-150,x:250,9:100,0:400"):
+        problems = handler.tariff_problems()
+        joined = " | ".join(problems)
+        for broken in ("4-150", "x:250", "9:100"):
+            assert broken in joined, f"про «{broken}» не сказано ничего: {joined}"
+        assert "0:400" not in joined, f"исправный тариф назван сломанным: {joined}"
+
+
+def test_a_healthy_tariff_list_has_nothing_to_report():
+    """Обратная сторона: на исправной настройке жалоб нет."""
+    from app.core.config import Settings
+
+    with _with_tariffs(Settings.model_fields["TARIFF_STARS"].default):
+        assert handler.tariff_problems() == []
+
+
+def test_startup_shouts_about_broken_tariffs(caplog):
+    """
+    Жалобы попадают в лог при старте, а не при первом нажатии /subscribe.
+
+    Разница решающая: перезапуск владелец делает сам и смотрит в `docker
+    compose logs`, а /subscribe нажимает клиент — и там уже поздно.
+    """
+    import logging
+
+    from app.core.config import settings as cfg
+    import app.main as main_module
+
+    before = cfg.ENABLE_SUBSCRIPTIONS
+    cfg.ENABLE_SUBSCRIPTIONS = True
+    try:
+        with _with_tariffs("4-150,3:250"):
+            with caplog.at_level(logging.ERROR):
+                main_module.check_tariffs()
+    finally:
+        cfg.ENABLE_SUBSCRIPTIONS = before
+
+    assert "4-150" in caplog.text, f"старт промолчал о сломанном тарифе: {caplog.text}"
+
+
+def test_startup_says_nothing_while_the_switch_is_off(caplog):
+    """
+    При выключенных подписках тарифы не проверяются вовсе.
+
+    Настройка, которой никто не пользуется, не повод ругаться в лог боевого
+    бота: на эту ругань перестанут смотреть ровно тогда, когда она понадобится.
+    """
+    import logging
+
+    from app.core.config import settings as cfg
+    import app.main as main_module
+
+    before = cfg.ENABLE_SUBSCRIPTIONS
+    cfg.ENABLE_SUBSCRIPTIONS = False
+    try:
+        with _with_tariffs("4-150,3:250"):
+            with caplog.at_level(logging.ERROR):
+                main_module.check_tariffs()
+    finally:
+        cfg.ENABLE_SUBSCRIPTIONS = before
+
+    assert "4-150" not in caplog.text, "ругань при выключенной функции"
+
+
+def test_the_startup_check_is_actually_wired_in(caplog, monkeypatch):
+    """
+    Проверка вызывается ИЗ on_startup, а не просто существует рядом.
+
+    Тот же класс, ради которого регистрация роутеров вынесена в отдельную
+    функцию: написанная, но не подключённая проверка снаружи неотличима от
+    исправной настройки, и в логе про неё тоже пусто. Мутация подтвердила —
+    вызов удалялся из on_startup, и весь набор оставался зелёным.
+    """
+    import logging
+
+    from app.core.config import settings as cfg
+    import app.main as main_module
+
+    async def _noop():
+        pass
+
+    monkeypatch.setattr(main_module, "init_db", _noop)
+    monkeypatch.setattr(main_module, "setup_scheduler", lambda: None)
+
+    before = cfg.ENABLE_SUBSCRIPTIONS
+    cfg.ENABLE_SUBSCRIPTIONS = True
+    try:
+        with _with_tariffs("4-150,3:250"):
+            with caplog.at_level(logging.ERROR):
+                asyncio.run(main_module.on_startup())
+    finally:
+        cfg.ENABLE_SUBSCRIPTIONS = before
+
+    assert "4-150" in caplog.text, (
+        "on_startup не зовёт проверку тарифов — опечатку увидит клиент, не владелец")

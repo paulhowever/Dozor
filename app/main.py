@@ -44,10 +44,38 @@ def setup_logging():
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
+def check_tariffs():
+    """
+    Пожаловаться на испорченные тарифы при старте.
+
+    Именно при старте, а не при первом /subscribe: перезапуск делает владелец
+    и смотрит в `docker compose logs`, а /subscribe нажимает клиент — и там
+    узнавать о поломке уже поздно.
+
+    Жалоба, а не отказ запускаться. Процесс один на всё: канал с новостями
+    живёт в нём же, и ронять работающую рассылку из-за опечатки в прайсе —
+    несоразмерно. Продать испорченный тариф всё равно нельзя, `tariffs()` его
+    не вернёт; здесь решается только видимость.
+
+    При выключенных подписках не проверяется вовсе: ругань про настройку,
+    которой никто не пользуется, приучает не смотреть в лог.
+    """
+    if not settings.ENABLE_SUBSCRIPTIONS:
+        return
+    from app.bot.handlers.payment import tariff_problems, tariffs
+
+    for problem in tariff_problems():
+        logging.error(f"TARIFF_STARS: {problem}")
+    if not tariffs():
+        logging.error("TARIFF_STARS: продавать нечего — ни одного исправного "
+                      "тарифа, /subscribe покажет пустой список")
+
+
 async def on_startup():
     logging.info("Starting Zenit Watcher v2...")
     if not settings.ADMIN_IDS:
         logging.warning("ADMIN_IDS is empty — /admin will not work. Set ADMIN_IDS in .env (e.g. 123456789).")
+    check_tariffs()
     await init_db()
     setup_scheduler()
     logging.info("Scheduler started.")
