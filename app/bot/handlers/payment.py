@@ -28,6 +28,7 @@ from aiogram.types import (CallbackQuery, InlineKeyboardButton, InlineKeyboardMa
 from app.core.config import settings
 from app.core.database import async_session, Subscriber
 from app.core.loader import bot
+from app.bot.handlers.admin import is_admin
 from app.services import payments, subscriptions
 from sqlalchemy import select
 
@@ -245,6 +246,58 @@ async def cmd_status(message: Message):
         f"Тариф: {NAMES.get(sub.min_level, sub.min_level)}\n"
         f"Осталось дней: {days}\n"
     )
+
+
+@router.message(Command("refund"))
+async def cmd_refund(message: Message):
+    """
+    Вернуть деньги подписчику: /refund <user_id> <charge_id>.
+
+    ToS обязывает отвечать на /paysupport, и самый частый повод обращения —
+    «списалось, а доступа нет». Без этой команды урегулирование выглядело так:
+    найти charge_id в логах контейнера, вызвать метод из питоновской консоли
+    внутри docker, потом руками поправить paid_until. Для спора о деньгах
+    цепочка слишком длинная, чтобы пройти её без ошибки.
+
+    Порядок шагов: сначала возврат у Telegram, потом снятие доступа. Обратный
+    оставил бы подписчика без ленты и без денег, если возврат не прошёл, — а
+    это худший из двух возможных исходов.
+    """
+    if not is_admin(message.from_user.id if message.from_user else 0):
+        await message.answer("Эта команда не для вас.")
+        return
+
+    parts = (message.text or "").split()
+    if len(parts) != 3 or not parts[1].isdigit():
+        await message.answer("Нужно: /refund <user_id> <charge_id>")
+        return
+    user_id, charge_id = int(parts[1]), parts[2]
+
+    try:
+        await bot.refund_star_payment(user_id=user_id,
+                                      telegram_payment_charge_id=charge_id)
+    except Exception as e:
+        log.error(f"Refund of {charge_id} for {user_id} failed: "
+                  f"{type(e).__name__}: {e}", exc_info=True)
+        await message.answer(f"Telegram отказал: {type(e).__name__}. Доступ не тронут.")
+        return
+
+    async with async_session() as session:
+        revoked = await payments.revoke(session, user_id, charge_id=charge_id)
+        try:
+            await session.commit()
+        except Exception as e:
+            await session.rollback()
+            # Деньги уже вернули, а доступ остался. Громко: дальше только руками.
+            log.error(f"REFUNDED BUT NOT REVOKED user={user_id} charge={charge_id}: "
+                      f"{type(e).__name__}: {e}", exc_info=True)
+            await message.answer("Деньги вернули, но доступ снять не удалось. "
+                                 "Подробности в логе.")
+            return
+
+    await message.answer(
+        f"Возврат {charge_id} выполнен." +
+        ("" if revoked else " Платёж нам неизвестен — доступ не менялся."))
 
 
 @router.message(Command("paysupport"))

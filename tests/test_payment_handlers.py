@@ -316,3 +316,87 @@ def test_the_refund_router_is_registered():
     assert takes_refund, "сообщение о возврате не попадает в обработчик возврата"
     assert not takes_plain, (
         "обработчик возврата берёт и обычные сообщения — он перехватит чужое")
+
+
+def test_the_owner_can_refund_a_payment(run_with_db, monkeypatch):
+    """
+    Владелец возвращает деньги командой, а не правкой базы руками.
+
+    ToS обязывает отвечать на /paysupport, и самый частый повод обращения —
+    «списалось, а доступа нет». Без команды урегулирование выглядит так: найти
+    charge_id в логах контейнера, вызвать метод из питоновской консоли внутри
+    docker, потом руками поправить paid_until. В споре о деньгах это слишком
+    длинная цепочка, чтобы пройти её без ошибки.
+
+    Сам возврат делает Telegram; наше дело — позвать метод и снять доступ.
+    """
+    from app.bot.handlers import admin as admin_module
+    from app.core.database import Payment, Subscriber
+    from app.services import subscriptions
+
+    monkeypatch.setattr(admin_module.settings, "ADMIN_IDS_STR", "42")
+    called = []
+
+    class _Bot:
+        async def refund_star_payment(self, user_id, telegram_payment_charge_id):
+            called.append((user_id, telegram_payment_charge_id))
+            return True
+
+    monkeypatch.setattr(handler, "bot", _Bot())
+
+    class _Cmd:
+        def __init__(self, text, user_id=42):
+            self.text = text
+            self.from_user = type("U", (), {"id": user_id})()
+            self.replies = []
+
+        async def answer(self, text, **kw):
+            self.replies.append(text)
+
+    async def scenario(maker):
+        await handler.on_paid(_PaidMessage(user_id=1001, charge="ch-refund"))
+        msg = _Cmd("/refund 1001 ch-refund")
+        await handler.cmd_refund(msg)
+        async with maker() as session:
+            sub = (await session.execute(select(Subscriber))).scalars().one()
+            pay = (await session.execute(select(Payment))).scalars().one()
+        return msg, sub, pay
+
+    msg, sub, pay = run_with_db(scenario)
+    assert called == [(1001, "ch-refund")], f"метод возврата не вызван: {called}"
+    assert not subscriptions.is_active(sub), "деньги вернули, а доступ остался"
+    assert pay.refunded_at > 0
+    assert msg.replies
+
+
+def test_a_stranger_cannot_refund(run_with_db, monkeypatch):
+    """Команда возврата — только владельцу: иначе это кнопка «верни мне деньги»."""
+    from app.bot.handlers import admin as admin_module
+
+    monkeypatch.setattr(admin_module.settings, "ADMIN_IDS_STR", "42")
+    called = []
+
+    class _Bot:
+        async def refund_star_payment(self, **kw):
+            called.append(kw)
+
+    monkeypatch.setattr(handler, "bot", _Bot())
+
+    class _Cmd:
+        text = "/refund 1001 ch-1"
+        from_user = type("U", (), {"id": 999})()
+
+        def __init__(self):
+            self.replies = []
+
+        async def answer(self, text, **kw):
+            self.replies.append(text)
+
+    async def scenario(maker):
+        msg = _Cmd()
+        await handler.cmd_refund(msg)
+        return msg
+
+    msg = run_with_db(scenario)
+    assert called == [], "посторонний вызвал возврат"
+    assert msg.replies, "посторонний не получил ответа"
