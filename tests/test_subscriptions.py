@@ -464,3 +464,201 @@ def test_the_delivery_job_runs_on_an_interval(monkeypatch):
     _func, trigger, kwargs = _registered_jobs()["subscription_delivery"]
     assert trigger == "interval", f"тип расписания {trigger!r}, а ожидался interval"
     assert kwargs.get("minutes") == cfg.SUBSCRIPTION_DELIVERY_MINUTES
+
+
+# ---------- повтор и списание ----------
+#
+# Отбор исключал новость по ЛЮБОЙ строке доставки, в том числе failed. Один
+# моргнувший сетевой запрос — и новость для платящего подписчика переставала
+# существовать: ничто её больше не пересматривало, и в логе оставалась одна
+# строка, которую никто не читает.
+
+def test_a_failed_delivery_is_retried_on_the_next_run(run_with_db, monkeypatch):
+    """Упавшая отправка досылается, а не теряется навсегда."""
+    from app.core.config import settings as cfg
+    monkeypatch.setattr(cfg, "ENABLE_SUBSCRIPTIONS", True)
+    bot = _Recorder(fail_for=[1001])
+    monkeypatch.setattr(delivery_module, "bot", bot)
+
+    async def scenario(maker):
+        async with maker() as session:
+            _add_sub(session, 1001, min_level=0)
+            _fresh_news(session, 3, "https://a.test/retry")
+            await session.commit()
+        await delivery_module.deliver_pending()
+        assert bot.sent == [], "первый прогон обязан упасть"
+        # Сеть починилась.
+        bot._fail_for = set()
+        await delivery_module.deliver_pending()
+        async with maker() as session:
+            rows = (await session.execute(select(Delivery))).scalars().all()
+            return [(r.state, r.attempts) for r in rows]
+
+    states = run_with_db(scenario)
+    assert len(bot.sent) == 1, (
+        f"упавшая доставка не досылается: отправок {len(bot.sent)}")
+    assert states == [("sent", 2)], f"строка доставки после досылки: {states}"
+
+
+def test_a_delivery_is_written_off_after_enough_attempts(run_with_db, monkeypatch):
+    """
+    Вечно падающая доставка списывается поимённо, а не повторяется бесконечно.
+
+    Тот же приём, что у долга по алерту: просроченное списывается с записью в
+    лог, а не досылается вечно.
+    """
+    from app.core.config import settings as cfg
+    monkeypatch.setattr(cfg, "ENABLE_SUBSCRIPTIONS", True)
+    monkeypatch.setattr(cfg, "DELIVERY_MAX_ATTEMPTS", 2)
+    bot = _Recorder(fail_for=[1001])
+    monkeypatch.setattr(delivery_module, "bot", bot)
+
+    async def scenario(maker):
+        async with maker() as session:
+            _add_sub(session, 1001, min_level=0)
+            _fresh_news(session, 3, "https://a.test/doomed")
+            await session.commit()
+        for _ in range(5):
+            await delivery_module.deliver_pending()
+        async with maker() as session:
+            rows = (await session.execute(select(Delivery))).scalars().all()
+            return [(r.state, r.attempts) for r in rows]
+
+    states = run_with_db(scenario)
+    assert states == [("failed", 2)], (
+        f"доставка должна списаться после двух попыток, а не долбить вечно: {states}")
+
+
+def test_old_news_is_not_delivered_to_a_returning_subscriber(run_with_db, monkeypatch):
+    """
+    Вернувшийся после долгого отсутствия не получает архив под значком «срочно».
+
+    Тот же класс, что ALERT_RETRY_WINDOW_MINUTES у долга по алерту: позже
+    некоторого срока новость уже не новость, и досылать её — шуметь задним
+    числом. В конвейере этот класс закрыт, здесь был открыт.
+    """
+    from app.core.config import settings as cfg
+    monkeypatch.setattr(cfg, "ENABLE_SUBSCRIPTIONS", True)
+    # Окно НЕ подменяем: проверяется поставляемое поведение. Строить сценарий
+    # от самой настройки бесполезно — он оказался бы верен при любом её
+    # значении, включая месяц; это выяснилось мутацией.
+    bot = _Recorder()
+    monkeypatch.setattr(delivery_module, "bot", bot)
+
+    async def scenario(maker):
+        async with maker() as session:
+            # Подписан давно, новости лежат с тех пор.
+            _add_sub(session, 1001, min_level=0, created_at=time.time() - 30 * 24 * HOUR)
+            # Свойство продукта, а не арифметика от настройки: вчерашняя
+            # новость под значком «срочно» — это шум, каким бы ни было окно.
+            _fresh_news(session, 4, "https://a.test/ancient", ago=25 * HOUR)
+            _fresh_news(session, 4, "https://a.test/recent", ago=2 * HOUR)
+            await session.commit()
+        await delivery_module.deliver_pending()
+
+    run_with_db(scenario)
+    texts = "\n".join(t for _, t in bot.sent)
+    assert "recent" in texts, "свежая новость обязана дойти"
+    assert "ancient" not in texts, (
+        "новость двадцатичасовой давности не должна уезжать как срочная")
+
+
+def test_a_duplicate_pair_cannot_reach_the_database(run_with_db):
+    """
+    Уникальность пары — последняя защита от дубля, и она обязана работать.
+
+    Комментарий к модели обещает: «даже если джоба ошибётся в отборе, база не
+    даст отправить дважды». Обещание в комментарии — такое же обязательство,
+    как код, и проверять его надо вызовом.
+    """
+    from sqlalchemy.exc import IntegrityError
+
+    async def scenario(maker):
+        async with maker() as session:
+            session.add(Delivery(news_id=1, subscriber_id=1, state="sent"))
+            await session.commit()
+        async with maker() as session:
+            session.add(Delivery(news_id=1, subscriber_id=1, state="sent"))
+            try:
+                await session.commit()
+            except IntegrityError:
+                return "отклонено"
+            return "ПРОШЛО"
+
+    assert run_with_db(scenario) == "отклонено", (
+        "база приняла дубль пары «новость × подписчик»")
+
+
+def test_a_broken_database_does_not_kill_the_whole_run(run_with_db, monkeypatch):
+    """
+    Сбой записи по одному подписчику не роняет прогон целиком.
+
+    Голый `await session.commit()` на путях ошибки — это второй способ
+    нарушить собственный инвариант подсистемы «отказ одного адресата не
+    останавливает рассылку остальным»: исключение из него улетает мимо обоих
+    циклов, и все заявленные строки остаются в состоянии sending.
+
+    Запускается это не экзотикой, а `database is locked` после истечения
+    busy_timeout — рядом шесть парсеров с минутным интервалом.
+    """
+    from app.core.config import settings as cfg
+    monkeypatch.setattr(cfg, "ENABLE_SUBSCRIPTIONS", True)
+    bot = _Recorder(fail_for=[1001])
+    monkeypatch.setattr(delivery_module, "bot", bot)
+
+    real_deliver = delivery_module._deliver_one
+    calls = {"n": 0}
+
+    async def _exploding(sub_id, user_id, item, alerts):
+        calls["n"] += 1
+        if user_id == 1001:
+            # Изображаем провал коммита на пути ошибки: именно так ведёт себя
+            # незащищённый commit при заблокированной базе.
+            raise RuntimeError("database is locked")
+        return await real_deliver(sub_id, user_id, item, alerts)
+
+    monkeypatch.setattr(delivery_module, "_deliver_one", _exploding)
+
+    async def scenario(maker):
+        async with maker() as session:
+            for uid in (1001, 1002, 1003):
+                _add_sub(session, uid, min_level=0)
+            _fresh_news(session, 3, "https://a.test/boom")
+            await session.commit()
+        return await delivery_module.deliver_pending()
+
+    run_with_db(scenario)
+    reached = {chat_id for chat_id, _ in bot.sent}
+    assert reached == {1002, 1003}, (
+        f"сбой у одного подписчика оборвал прогон: дошло до {reached}")
+
+
+def test_nothing_is_sent_when_the_attempt_could_not_be_recorded(run_with_db, monkeypatch):
+    """
+    Не записалась заявка — не отправляем.
+
+    Иначе сообщение уходит подписчику, а следа в базе нет: следующий прогон
+    не отличит это от «не отправляли» и вышлет дубль. Отметка попытки затем и
+    нужна, чтобы такого выбора не возникало.
+    """
+    from app.core.config import settings as cfg
+    monkeypatch.setattr(cfg, "ENABLE_SUBSCRIPTIONS", True)
+    bot = _Recorder()
+    monkeypatch.setattr(delivery_module, "bot", bot)
+
+    async def _refuse(session, what):
+        return False
+
+    monkeypatch.setattr(delivery_module, "_commit_quietly", _refuse)
+
+    async def scenario(maker):
+        async with maker() as session:
+            _add_sub(session, 1001, min_level=0)
+            _fresh_news(session, 3, "https://a.test/noclaim")
+            await session.commit()
+        return await delivery_module.deliver_pending()
+
+    assert run_with_db(scenario) == 0
+    assert bot.sent == [], (
+        "сообщение ушло, хотя заявку записать не удалось — следующий прогон "
+        "вышлет его повторно")

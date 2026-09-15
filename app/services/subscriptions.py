@@ -12,6 +12,7 @@
 """
 import time
 
+from app.core.config import settings
 from app.core.database import NewsItem
 
 
@@ -48,13 +49,18 @@ def deliverable(sub, now: float | None = None):
     же формы, что `digest.pending_in_window`, чтобы вызывающий не пересказывал
     условие своими словами.
 
-    Две границы, и обе обязательны:
+    Три границы, и каждая закрывает свой способ навредить:
 
     * уровень важности не ниже тарифа (`min_level`);
     * новость обнаружена ПОСЛЕ момента подписки — иначе новому подписчику
-      уехал бы весь архив.
+      уехал бы весь архив;
+    * новость не старше окна доставки — иначе вернувшийся после недели
+      отсутствия получил бы недельный архив подряд, причём под теми же
+      значками срочности, что и свежее.
     """
+    moment = now if now is not None else time.time()
     return (
         NewsItem.importance_level >= sub.min_level,
         NewsItem.dt_detect_utc > sub.created_at,
+        NewsItem.dt_detect_utc > moment - settings.DELIVERY_WINDOW_HOURS * 3600,
     )

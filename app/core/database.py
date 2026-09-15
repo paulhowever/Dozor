@@ -129,6 +129,11 @@ class Delivery(Base):
     # авария, что дала сорок две карточки дня подряд.
     state: Mapped[str] = mapped_column(String, default="sending", index=True)
 
+    # Сколько раз пытались. Без счётчика повтор упавшей доставки превращается
+    # в вечный долбёж: адресат, у которого отправка падает всегда, получал бы
+    # попытку каждые две минуты до конца окна.
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+
     created_at: Mapped[float] = mapped_column(Float, default=time.time)
     sent_at: Mapped[float] = mapped_column(Float, default=0.0)
     error: Mapped[str] = mapped_column(String, default="")
