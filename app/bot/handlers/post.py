@@ -50,8 +50,22 @@ async def cb_make_post(callback: CallbackQuery):
             await callback.answer("Нужна активная подписка", show_alert=True)
             return
 
+        # Отбор ТОТ ЖЕ, что в рассылке, а не просто «новость с таким id».
+        #
+        # Раньше проверялась только активность подписки, и любой подписчик мог
+        # подставить произвольный номер: получить пост выше своего тарифа, вне
+        # окна доставки, старше момента подписки. То есть самый дорогой тариф
+        # «только срочное» давал ровно то же, что «всё подряд», если перебирать
+        # номера, — а продукт продаётся именно через эту кнопку.
         item = (await session.execute(
-            select(NewsItem).where(NewsItem.id == news_id))).scalar_one_or_none()
+            select(NewsItem)
+            .where(NewsItem.id == news_id)
+            .where(*subscriptions.deliverable(sub)))).scalar_one_or_none()
+        # Поля снимаем ВНУТРИ сессии: после её закрытия обращение к незагруженному
+        # атрибуту уходит в ленивый догруз, который в async падает с
+        # MissingGreenlet. Сегодня это работает по случайности — коммита здесь
+        # нет, — и один добавленный commit() превратил бы кнопку в ошибку.
+        fields = None if item is None else (item.title, item.url, item.source, item.author)
 
     if item is None:
         # Кнопка живёт в переписке вечно, а новости чистятся. Вежливый ответ,
@@ -60,7 +74,7 @@ async def cb_make_post(callback: CallbackQuery):
         return
 
     try:
-        post = rewrite.make_post(item.title, item.url, item.source)
+        post = rewrite.make_post(*fields)
     except Exception as e:
         log.error(f"Failed to build post for news={news_id}: {type(e).__name__}: {e}",
                   exc_info=True)

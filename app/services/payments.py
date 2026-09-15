@@ -16,7 +16,7 @@
 import logging
 import time
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 
 from app.core.config import settings
 from app.core.database import async_session, Payment, Subscriber
@@ -28,6 +28,11 @@ log = logging.getLogger("Payments")
 # подписки жёстко 2592000 секунд, других значений он не принимает, и разъезд
 # между нашим «месяцем» и его тридцатью днями пришлось бы чинить вручную.
 PERIOD_DAYS = 30
+
+# Самый узкий доступ — безопасное умолчание, когда тариф не разобран.
+# «Ноль» в min_level значит «всё подряд», то есть максимум; выдавать его по
+# умолчанию значит раздавать самый дорогой тариф за любую сумму.
+NARROWEST_LEVEL = 4
 
 DAY = 86400
 
@@ -61,14 +66,45 @@ async def grant(session, user_id: int, charge_id: str, source: str,
         session.add(sub)
 
     now = time.time()
+
+    # Продление АТОМАРНОЕ, а не чтение-изменение-запись.
+    #
+    # Два платежа внахлёст иначе теряют месяц: второй обработчик читает
+    # paid_until ДО чужого коммита и затирает его своим. Воспроизведено — вместо
+    # шестидесяти дней начислялось тридцать при двух строках в журнале. SQLite
+    # конфликта здесь не видит: строка подписчика уже существует.
+    #
     # Отсчёт от КОНЦА действующей подписки, если она ещё действует, и от
     # сегодня, если уже истекла. Второе важно не меньше первого: вернувшийся
     # через полгода иначе получил бы подписку, истёкшую пять месяцев назад.
-    start = max(sub.paid_until or 0.0, now)
-    sub.paid_until = start + days * DAY
+    if sub.id is None:
+        # Новый подписчик: строки в базе ещё нет, UPDATE её не найдёт.
+        sub.paid_until = max(sub.paid_until or 0.0, now) + days * DAY
+    else:
+        await session.execute(
+            update(Subscriber)
+            .where(Subscriber.id == sub.id)
+            .values(paid_until=func.max(Subscriber.paid_until, now) + days * DAY))
+        await session.refresh(sub)
 
-    if min_level is not None:
+    if min_level is None:
+        # Тариф не разобран — выдаём САМЫЙ УЗКИЙ доступ, а не оставляем
+        # умолчание модели. Ноль в min_level означает «всё подряд», то есть
+        # максимум, и молчаливое умолчание работало бы против нас: заплативший
+        # одну звезду с испорченным payload получал самый дорогой тариф.
+        #
+        # Такое возможно не только от злого умысла: тариф мог исчезнуть из
+        # настроек между выставлением счёта и оплатой.
+        if sub.min_level is None or not sub.source:
+            sub.min_level = NARROWEST_LEVEL
+        log.error(f"Payment {charge_id} from {user_id} carried no recognisable tariff; "
+                  f"granting the narrowest access")
+    else:
         sub.min_level = min_level
+
+    # Чем платил — записываем. Колонка существовала, комментарий обещал «нужно
+    # для разбора платежей», а заполнял её никто.
+    sub.source = source
 
     # Взводим уведомление заново: одноразовость должна быть одноразовой В
     # ПРЕДЕЛАХ периода. Иначе о следующем истечении мы промолчим — и тем

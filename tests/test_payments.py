@@ -511,3 +511,120 @@ def test_an_undelivered_expiry_notice_is_retried(run_with_db, monkeypatch):
         "недошедшее уведомление помечено доставленным — второй попытки не будет")
     assert after_success is True
     assert len(attempts) == 2, f"повторной попытки не было: {attempts}"
+
+
+# ---------- находки ревью перед выкаткой ----------
+
+def test_two_payments_at_once_do_not_lose_a_month(run_with_db):
+    """
+    Два платежа, пришедшие внахлёст, начисляют оба периода.
+
+    Чтение-изменение-запись здесь теряет деньги: второй обработчик читает
+    paid_until ДО чужого коммита и затирает его своим. Проверено
+    воспроизведением — вместо шестидесяти дней начислялось тридцать, при двух
+    строках в журнале платежей. SQLite конфликта не видит: строка подписчика
+    уже существует.
+    """
+    import asyncio as _asyncio
+
+    async def scenario(maker):
+        async with maker() as session:
+            _sub(session, user_id=222, paid_until=0.0)
+            await session.commit()
+
+        async def pay(charge):
+            async with maker() as session:
+                await payments.grant(session, 222, charge_id=charge,
+                                     source="stars", stars=250)
+                await session.commit()
+
+        await _asyncio.gather(pay("p1"), pay("p2"))
+        async with maker() as session:
+            return (await session.execute(select(Subscriber))).scalars().one()
+
+    sub = run_with_db(scenario)
+    days = (sub.paid_until - time.time()) / DAY
+    assert 59 < days <= 60, (
+        f"два оплаченных месяца превратились в {days:.0f} дней — платёж потерян")
+
+
+def test_a_payment_without_a_tariff_does_not_grant_the_widest(run_with_db):
+    """
+    Платёж с непонятным тарифом не выдаёт самый широкий доступ.
+
+    Проверено воспроизведением: заплативший одну звезду с испорченным payload
+    получал min_level=0, то есть «Всё подряд» за 400 звёзд. Умолчание модели
+    «ноль» здесь работает против нас, потому что ноль — это МАКСИМУМ доступа.
+
+    Такой платёж возможен не только от злого умысла: тариф мог исчезнуть из
+    настроек между выставлением счёта и оплатой.
+    """
+    async def scenario(maker):
+        async with maker() as session:
+            granted = await payments.grant(session, 333, charge_id="junk",
+                                           source="stars", stars=1, min_level=None)
+            await session.commit()
+        async with maker() as session:
+            return granted, (await session.execute(select(Subscriber))).scalars().one()
+
+    granted, sub = run_with_db(scenario)
+    assert sub.min_level == 4, (
+        f"без понятного тарифа выдан уровень {sub.min_level}; "
+        f"безопасное умолчание — самый УЗКИЙ доступ, а не самый широкий")
+
+
+def test_the_payment_source_is_recorded_on_the_subscriber(run_with_db):
+    """
+    Чем платил подписчик — записывается.
+
+    Колонка существовала и комментарий обещал «нужно для разбора платежей», но
+    её не заполнял никто: она всегда была пустой. Утверждение в комментарии —
+    такое же обязательство, как код.
+    """
+    async def scenario(maker):
+        async with maker() as session:
+            await payments.grant(session, 444, charge_id="s1", source="sbp", stars=0)
+            await session.commit()
+        async with maker() as session:
+            return (await session.execute(select(Subscriber))).scalars().one()
+
+    assert run_with_db(scenario).source == "sbp"
+
+
+def test_a_returning_subscriber_is_unblocked_by_any_command(run_with_db):
+    """
+    Разблокировавший бота снова получает ленту.
+
+    Флаг ставился при 403 и не снимался НИГДЕ, а /status при этом обещал
+    «разблокируйте, и доставка возобновится». Обещание было ложным: платящий
+    подписчик, заблокировавший бота на час, оставался без всего навсегда — и
+    без уведомления об истечении тоже, потому что оно фильтрует blocked.
+
+    Снимаем на любом сообщении от него: если он написал боту, значит бот не
+    заблокирован. Более надёжного признака у нас нет — Telegram не сообщает о
+    разблокировке отдельным событием.
+    """
+    from app.bot.handlers import payment as ph
+
+    class _Msg:
+        def __init__(self, user_id):
+            self.from_user = type("U", (), {"id": user_id})()
+            self.replies = []
+
+        async def answer(self, text, **kw):
+            self.replies.append(text)
+
+    async def scenario(maker):
+        async with maker() as session:
+            sub = Subscriber(user_id=1001, min_level=3,
+                             paid_until=time.time() + 10 * DAY,
+                             created_at=time.time() - DAY, blocked=True)
+            session.add(sub)
+            await session.commit()
+        await ph.cmd_status(_Msg(1001))
+        async with maker() as session:
+            return (await session.execute(select(Subscriber))).scalars().one()
+
+    sub = run_with_db(scenario)
+    assert sub.blocked is False, (
+        "подписчик написал боту, значит не блокирует его — а флаг остался")

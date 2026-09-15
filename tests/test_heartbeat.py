@@ -12,6 +12,7 @@
 отметка протухала бы без всякой аварии.
 """
 import json
+import pathlib
 import time
 
 from app.services import heartbeat
@@ -66,9 +67,22 @@ def test_a_broken_heartbeat_file_does_not_stop_the_bot(tmp_path, monkeypatch):
 
 
 def test_an_unwritable_path_does_not_raise(tmp_path, monkeypatch):
-    """Некуда писать — молча пропускаем, но не падаем."""
-    monkeypatch.setattr(heartbeat, "PATH", tmp_path / "нет-такого-каталога" / "alive.json")
+    """
+    Записать не удалось — молчим, но не падаем.
+
+    Прежняя версия подставляла несуществующий каталог, а _touch его создаёт
+    сам: запись УДАВАЛАСЬ, и ветка except не исполнялась ни разу — тест
+    оставался зелёным даже с удалённым try/except. Теперь ломаем саму запись.
+    """
+    path = tmp_path / "alive.json"
+    monkeypatch.setattr(heartbeat, "PATH", path)
+
+    def _refuse(*args, **kwargs):
+        raise OSError("диск переполнен")
+
+    monkeypatch.setattr(pathlib.Path, "write_text", _refuse)
     heartbeat.polled()  # не должно бросить
+    assert not path.exists(), "файл появился, значит запись не ломалась"
 
 
 def test_the_heartbeat_reports_its_own_age(tmp_path, monkeypatch):
@@ -209,3 +223,42 @@ def test_a_poll_alone_does_not_claim_the_disk_is_fine(run_with_db, tmp_path, mon
     asyncio.run(scheduler_module._poll_and_save(_Parser, "Championat"))
     assert heartbeat.age()["committed"] == float("inf"), (
         "опрос без записи заявил, что диск в порядке")
+
+
+def test_an_empty_commit_is_not_proof_that_the_disk_works(run_with_db, tmp_path, monkeypatch):
+    """
+    Пустой коммит НЕ доказывает, что диск пишется.
+
+    Это было главным дефектом пульса, и он обесценивал всю подсистему.
+    `session.commit()` проходит успешно, даже когда не вставлено ни строки —
+    транзакция пустая, писать нечего. А пустых коммитов подавляющее
+    большинство: шесть источников раз в минуту отдают ту же выдачу, и новых
+    новостей в ней обычно нет.
+
+    Поэтому отметка обновлялась ежеминутно независимо от состояния диска, порог
+    в двенадцать часов не срабатывал никогда, и самый тихий отказ — тот, ради
+    которого вторая отметка и заводилась, — оставался невидимым.
+    """
+    from datetime import datetime, timezone
+    from app.core.config import settings
+    from app.services.parser import base as base_module
+
+    monkeypatch.setattr(heartbeat, "PATH", tmp_path / "alive.json")
+    monkeypatch.setattr(settings, "ENABLE_INSTANT_ALERTS", False)
+
+    class _Parser(base_module.BaseParser):
+        BASE_URL = "https://a.test"
+
+        async def poll(self):
+            return []
+
+    async def scenario(maker):
+        # Заголовок заведомо нерелевантный: пачка непустая, вставок ноль.
+        await _Parser().save_items("Championat", [
+            ("https://a.test/tennis", "Теннисистка Соболенко вышла в четвертьфинал",
+             datetime.now(timezone.utc))])
+
+    run_with_db(scenario)
+    assert heartbeat.age()["committed"] == float("inf"), (
+        "пустой коммит заявил, что диск исправен — сторож не увидит "
+        "ни readonly-базу, ни полный диск")

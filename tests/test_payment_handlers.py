@@ -208,3 +208,37 @@ def test_the_shipped_tariffs_are_sane():
     assert set(prices) == {0, 3, 4}, f"разобрано не то: {prices}"
     assert prices[4] < prices[3] < prices[0], (
         f"узкий тариф дороже широкого: {prices}")
+
+
+def test_the_external_button_is_not_shown_without_a_way_to_grant(run_with_db, monkeypatch):
+    """
+    Кнопки внешней оплаты нет, пока нет пути начисления.
+
+    Ревью нашло, и я подтвердил grep'ом: `grant` вызывается ровно из одного
+    места — обработчика звёзд. Ссылка на СБП вела бы к оплате, после которой в
+    коде физически нет ничего, что выдало бы доступ. Это не дыра в защите, это
+    способ взять деньги и не дать ничего — и восстановиться можно было бы
+    только правкой базы руками.
+
+    Второй контур вернётся, когда у него появится подтверждение с подписью,
+    привязкой к Telegram-аккаунту и сверкой суммы. Пока этого нет, кнопки нет.
+    """
+    from app.core.config import settings as cfg
+
+    monkeypatch.setattr(cfg, "EXTERNAL_PAY_URL", "https://pay.example.test/sbp")
+
+    sent = []
+
+    class _Msg:
+        from_user = type("U", (), {"id": 1})()
+
+        async def answer(self, text, **kw):
+            sent.append(kw.get("reply_markup"))
+
+    async def scenario(maker):
+        await handler.cmd_subscribe(_Msg())
+
+    run_with_db(scenario)
+    urls = [b.url for row in sent[0].inline_keyboard for b in row if b.url]
+    assert not urls, (
+        f"в меню оплаты есть внешняя ссылка, а пути начисления по ней нет: {urls}")

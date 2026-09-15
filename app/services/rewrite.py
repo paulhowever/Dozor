@@ -121,7 +121,7 @@ def _ask_model(prompt: str) -> str | None:
     return None
 
 
-def make_post(title: str, url: str, source: str) -> str:
+def make_post(title: str, url: str, source: str, author: str = "") -> str:
     """
     Готовый к вставке пост по новости.
 
@@ -151,5 +151,10 @@ def make_post(title: str, url: str, source: str) -> str:
             # нет. Без неё непонятно, промах это модели или промах проверки.
             log.info(f"Draft rejected ({verdict.reason}): {draft[:80]}")
 
+    # Автор здесь нужнее, чем в канале: пост уходит в ЧУЖОЙ паблик, и условие
+    # ст. 1274 ГК с лицензией CC BY у Sovsport выполняет уже подписчик, а не мы.
+    credit = escape_html(source)
+    if author:
+        credit += f" · {escape_html(author)}"
     return (f"{escape_html(text)}\n\n"
-            f"<a href='{escape_attr(url)}'>{escape_html(source)}</a>")
+            f"<a href='{escape_attr(url)}'>{credit}</a>")

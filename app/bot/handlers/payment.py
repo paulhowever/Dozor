@@ -10,12 +10,12 @@
 Бот обязан отвечать на `/paysupport` — прямое требование ToS для платных ботов,
 а не вежливость.
 
-Про второй контур сказано в плане и повторено здесь, чтобы не потерялось:
-оплата вне Stars за цифровой доступ нарушает ToS §6.2, и санкция — недоступность
-бота из сторовых версий Telegram. Решение принято владельцем осознанно. Отсюда
-конструкция: приём денег живёт ВНЕ бота, бот только показывает ссылку и
-начисляет по подтверждению, а Stars остаются контуром по умолчанию — их нельзя
-отключить извне.
+Про второй контур. Оплата вне Stars за цифровой доступ нарушает ToS §6.2, и
+санкция — недоступность бота из сторовых версий Telegram; решение о нём принято
+владельцем осознанно. Но сегодня контура НЕТ в коде вовсе, и это важнее правил:
+начисление вызывается только из обработчика звёзд, так что кнопка внешней оплаты
+была бы способом взять деньги и не дать ничего. Она убрана до тех пор, пока не
+появится подтверждение с подписью, привязка к аккаунту и сверка суммы.
 """
 import logging
 import time
@@ -68,12 +68,26 @@ def _parse_payload(payload: str) -> int | None:
 @router.message(Command("subscribe"))
 async def cmd_subscribe(message: Message):
     """Показать тарифы."""
+    async with async_session() as session:
+        sub = (await session.execute(select(Subscriber).where(
+            Subscriber.user_id == message.from_user.id))).scalar_one_or_none()
+        await _unblock(session, sub)
+
     rows = [[InlineKeyboardButton(
         text=f"{NAMES.get(level, level)} — {price} ⭐",
         callback_data=f"{PAY_PREFIX}{level}")] for level, price in sorted(tariffs().items())]
-    if settings.EXTERNAL_PAY_URL:
-        rows.append([InlineKeyboardButton(text="Оплатить по СБП",
-                                          url=settings.EXTERNAL_PAY_URL)])
+    # Кнопки внешней оплаты здесь НЕТ, и это не забывчивость.
+    #
+    # `grant` вызывается ровно из одного места — обработчика звёзд ниже. Ссылка
+    # на внешнюю оплату вела бы к списанию, после которого в коде физически нет
+    # ничего, что выдало бы доступ: ни вебхука, ни админской команды. Это не
+    # дыра в защите, а способ взять деньги и не дать ничего, с восстановлением
+    # только правкой базы руками.
+    #
+    # Второй контур вернётся, когда у него появится: подтверждение с подписью
+    # провайдера, привязка платежа к Telegram-аккаунту (ссылка сейчас одна на
+    # всех и не говорит, кому начислять), сверка суммы с тарифом и защита от
+    # воспроизведения. До тех пор EXTERNAL_PAY_URL не используется.
     await message.answer(
         "Лента новостей о «Зените» в личку, тридцать дней.\n\n"
         "Тариф — это минимальная важность новости, с которой она вам придёт.",
@@ -160,12 +174,35 @@ async def on_paid(message: Message):
                              "Новости начнут приходить в ближайшие минуты.")
 
 
+async def _unblock(session, sub) -> None:
+    """
+    Снять пометку «заблокировал бота»: раз он написал, значит не блокирует.
+
+    Флаг ставился при 403 и не снимался нигде, а /status обещал «разблокируйте,
+    и доставка возобновится». Обещание было ложным: платящий подписчик,
+    заблокировавший бота на час, оставался без ленты навсегда — и без
+    уведомления об истечении тоже, оно фильтрует blocked.
+
+    Сообщение от подписчика — самый надёжный признак разблокировки, какой у нас
+    есть: отдельного события Telegram об этом не присылает.
+    """
+    if sub is not None and sub.blocked:
+        sub.blocked = False
+        try:
+            await session.commit()
+            log.info(f"Subscriber {sub.user_id} is reachable again")
+        except Exception as e:
+            await session.rollback()
+            log.error(f"Failed to unblock {sub.user_id}: {type(e).__name__}: {e}")
+
+
 @router.message(Command("status"))
 async def cmd_status(message: Message):
     """Что с подпиской."""
     async with async_session() as session:
         sub = (await session.execute(select(Subscriber).where(
             Subscriber.user_id == message.from_user.id))).scalar_one_or_none()
+        await _unblock(session, sub)
 
     if sub is None or not subscriptions.is_active(sub):
         await message.answer("Подписки нет. Тарифы — /subscribe")
@@ -175,8 +212,7 @@ async def cmd_status(message: Message):
     await message.answer(
         f"Тариф: {NAMES.get(sub.min_level, sub.min_level)}\n"
         f"Осталось дней: {days}\n"
-        + ("\n⚠️ Вы заблокировали бота — новости не доходят. "
-           "Разблокируйте, и доставка возобновится." if sub.blocked else ""))
+    )
 
 
 @router.message(Command("paysupport"))

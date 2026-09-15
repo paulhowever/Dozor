@@ -55,7 +55,16 @@ polled=$(field polled_at)
 committed=$(field committed_at)
 
 [ -n "$polled" ] || { echo "в $ALIVE нет polled_at" >&2; exit 0; }
-[ -n "$committed" ] || committed=0
+# Отсутствующая отметка о записи — это «доказательств нет», а НЕ «проверять
+# нечего». Прежняя версия подставляла ноль и пропускала проверку: свежий
+# деплой с неверным HOST_UID никогда не ставил эту отметку, и сторож пинговал
+# вечно — ровно при том отказе, который должен ловить первым.
+#
+# Тот же класс ошибки, что был закрыт для polled_at выше, но не для этого поля.
+if [ -z "$committed" ]; then
+    echo "в $ALIVE нет committed_at: бот ни разу не писал в базу — не пингую" >&2
+    exit 0
+fi
 
 poll_age=$((now - polled))
 commit_age=$((now - committed))
@@ -65,7 +74,7 @@ if [ "$poll_age" -gt "$POLL_MAX_SEC" ]; then
     exit 0
 fi
 
-if [ "$committed" -gt 0 ] && [ "$commit_age" -gt "$COMMIT_MAX_SEC" ]; then
+if [ "$commit_age" -gt "$COMMIT_MAX_SEC" ]; then
     echo "записи в базу нет $commit_age с (порог $COMMIT_MAX_SEC) — не пингую" >&2
     exit 0
 fi

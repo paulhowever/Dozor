@@ -163,3 +163,69 @@ def test_the_button_handler_is_actually_registered():
         cfg.ENABLE_SUBSCRIPTIONS = cfg_before
     assert post_handler.router in registered, (
         "роутер кнопки «сделать пост» не подключён — нажатие уйдёт в никуда")
+
+
+def test_a_subscriber_cannot_fetch_a_post_above_his_tariff(run_with_db):
+    """
+    Кнопка не выдаёт пост по новости, которая подписчику не полагалась.
+
+    Проверялась только активность подписки, но не то, что ЭТА новость ему
+    причиталась. Любой активный подписчик мог подставить произвольный id и
+    получить готовый пост: выше своего тарифа, вне окна доставки, старше
+    момента подписки.
+
+    То есть самый дорогой тариф «только срочное» давал ровно то же содержимое,
+    что и «всё подряд», если перебирать номера. Тарифная сетка держалась только
+    в рассылке — а продукт продаётся именно через кнопку.
+    """
+    async def scenario(maker):
+        async with maker() as session:
+            # Тариф «только срочное»: уровень 4 и выше.
+            session.add(Subscriber(user_id=1001, min_level=4,
+                                   paid_until=time.time() + 30 * HOUR * 24,
+                                   created_at=time.time() - HOUR))
+            now = time.time()
+            session.add(NewsItem(url="https://a.test/cheap", source="Championat",
+                                 title="Орлов оценил игру защитника «Зенита»",
+                                 dt_pub_utc=now - 300, dt_detect_utc=now - 300,
+                                 importance_level=1))
+            await session.commit()
+            news_id = (await session.execute(select(NewsItem))).scalars().one().id
+        cb = _Callback(1001, f"post:{news_id}")
+        await post_handler.cb_make_post(cb)
+        return cb
+
+    cb = run_with_db(scenario)
+    assert cb.sent == [], (
+        "тариф «только срочное» получил пост по новости первого уровня — "
+        "кнопка обходит тарифную сетку")
+    assert cb.answers, "отказ без ответа оставит кнопку крутиться"
+
+
+def test_a_post_carries_the_author(run_with_db):
+    """
+    В готовом посте указан автор.
+
+    В канал он попал сегодняшней правкой как обязательное условие ст. 1274 ГК
+    и лицензии CC BY у Sovsport. А в пост, который подписчик копирует в ЧУЖОЙ
+    паблик, не попал — то есть отсутствовал ровно там, где нужен юридически.
+    """
+    async def scenario(maker):
+        async with maker() as session:
+            _subscriber(session)
+            now = time.time()
+            session.add(NewsItem(url="https://a.test/authored", source="Championat",
+                                 title="Зенит объявил о продлении контракта",
+                                 dt_pub_utc=now - 300, dt_detect_utc=now - 300,
+                                 importance_level=3, is_strict=True,
+                                 author="Иван Петров"))
+            await session.commit()
+            news_id = (await session.execute(select(NewsItem))).scalars().one().id
+        cb = _Callback(1001, f"post:{news_id}")
+        await post_handler.cb_make_post(cb)
+        return cb
+
+    cb = run_with_db(scenario)
+    assert cb.sent, "пост не пришёл"
+    assert "Иван Петров" in cb.sent[0], (
+        f"в готовом посте нет автора: {cb.sent[0][:140]}")
