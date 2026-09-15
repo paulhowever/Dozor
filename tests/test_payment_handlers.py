@@ -400,3 +400,136 @@ def test_a_stranger_cannot_refund(run_with_db, monkeypatch):
     msg = run_with_db(scenario)
     assert called == [], "посторонний вызвал возврат"
     assert msg.replies, "посторонний не получил ответа"
+
+
+def test_an_unknown_tariff_is_rejected_before_the_money_moves(run_with_db):
+    """
+    Заказ с несуществующим тарифом отклоняется до списания.
+
+    Пропустить его дороже всего: `tier:999` дал бы min_level=999, а такой
+    подписчик не получит НИ ОДНОЙ новости — предикат доставки не выберет
+    ничего. То есть человек платит и получает пустоту при активной подписке.
+
+    Проверялась только форма «мусор»; «tier:999» — другая ветка, и она про
+    деньги.
+    """
+    async def scenario(maker):
+        q = _PreCheckout(payload="tier:999")
+        await handler.pre_checkout(q)
+        return q
+
+    assert run_with_db(scenario).ok is False, "заказ с несуществующим тарифом подтверждён"
+
+
+def test_a_payload_without_the_prefix_is_rejected(run_with_db):
+    """Третья форма отказа: число без префикса."""
+    async def scenario(maker):
+        q = _PreCheckout(payload="3")
+        await handler.pre_checkout(q)
+        return q
+
+    assert run_with_db(scenario).ok is False
+
+
+def test_the_invoice_asks_for_stars_and_the_right_price(run_with_db, monkeypatch):
+    """
+    Счёт выставляется в звёздах и на цену тарифа.
+
+    Весь путь выставления счёта не проверялся ничем: валюту можно было сменить
+    на рубли, цену подменить единицей, а ответ на нажатие убрать — и набор
+    оставался зелёным. Это сумма, которую мы предъявляем к оплате.
+    """
+    sent = {}
+
+    class _Bot:
+        async def send_invoice(self, **kw):
+            sent.update(kw)
+
+    monkeypatch.setattr(handler, "bot", _Bot())
+    price = handler.tariffs()[3]
+
+    class _Cb:
+        data = "buy:3"
+        from_user = type("U", (), {"id": 1001})()
+
+        def __init__(self):
+            self.answers = []
+
+        async def answer(self, text="", **kw):
+            self.answers.append(text)
+
+    async def scenario(maker):
+        cb = _Cb()
+        await handler.cb_buy(cb)
+        return cb
+
+    cb = run_with_db(scenario)
+    assert sent.get("currency") == "XTR", f"счёт не в звёздах: {sent.get('currency')!r}"
+    assert sent["prices"][0].amount == price, (
+        f"в счёте {sent['prices'][0].amount} вместо цены тарифа {price}")
+    assert sent.get("payload") == "tier:3", f"в заказе не тот тариф: {sent.get('payload')!r}"
+    assert cb.answers, "кнопка осталась крутиться после выставления счёта"
+
+
+def test_money_taken_but_not_granted_is_loud_and_apologised_for(run_with_db, monkeypatch, caplog):
+    """
+    Худший исход обязан быть громким и объяснённым.
+
+    Деньги списаны, доступ не записан — вернуть их можно только руками. Ни лог,
+    ни извинение подписчику не проверялись: и то и другое снималось молча.
+    """
+    import logging
+
+    from app.services import payments as pay
+
+    async def _boom(*a, **kw):
+        raise RuntimeError("база недоступна")
+
+    monkeypatch.setattr(pay, "grant", _boom)
+
+    async def scenario(maker):
+        msg = _PaidMessage()
+        with caplog.at_level(logging.ERROR, logger="Payment"):
+            await handler.on_paid(msg)
+        return msg
+
+    msg = run_with_db(scenario)
+    assert msg.replies, "подписчику не сказали, что доступ не выдан"
+    assert "paysupport" in msg.replies[0].lower(), (
+        f"не сказано, куда идти за деньгами: {msg.replies[0]}")
+    assert any("PAID BUT NOT GRANTED" in r.message for r in caplog.records), (
+        "потеря денег нигде не записана")
+
+
+def test_every_router_is_registered():
+    """
+    Проверяются ВСЕ роутеры, а не только новые.
+
+    Прежний тест смотрел на роутер оплаты — и пропажа feedback или daily_review
+    прошла бы незаметно: кнопки оценки и вечерняя карточка просто перестали бы
+    работать, а в логе было бы пусто. Ровно тот класс, который однажды пропустил
+    morning_digest, потому что тест спрашивал про две джобы из четырёх.
+    """
+    from app.bot.handlers import admin, daily_review, feedback, post, start
+    from app.core.config import settings as cfg
+    import app.main as main_module
+
+    registered = []
+
+    class _Dispatcher:
+        def include_router(self, router):
+            registered.append(router)
+
+        def __getattr__(self, name):
+            return lambda *a, **kw: None
+
+    before = cfg.ENABLE_SUBSCRIPTIONS
+    cfg.ENABLE_SUBSCRIPTIONS = True
+    try:
+        main_module.register_handlers(_Dispatcher())
+    finally:
+        cfg.ENABLE_SUBSCRIPTIONS = before
+
+    for module in (start, admin, feedback, daily_review, post, handler):
+        assert module.router in registered, (
+            f"роутер {module.__name__} не подключён — его обработчики молча мертвы")

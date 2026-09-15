@@ -152,13 +152,18 @@ async def on_paid(message: Message):
     level = _parse_payload(sp.invoice_payload)
 
     async with async_session() as session:
-        granted = await payments.grant(
-            session, message.from_user.id,
-            charge_id=sp.telegram_payment_charge_id,
-            source="stars", stars=sp.total_amount or 0, min_level=level)
         try:
+            granted = await payments.grant(
+                session, message.from_user.id,
+                charge_id=sp.telegram_payment_charge_id,
+                source="stars", stars=sp.total_amount or 0, min_level=level)
             await session.commit()
         except Exception as e:
+            # Ловим начисление ВМЕСТЕ с коммитом, а не только коммит. Упасть
+            # может и сам grant — на чтении журнала платежей, на нарушении
+            # уникальности при перекрывающемся повторе. Раньше такое исключение
+            # улетало мимо обработчика: деньги списаны, подписчик не получил ни
+            # объяснения, ни строки в логе, а мы — ни следа.
             # Деньги списаны, а доступ не записан. Это худший из возможных
             # исходов, и он обязан быть громким: подписчик заплатил и ничего
             # не получил, а вернуть ему деньги можно только руками.
