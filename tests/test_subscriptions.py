@@ -280,8 +280,9 @@ def test_a_failed_send_is_not_marked_delivered(run_with_db, monkeypatch):
             return [r.state for r in rows]
 
     states = run_with_db(scenario)
-    assert states and all(s != "sent" for s in states), (
-        f"провал отправки помечен как успех: {states}")
+    assert states == ["failed"], (
+        f"провал отправки помечен неверно: {states}. Застрявшая в sending строка "
+        f"не лучше: по ней не понять, пробовали ли вообще")
 
 
 def test_one_blocked_subscriber_does_not_stop_the_rest(run_with_db, monkeypatch):
@@ -445,12 +446,31 @@ def test_the_delivery_job_waits_for_shutdown(monkeypatch):
     шагами оставляет строку в состоянии sending навсегда: следующий прогон её
     не тронет, и новость для подписчика пропадёт молча.
     """
+    import asyncio
+
     from app.core.config import settings as cfg
+    from app.services import scheduler as scheduler_module
+
     monkeypatch.setattr(cfg, "ENABLE_SUBSCRIPTIONS", True)
     func, _trigger, _kw = _registered_jobs()["subscription_delivery"]
-    assert getattr(func, "__name__", "") == "run", (
-        f"джоба рассылки зарегистрирована без tracked: "
-        f"{getattr(func, '__name__', func)!r}")
+
+    # Проверяем ВЫЗОВОМ, а не по имени функции. Прежняя версия утверждала
+    # `func.__name__ == "run"` — то есть знала внутреннее имя замыкания в
+    # tracked: переименование там покрасило бы тест, ничего не сломав, а любая
+    # чужая обёртка с функцией по имени run прошла бы насквозь. Это близкий
+    # родственник теста, ищущего подстроку в исходнике, — такие здесь не пишут.
+    seen = {}
+
+    async def _probe():
+        seen["tracked"] = bool(scheduler_module._running_jobs)
+
+    monkeypatch.setattr(delivery_module, "deliver_pending", _probe)
+    func2, _t, _k = _registered_jobs()["subscription_delivery"]
+    asyncio.run(func2())
+
+    assert seen.get("tracked") is True, (
+        "во время работы джобы её нет в _running_jobs — значит остановка бота "
+        "её не дождётся, и строка доставки застрянет в sending навсегда")
 
 
 def test_the_delivery_job_runs_on_an_interval(monkeypatch):
@@ -461,9 +481,17 @@ def test_the_delivery_job_runs_on_an_interval(monkeypatch):
     """
     from app.core.config import settings as cfg
     monkeypatch.setattr(cfg, "ENABLE_SUBSCRIPTIONS", True)
+    from app.core.config import Settings
     _func, trigger, kwargs = _registered_jobs()["subscription_delivery"]
     assert trigger == "interval", f"тип расписания {trigger!r}, а ожидался interval"
-    assert kwargs.get("minutes") == cfg.SUBSCRIPTION_DELIVERY_MINUTES
+    # Поставляемое значение, а не текущее: прежняя версия сравнивала настройку
+    # с ней же через код, который её и читает, и раздутие двух минут до двух
+    # часов не красило ничего.
+    shipped = Settings.model_fields["SUBSCRIPTION_DELIVERY_MINUTES"].default
+    assert kwargs.get("minutes") == shipped
+    assert shipped <= 5, (
+        f"интервал рассылки {shipped} мин: подписчик платит за то, чтобы "
+        f"узнавать быстро, а не раз в час")
 
 
 # ---------- повтор и списание ----------
@@ -662,3 +690,277 @@ def test_nothing_is_sent_when_the_attempt_could_not_be_recorded(run_with_db, mon
     assert bot.sent == [], (
         "сообщение ушло, хотя заявку записать не удалось — следующий прогон "
         "вышлет его повторно")
+
+
+# ---------- находки мутационного аудита ----------
+
+def test_the_row_says_sending_while_the_message_is_in_flight(run_with_db, monkeypatch):
+    """
+    В момент отправки строка помечена «пробуем», а не «доставлено».
+
+    Пометить успех заранее — это инвариант проекта наизнанку: падение сети
+    оставит в базе утверждение, что подписчик новость видел, и отбор её больше
+    не возьмёт. Проверялось только ЧИСЛО строк на момент отправки, но не их
+    состояние.
+    """
+    from app.core.config import settings as cfg
+    monkeypatch.setattr(cfg, "ENABLE_SUBSCRIPTIONS", True)
+    seen = {}
+
+    class _Watching(_Recorder):
+        async def send_message(self, chat_id, **kw):
+            async with delivery_module.async_session() as s:
+                rows = (await s.execute(select(Delivery))).scalars().all()
+                seen["states"] = [r.state for r in rows]
+            return await super().send_message(chat_id, **kw)
+
+    monkeypatch.setattr(delivery_module, "bot", _Watching())
+
+    async def scenario(maker):
+        async with maker() as session:
+            _add_sub(session, 1001, min_level=0)
+            _fresh_news(session, 3, "https://a.test/inflight")
+            await session.commit()
+        await delivery_module.deliver_pending()
+
+    run_with_db(scenario)
+    assert seen.get("states") == ["sending"], (
+        f"на момент отправки строка в состоянии {seen.get('states')}, а должна быть sending")
+
+
+def test_a_failed_send_leaves_a_readable_trace(run_with_db, monkeypatch):
+    """
+    Провал отправки помечается именно failed и оставляет причину.
+
+    Прежнее утверждение «состояние не sent» проходило и для строки, навсегда
+    застрявшей в sending, — а это хуже: разбор аварии ведётся по пустой
+    колонке, и непонятно, пробовали ли вообще.
+    """
+    from app.core.config import settings as cfg
+    monkeypatch.setattr(cfg, "ENABLE_SUBSCRIPTIONS", True)
+    monkeypatch.setattr(delivery_module, "bot",
+                        _Recorder(fail_for=[1001], exc=RuntimeError("сеть недоступна")))
+
+    async def scenario(maker):
+        async with maker() as session:
+            _add_sub(session, 1001, min_level=0)
+            _fresh_news(session, 3, "https://a.test/trace")
+            await session.commit()
+        await delivery_module.deliver_pending()
+        async with maker() as session:
+            rows = (await session.execute(select(Delivery))).scalars().all()
+            return [(r.state, r.error) for r in rows]
+
+    rows = run_with_db(scenario)
+    assert [r[0] for r in rows] == ["failed"], f"состояние после провала: {rows}"
+    assert "RuntimeError" in rows[0][1], (
+        f"причина отказа не записана, разбирать аварию будет нечем: {rows[0][1]!r}")
+
+
+def test_a_skipped_subscriber_does_not_stop_the_rest(run_with_db, monkeypatch):
+    """
+    Неоплаченный подписчик в начале списка не отменяет рассылку остальным.
+
+    Инвариант «отказ одного не останавливает остальных» был проверен только
+    для пути ОТПРАВКИ (403). На пути ОТБОРА он не проверялся, а стоит там
+    `break` вместо `continue` — и в бою это выглядит как «бот перестал слать»
+    у части платящих, без единой ошибки в логе.
+    """
+    from app.core.config import settings as cfg
+    monkeypatch.setattr(cfg, "ENABLE_SUBSCRIPTIONS", True)
+    bot = _Recorder()
+    monkeypatch.setattr(delivery_module, "bot", bot)
+
+    async def scenario(maker):
+        async with maker() as session:
+            _add_sub(session, 1001, min_level=0, paid_until=time.time() - HOUR)
+            _add_sub(session, 1002, min_level=0)
+            _add_sub(session, 1003, min_level=0)
+            _fresh_news(session, 3, "https://a.test/skip")
+            await session.commit()
+        await delivery_module.deliver_pending()
+
+    run_with_db(scenario)
+    assert {c for c, _ in bot.sent} == {1002, 1003}, (
+        f"неоплаченный в начале списка оборвал рассылку: дошло до {[c for c, _ in bot.sent]}")
+
+
+def test_the_job_reports_how_many_actually_reached_someone(run_with_db, monkeypatch):
+    """
+    Возвращаемое число — это УСПЕШНЫЕ доставки, а не попытки.
+
+    Единственный числовой выход джобы, и он же попадает в лог. Если считать
+    попытки, лог будет бодро рапортовать о доставке в тот самый день, когда
+    ничего не доходит.
+    """
+    from app.core.config import settings as cfg
+    monkeypatch.setattr(cfg, "ENABLE_SUBSCRIPTIONS", True)
+    monkeypatch.setattr(delivery_module, "bot", _Recorder(fail_for=[1001]))
+
+    async def scenario(maker):
+        async with maker() as session:
+            _add_sub(session, 1001, min_level=0)
+            _add_sub(session, 1002, min_level=0)
+            _fresh_news(session, 3, "https://a.test/count")
+            await session.commit()
+        return await delivery_module.deliver_pending()
+
+    assert run_with_db(scenario) == 1, "счётчик обязан считать дошедшее, а не попытки"
+
+
+def test_the_message_carries_the_news_itself(run_with_db, monkeypatch):
+    """
+    В личку уходит заголовок и ссылка, а не что придётся.
+
+    Текст сообщения — собственно товар: подписчик платит за него. Ни один тест
+    в него не заглядывал, поэтому подмена на константу или перестановка
+    заголовка со ссылкой прошли бы незамеченными.
+    """
+    from app.core.config import settings as cfg
+    monkeypatch.setattr(cfg, "ENABLE_SUBSCRIPTIONS", True)
+    bot = _Recorder()
+    monkeypatch.setattr(delivery_module, "bot", bot)
+
+    async def scenario(maker):
+        async with maker() as session:
+            _add_sub(session, 1001, min_level=0)
+            now = time.time()
+            session.add(NewsItem(url="https://a.test/unique-url-42", source="Championat",
+                                 title="Зенит объявил о переходе Жерсона",
+                                 dt_pub_utc=now - 300, dt_detect_utc=now - 300,
+                                 importance_level=4, is_strict=True))
+            await session.commit()
+        await delivery_module.deliver_pending()
+
+    run_with_db(scenario)
+    assert len(bot.sent) == 1
+    text = bot.sent[0][1]
+    assert "Жерсона" in text, f"в сообщении нет заголовка новости: {text[:120]}"
+    assert "unique-url-42" in text, f"в сообщении нет ссылки на оригинал: {text[:120]}"
+
+
+def test_a_bare_subscriber_is_safe_by_default(run_with_db):
+    """
+    Подписчик, заведённый без единого поля, безопасен во всех смыслах.
+
+    Все умолчания модели существовали только в виде комментариев: тесты
+    задавали поля руками и на значения по умолчанию не смотрели ни разу.
+    А умолчания здесь несут смысл: «не платил» (иначе доступ раздаётся даром),
+    «подписан сейчас» (иначе уедет весь архив), «не заблокирован».
+    """
+    async def scenario(maker):
+        async with maker() as session:
+            session.add(Subscriber(user_id=7777))
+            await session.commit()
+        async with maker() as session:
+            return (await session.execute(select(Subscriber))).scalars().one()
+
+    sub = run_with_db(scenario)
+    assert subscriptions.is_active(sub) is False, (
+        "подписчик без оплаты считается активным — доступ раздаётся даром")
+    assert sub.blocked is False, "свежий подписчик помечен заблокированным"
+    assert sub.min_level == 0, f"тариф по умолчанию {sub.min_level}, а должен быть «всё»"
+    assert time.time() - sub.created_at < 60, (
+        f"момент подписки не проставлен: {sub.created_at}. "
+        f"Нулевая дата означает, что новому подписчику уедет весь архив")
+
+
+def test_a_bare_delivery_starts_as_an_attempt(run_with_db):
+    """Строка доставки по умолчанию — «пробуем», а не «доставлено»."""
+    async def scenario(maker):
+        async with maker() as session:
+            session.add(Delivery(news_id=1, subscriber_id=1))
+            await session.commit()
+        async with maker() as session:
+            return (await session.execute(select(Delivery))).scalars().one()
+
+    row = run_with_db(scenario)
+    assert row.state == "sending", f"умолчание состояния: {row.state!r}"
+    assert row.attempts == 0, f"счётчик попыток стартует с {row.attempts}"
+
+
+def test_news_saved_outside_the_parser_is_not_urgent_by_default(run_with_db):
+    """
+    Новость, записанная мимо парсера, не получает высший уровень.
+
+    Иначе тариф «только срочное» вывалит подписчику всё, что попало в базу
+    в обход `save_items` — например, при восстановлении из копии.
+    """
+    async def scenario(maker):
+        async with maker() as session:
+            now = time.time()
+            session.add(NewsItem(url="https://a.test/bare", source="X", title="без уровня",
+                                 dt_pub_utc=now, dt_detect_utc=now))
+            await session.commit()
+        async with maker() as session:
+            return (await session.execute(select(NewsItem))).scalars().one()
+
+    assert run_with_db(scenario).importance_level == 0
+
+
+def test_the_batch_limit_holds_at_its_shipped_size(run_with_db, monkeypatch):
+    """
+    За прогон подписчик получает не больше поставляемого батча.
+
+    Значение берётся из модуля, а сценарий строится ОТ него с запасом: снижение
+    предела ловилось и раньше, а вот повышение до десяти тысяч — нет. Батч
+    нужен затем, чтобы вернувшийся после паузы не получил стену сообщений
+    подряд.
+    """
+    from app.core.config import settings as cfg
+    monkeypatch.setattr(cfg, "ENABLE_SUBSCRIPTIONS", True)
+    bot = _Recorder()
+    monkeypatch.setattr(delivery_module, "bot", bot)
+    batch = delivery_module.BATCH_PER_SUBSCRIBER
+    assert batch < 100, f"батч {batch} слишком велик, чтобы быть защитой"
+
+    async def scenario(maker):
+        async with maker() as session:
+            _add_sub(session, 1001, min_level=0)
+            for n in range(batch + 5):
+                _fresh_news(session, 1, f"https://a.test/b{n}", ago=(n + 1) * 60)
+            await session.commit()
+        await delivery_module.deliver_pending()
+
+    run_with_db(scenario)
+    assert len(bot.sent) == batch, (
+        f"за прогон ушло {len(bot.sent)} сообщений при пределе {batch}")
+
+
+def test_the_oldest_news_goes_out_first(run_with_db, monkeypatch):
+    """
+    Из очереди больше батча первыми уходят САМЫЕ СТАРЫЕ.
+
+    С обратным порядком старые новости голодают вечно, пока поток не иссякнет,
+    — и это тем заметнее, чем активнее день.
+    """
+    from app.core.config import settings as cfg
+    monkeypatch.setattr(cfg, "ENABLE_SUBSCRIPTIONS", True)
+    bot = _Recorder()
+    monkeypatch.setattr(delivery_module, "bot", bot)
+    batch = delivery_module.BATCH_PER_SUBSCRIBER
+
+    async def scenario(maker):
+        async with maker() as session:
+            # Подписан давно, и все новости — внутри окна доставки: иначе
+            # граница по дате подписки отсечёт старые раньше, чем до них
+            # дойдёт очередь, и тест будет мерить не порядок, а границу.
+            _add_sub(session, 1001, min_level=0, created_at=time.time() - 11 * HOUR)
+            now = time.time()
+            for n in range(batch + 3):
+                moment = now - (n + 1) * 120
+                session.add(NewsItem(url=f"https://a.test/age{n}", source="Championat",
+                                     title=f"Зенит: новость номер {n}",
+                                     dt_pub_utc=moment, dt_detect_utc=moment,
+                                     importance_level=1))
+            await session.commit()
+        await delivery_module.deliver_pending()
+
+    run_with_db(scenario)
+    body = "\n".join(t for _, t in bot.sent)
+    # Самая старая — с наибольшим номером.
+    oldest = f"номер {batch + 2}"
+    newest = "номер 0"
+    assert oldest in body, f"самая старая новость не ушла первой партией: нет «{oldest}»"
+    assert newest not in body, (
+        "самая свежая уехала вперёд старых — старые будут голодать")
