@@ -182,6 +182,11 @@ class Payment(Base):
     days: Mapped[int] = mapped_column(Integer, default=0)
     paid_at: Mapped[float] = mapped_column(Float, default=time.time)
 
+    # Возвращён ли платёж. Отдельным полем, а не удалением строки: журнал
+    # платежей — это след, и возврат из него не должен стирать сам факт оплаты.
+    # Оно же делает возврат идемпотентным: повтор события ничего не отберёт.
+    refunded_at: Mapped[float] = mapped_column(Float, default=0.0)
+
 
 # Столбцы, добавленные после первого релиза. create_all() их не доносит: она
 # создаёт недостающие ТАБЛИЦЫ, а существующую не трогает вовсе. На живой базе
@@ -211,6 +216,9 @@ _ADDED_COLUMNS = {
     },
     "deliveries": {
         "attempts": "INTEGER NOT NULL DEFAULT 0",
+    },
+    "payments": {
+        "refunded_at": "FLOAT NOT NULL DEFAULT 0",
     },
 }
 

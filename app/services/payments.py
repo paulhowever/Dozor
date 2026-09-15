@@ -165,3 +165,48 @@ async def notify_expired() -> int:
                 log.error(f"Told {told} about expiry but failed to record it: "
                           f"{type(e).__name__}: {e}")
     return told
+
+
+async def revoke(session, user_id: int, charge_id: str) -> bool:
+    """
+    Отобрать дни, начисленные платежом, который вернули. True — отобрали.
+
+    Без этого возврат превращается в бесплатную подписку, повторяемую сколько
+    угодно раз: заплатил, получил месяц, попросил деньги назад через поддержку
+    Telegram — доступ остался. Наше согласие на возврат при этом не требуется,
+    так что защищаться надо на своей стороне.
+
+    Отбираем РОВНО столько, сколько дал этот платёж, и не трогаем оплаченное
+    другими: подписчик мог платить дважды, и возврат второго — не повод
+    аннулировать первый.
+
+    Идемпотентно: повтор события о возврате ничего не отберёт второй раз.
+    Коммит, как и в grant, остаётся за вызывающим.
+    """
+    row = (await session.execute(select(Payment).where(
+        Payment.charge_id == charge_id,
+        Payment.user_id == user_id))).scalar_one_or_none()
+    if row is None:
+        # Платежа не знаем — отбирать нечего. Иначе подделанное или запоздавшее
+        # событие могло бы срезать чужое оплаченное.
+        log.warning(f"Refund for unknown charge {charge_id} from {user_id}, ignoring")
+        return False
+    if row.refunded_at:
+        log.info(f"Refund {charge_id} already applied, ignoring repeat")
+        return False
+
+    sub = (await session.execute(select(Subscriber).where(
+        Subscriber.user_id == user_id))).scalar_one_or_none()
+    if sub is not None:
+        # Не опускаемся ниже «сейчас»: отрицательный остаток бессмыслен, а
+        # возврат старого платежа не должен уводить подписку в минус.
+        await session.execute(
+            update(Subscriber)
+            .where(Subscriber.id == sub.id)
+            .values(paid_until=func.max(Subscriber.paid_until - row.days * DAY,
+                                        time.time() - 1)))
+        await session.refresh(sub)
+
+    row.refunded_at = time.time()
+    log.warning(f"Refunded {row.days} days from {user_id} (charge {charge_id})")
+    return True

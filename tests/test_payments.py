@@ -628,3 +628,103 @@ def test_a_returning_subscriber_is_unblocked_by_any_command(run_with_db):
     sub = run_with_db(scenario)
     assert sub.blocked is False, (
         "подписчик написал боту, значит не блокирует его — а флаг остался")
+
+
+# ---------- возвраты ----------
+
+def test_a_refund_takes_the_days_back(run_with_db):
+    """
+    Возврат отбирает начисленные дни.
+
+    Без этого возврат — бесплатная подписка, повторяемая сколько угодно раз:
+    заплатил, получил месяц, попросил деньги назад через поддержку Telegram,
+    доступ остался. Наше согласие на возврат при этом не требуется.
+    """
+    async def scenario(maker):
+        async with maker() as session:
+            _sub(session, paid_until=0.0)
+            await session.commit()
+        async with maker() as session:
+            await payments.grant(session, 1001, charge_id="r1", source="stars", stars=250)
+            await session.commit()
+        async with maker() as session:
+            taken = await payments.revoke(session, 1001, charge_id="r1")
+            await session.commit()
+        async with maker() as session:
+            return taken, (await session.execute(select(Subscriber))).scalars().one()
+
+    taken, sub = run_with_db(scenario)
+    assert taken is True
+    assert not subscriptions.is_active(sub), (
+        f"после возврата подписка ещё жива: осталось "
+        f"{(sub.paid_until - time.time())/DAY:.1f} дней")
+
+
+def test_a_refund_only_takes_back_what_that_payment_gave(run_with_db):
+    """
+    Возврат одного платежа не отбирает оплаченное другим.
+
+    Подписчик мог платить дважды; вернуть ему второй платёж — не повод
+    аннулировать первый.
+    """
+    async def scenario(maker):
+        async with maker() as session:
+            _sub(session, paid_until=0.0)
+            await session.commit()
+        for cid in ("a", "b"):
+            async with maker() as session:
+                await payments.grant(session, 1001, charge_id=cid, source="stars", stars=250)
+                await session.commit()
+        async with maker() as session:
+            await payments.revoke(session, 1001, charge_id="b")
+            await session.commit()
+        async with maker() as session:
+            return (await session.execute(select(Subscriber))).scalars().one()
+
+    sub = run_with_db(scenario)
+    left = (sub.paid_until - time.time()) / DAY
+    assert 29 < left <= 30, (
+        f"возврат второго платежа оставил {left:.1f} дней, а должен был оставить "
+        f"тридцать от первого")
+
+
+def test_an_unknown_refund_changes_nothing(run_with_db):
+    """
+    Возврат платежа, которого мы не знаем, ничего не отбирает.
+
+    Иначе подделанное или запоздавшее событие могло бы срезать оплаченное.
+    """
+    async def scenario(maker):
+        async with maker() as session:
+            _sub(session, paid_until=time.time() + 10 * DAY)
+            await session.commit()
+        async with maker() as session:
+            taken = await payments.revoke(session, 1001, charge_id="неизвестный")
+            await session.commit()
+        async with maker() as session:
+            return taken, (await session.execute(select(Subscriber))).scalars().one()
+
+    taken, sub = run_with_db(scenario)
+    assert taken is False
+    assert (sub.paid_until - time.time()) / DAY > 9
+
+
+def test_the_same_refund_does_not_take_days_twice(run_with_db):
+    """Повтор события о возврате не отбирает дни второй раз."""
+    async def scenario(maker):
+        async with maker() as session:
+            _sub(session, paid_until=0.0)
+            await session.commit()
+        for cid in ("a", "b"):
+            async with maker() as session:
+                await payments.grant(session, 1001, charge_id=cid, source="stars", stars=250)
+                await session.commit()
+        for _ in range(3):
+            async with maker() as session:
+                await payments.revoke(session, 1001, charge_id="b")
+                await session.commit()
+        async with maker() as session:
+            return (await session.execute(select(Subscriber))).scalars().one()
+
+    left = (run_with_db(scenario).paid_until - time.time()) / DAY
+    assert 29 < left <= 30, f"тройной повтор возврата срезал лишнее: {left:.1f} дней"

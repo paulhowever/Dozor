@@ -242,3 +242,77 @@ def test_the_external_button_is_not_shown_without_a_way_to_grant(run_with_db, mo
     urls = [b.url for row in sent[0].inline_keyboard for b in row if b.url]
     assert not urls, (
         f"в меню оплаты есть внешняя ссылка, а пути начисления по ней нет: {urls}")
+
+
+def test_a_refund_event_revokes_access(run_with_db):
+    """
+    Событие о возврате принимается и отбирает доступ.
+
+    aiogram 3.31 отдаёт его как `Message.refunded_payment` — то есть оно до
+    бота ДОХОДИТ, и мы его просто не принимали. Без обработчика возврат звёзд
+    оставался бесплатной подпиской.
+    """
+    from app.core.database import Subscriber
+    from app.services import subscriptions
+
+    class _Refunded:
+        def __init__(self, charge="ch-1"):
+            self.from_user = type("U", (), {"id": 1001})()
+            self.replies = []
+            self.refunded_payment = type("RP", (), {
+                "telegram_payment_charge_id": charge,
+                "invoice_payload": "tier:3",
+                "total_amount": 250,
+                "currency": "XTR",
+            })()
+
+        async def answer(self, text, **kw):
+            self.replies.append(text)
+
+    async def scenario(maker):
+        await handler.on_paid(_PaidMessage())
+        msg = _Refunded()
+        await handler.on_refunded(msg)
+        async with maker() as session:
+            return msg, (await session.execute(select(Subscriber))).scalars().one()
+
+    msg, sub = run_with_db(scenario)
+    assert not subscriptions.is_active(sub), "после возврата доступ остался"
+    assert msg.replies, "подписчику не сказали, что доступ снят"
+
+
+def test_the_refund_router_is_registered():
+    """
+    Обработчик возврата подключён к роутеру.
+
+    Незарегистрированный он опаснее отсутствующего: выглядит как защита, а
+    событие уходит в никуда, и возврат снова становится бесплатной подпиской.
+
+    Сверяем по самой функции, а не по тексту фильтра: repr фильтра — это тот же
+    грep по исходнику, запрещённый правилами проекта, и он сломался бы от
+    переименования внутри aiogram.
+    """
+    import asyncio
+
+    class _RefundShaped:
+        from_user = type("U", (), {"id": 1})()
+        refunded_payment = type("RP", (), {"telegram_payment_charge_id": "x"})()
+
+    class _PlainShaped:
+        from_user = type("U", (), {"id": 1})()
+        refunded_payment = None
+
+    # Спрашиваем сам фильтр обработчика, возьмёт ли он такое сообщение.
+    # Проверки «функция есть в списке» недостаточно: подменённый фильтр
+    # оставляет её на месте, а событие всё равно уходит в никуда — поймано
+    # мутацией, которая заменила фильтр на команду и осталась зелёной.
+    registered = [h for h in handler.router.message.handlers
+                  if h.callback is handler.on_refunded]
+    assert registered, "обработчик возврата не зарегистрирован вовсе"
+
+    takes_refund, _ = asyncio.run(registered[0].check(_RefundShaped()))
+    takes_plain, _ = asyncio.run(registered[0].check(_PlainShaped()))
+
+    assert takes_refund, "сообщение о возврате не попадает в обработчик возврата"
+    assert not takes_plain, (
+        "обработчик возврата берёт и обычные сообщения — он перехватит чужое")

@@ -196,6 +196,38 @@ async def _unblock(session, sub) -> None:
             log.error(f"Failed to unblock {sub.user_id}: {type(e).__name__}: {e}")
 
 
+@router.message(F.refunded_payment)
+async def on_refunded(message: Message):
+    """
+    Платёж вернули — отбираем начисленное.
+
+    Событие приходит от Telegram: возврат инициирует поддержка по обращению
+    подписчика, нашего согласия не требуется. Без этого обработчика возврат
+    был бы бесплатной подпиской, повторяемой сколько угодно раз.
+
+    Подписчику говорим прямо: это не наказание и не ошибка, а следствие его же
+    обращения, и молчание здесь читалось бы как поломка.
+    """
+    rp = message.refunded_payment
+    charge = getattr(rp, "telegram_payment_charge_id", "")
+
+    async with async_session() as session:
+        revoked = await payments.revoke(session, message.from_user.id, charge_id=charge)
+        try:
+            await session.commit()
+        except Exception as e:
+            await session.rollback()
+            # Деньги у подписчика, доступ у него же. Громко, потому что дальше
+            # это чинится только руками.
+            log.error(f"REFUNDED BUT NOT REVOKED user={message.from_user.id} "
+                      f"charge={charge}: {type(e).__name__}: {e}", exc_info=True)
+            return
+
+    if revoked:
+        await message.answer("Оплата возвращена, доступ к ленте снят.\n\n"
+                             "Подписаться снова: /subscribe")
+
+
 @router.message(Command("status"))
 async def cmd_status(message: Message):
     """Что с подпиской."""
