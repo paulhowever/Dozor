@@ -29,7 +29,21 @@ class BaseParser(ABC):
     # Все источники ходят под одним User-Agent: строка была скопирована в трёх
     # парсерах, и разойтись ей ничто не мешало. HTML-парсеры добавляют к этому
     # Accept и Accept-Language через HTML_HEADERS.
-    USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+    # Представляемся честно, а не браузером.
+    #
+    # Формально по «User-agent: *» нам разрешено всё: проверено штатным
+    # robotparser, все восемь адресов открыты. Но Sovsport и Sportsdaily —
+    # единственные два, которые мы парсим скрапингом, — поимённо запрещают в
+    # robots.txt Python-urllib, Wget, httplib и десятки других клиентов.
+    # Намерение владельца читается однозначно, и браузерный User-Agent
+    # превращает «читали открытое» в «обходили».
+    #
+    # Риск блокировки замерен ПЕРЕД правкой: под честным именем все шесть
+    # источников ответили ровно так же, как под Chrome, — тот же код, тот же
+    # объём. Ссылка в представлении нужна, чтобы источник мог узнать, кто к
+    # нему ходит, и написать нам вместо того, чтобы блокировать молча.
+    USER_AGENT = ("ZenitWatcherBot/1.0 "
+                  "(+https://github.com/paulhowever/dozor)")
 
     HEADERS = {"User-Agent": USER_AGENT}
 
@@ -131,7 +145,11 @@ class BaseParser(ABC):
                 self.log.info(f"Cold start for {source}: storing backlog without alerts")
 
         async with async_session() as session:
-            for link, title, dt in items:
+            # Автор необязателен: половина лент его не отдаёт, и требовать
+            # значило бы потерять эти новости целиком.
+            for raw in items:
+                link, title, dt = raw[0], raw[1], raw[2]
+                author = raw[3] if len(raw) > 3 else ""
                 # Normalize URL to prevent duplicates from tracking params
                 normalized_link = normalize_url(link)
 
@@ -182,6 +200,7 @@ class BaseParser(ABC):
                     title=title,
                     dt_pub_utc=dt.timestamp(),
                     is_strict=should_alert,
+                    author=author or "",
                     importance_level=level,
                     alert_pending=owes_alert,
                 )

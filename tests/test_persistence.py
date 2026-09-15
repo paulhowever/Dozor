@@ -2346,3 +2346,59 @@ def test_the_level_column_is_added_to_an_existing_database(tmp_path):
     assert stored == 0, (
         "уже лежащие строки получают 0: их уровень неизвестен, а окно доставки "
         "двенадцать часов — до старых новостей тариф всё равно не дотянется")
+
+def test_every_model_column_reaches_an_existing_database(tmp_path):
+    """
+    Ни одна колонка модели не теряется при миграции живой базы.
+
+    `create_all` доносит недостающие ТАБЛИЦЫ целиком, но в существующую
+    таблицу новый столбец не добавляет — для этого есть `_ADDED_COLUMNS`, и
+    заполняется он руками. Забыть там запись легко, а последствие тихое:
+    на чистой базе всё работает, на боевой первый же запрос падает посреди
+    работы, а не при старте.
+
+    Проверка общая и переживёт нас: она создаёт базу по СТАРОЙ схеме (только
+    исходные колонки), прогоняет миграцию и сравнивает результат с моделями.
+    Любая будущая колонка в любой таблице, не попавшая в `_ADDED_COLUMNS`,
+    красит этот тест.
+    """
+    import asyncio
+    import sqlite3
+
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from app.core.database import Base, _add_missing_columns
+
+    db = tmp_path / "old.db"
+    con = sqlite3.connect(db)
+    # Схема первого релиза: без alert_pending и importance_level.
+    con.execute("""CREATE TABLE news_items (
+        id INTEGER PRIMARY KEY, url TEXT, source TEXT, title TEXT,
+        dt_pub_utc REAL, dt_detect_utc REAL, is_strict BOOLEAN, in_digest BOOLEAN)""")
+    con.execute("""CREATE TABLE digest_history (
+        id INTEGER PRIMARY KEY, dt_created REAL, items_count INTEGER)""")
+    #
+    con.commit()
+    con.close()
+
+    async def migrate():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{db.as_posix()}")
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+            await _add_missing_columns(conn)
+        await engine.dispose()
+
+    asyncio.run(migrate())
+
+    con = sqlite3.connect(db)
+    missing = {}
+    for table, meta in Base.metadata.tables.items():
+        actual = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+        absent = {c.name for c in meta.columns} - actual
+        if absent:
+            missing[table] = sorted(absent)
+    con.close()
+
+    assert not missing, (
+        f"колонки не доедут на живую базу: {missing}. "
+        f"Добавьте их в _ADDED_COLUMNS в app/core/database.py — "
+        f"create_all в существующую таблицу столбцы не доносит")

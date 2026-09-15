@@ -43,7 +43,8 @@ class AlertService:
             InlineKeyboardButton(text="❌ Не важно", callback_data=f"fb:0:{news_id}"),
         ]])
 
-    def render(self, source: str, title: str, url: str, published: float | None = None) -> str:
+    def render(self, source: str, title: str, url: str, published: float | None = None,
+               author: str = "") -> str:
         """
         Текст алерта. Вынесен из отправки, чтобы его можно было проверить
         тестом, не поднимая бота.
@@ -63,6 +64,11 @@ class AlertService:
             clean_title = "(без заголовка)"
 
         footer = f"{get_source_emoji(source)} {source}"
+        if author:
+            # Указание автора — обязательное условие ст. 1274 ГК при цитировании
+            # и лицензии CC BY у Sovsport. Печатаем только когда он есть:
+            # «Автор: » без имени — мусор, а не соблюдение условия.
+            footer += f" · {escape_html(author)}"
         if published:
             # Время публикации, а не получения: бот живёт на маке, который
             # засыпает, и разрыв между этими двумя моментами доходит до
