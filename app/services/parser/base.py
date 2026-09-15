@@ -164,8 +164,11 @@ class BaseParser(ABC):
                     skipped_duplicate += 1
                     continue
 
-                # Check if should alert
-                should_alert = importance.should_alert(title)
+                # Уровень берём один раз и сохраняем: по нему различаются
+                # тарифы подписки, а решение об алерте — тот же уровень против
+                # порога, владелец которого один (importance.alerts_at).
+                level, _ = importance.score(title)
+                should_alert = importance.alerts_at(level)
                 # Долг ставим ровно тогда, когда алерт собираемся слать. При
                 # холодном старте и с выключенным рубильником слать нечего, и
                 # долга быть не должно — иначе включение рубильника вывалило бы
@@ -179,6 +182,7 @@ class BaseParser(ABC):
                     title=title,
                     dt_pub_utc=dt.timestamp(),
                     is_strict=should_alert,
+                    importance_level=level,
                     alert_pending=owes_alert,
                 )
                 session.add(item)

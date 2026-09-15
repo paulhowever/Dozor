@@ -30,6 +30,15 @@ class NewsItem(Base):
     # означало бы при включении рубильника вывалить в канал всю историю.
     alert_pending: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
 
+    # Уровень важности 0..4 на момент сохранения. Отдельно от is_strict:
+    # is_strict отвечает на «слать ли алерт» и зависит от порога ALERT_MIN_LEVEL,
+    # а уровень — сама оценка, и по нему различаются тарифы подписки
+    # («только срочное» = 4, «важное» >= 3, «всё» без фильтра).
+    #
+    # Хранится, а не считается на лету, именно ради тарифа: фильтровать выборку
+    # запросом по колонке можно, а по функции от заголовка — нет.
+    importance_level: Mapped[int] = mapped_column(Integer, default=0, index=True)
+
     # For digest tracking
     in_digest: Mapped[bool] = mapped_column(Boolean, default=False)
 
@@ -63,6 +72,10 @@ async_session = async_sessionmaker(engine, expire_on_commit=False)
 _ADDED_COLUMNS = {
     "news_items": {
         "alert_pending": "BOOLEAN NOT NULL DEFAULT 0",
+        # Уже лежащим строкам ставим 0, а не пересчитываем их уровень. Дороже
+        # backfill тут не окупается: окно доставки двенадцать часов, и до
+        # новостей, записанных до миграции, ни один тариф не дотянется.
+        "importance_level": "INTEGER NOT NULL DEFAULT 0",
     },
 }
 
@@ -79,6 +92,10 @@ _ADDED_INDEXES = {
     "ix_news_items_dt_detect_utc": ("news_items", "dt_detect_utc"),
     # Составной под самый частый предикат «ждёт отправки в окне».
     "ix_news_items_queue": ("news_items", "in_digest, dt_detect_utc"),
+    # Тариф подписки — предикат по уровню, и ходить по нему будет джоба
+    # доставки на каждого подписчика. Объявленный в модели index=True на живой
+    # базе остался бы обещанием: create_all существующую таблицу не трогает.
+    "ix_news_items_importance_level": ("news_items", "importance_level"),
 }
 
 

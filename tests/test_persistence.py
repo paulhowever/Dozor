@@ -2233,3 +2233,116 @@ def test_the_shipped_threshold_actually_holds_a_thin_queue(run_with_db, monkeypa
 
     assert run_with_db(scenario) == digest_module.DigestOutcome.WAITING, (
         f"{shipped - 1} новостей при поставляемом пороге {shipped} обязаны ждать")
+
+
+# ---------- уровень важности хранится, а не пересчитывается ----------
+#
+# Тарифы подписки отличаются уровнем важности («только срочное» / «важное» /
+# «всё»). Раньше у новости хранился только булев is_strict, а уровень 0..4
+# считался на лету из заголовка и нигде не оставался — фильтровать по нему
+# запросом было нечем.
+
+def test_a_saved_item_carries_its_importance_level(run_with_db, monkeypatch):
+    """Уровень записывается при сохранении и совпадает с тем, что даёт оценка."""
+    from app.services import importance
+    from app.services.parser import base as base_module
+
+    class _Parser(base_module.BaseParser):
+        BASE_URL = "https://a.test"
+
+        async def poll(self):
+            return []
+
+    monkeypatch.setattr(settings, "ENABLE_INSTANT_ALERTS", False)
+    title = "«Зенит» объявил о переходе Жерсона"
+
+    async def scenario(maker):
+        await _Parser().save_items("Championat", [_item("https://a.test/lvl", title)])
+        async with maker() as session:
+            row = (await session.execute(
+                select(NewsItem).where(NewsItem.url == "https://a.test/lvl"))).scalar_one()
+            return row.importance_level
+
+    stored = run_with_db(scenario)
+    expected = importance.score(title)[0]
+    assert stored == expected, (
+        f"сохранён уровень {stored}, а оценка даёт {expected}")
+    assert stored > 0, "для этого заголовка уровень обязан быть ненулевым"
+
+
+def test_the_stored_level_agrees_with_the_alert_decision(run_with_db, monkeypatch):
+    """
+    Хранимый уровень и решение об алерте не должны разъезжаться.
+
+    Порог живёт в одном месте — importance.alerts_at. Если сохранять уровень
+    одним путём, а решать об алерте другим, получим новость с уровнем 4 и
+    is_strict=False, и тариф «только срочное» будет врать.
+    """
+    from app.services import importance
+    from app.services.parser import base as base_module
+
+    class _Parser(base_module.BaseParser):
+        BASE_URL = "https://a.test"
+
+        async def poll(self):
+            return []
+
+    monkeypatch.setattr(settings, "ENABLE_INSTANT_ALERTS", False)
+    titles = [
+        "«Зенит» объявил о переходе Жерсона",
+        "Семак рассказал о погоде в Санкт-Петербурге",
+        "Кассьерра получил травму в матче с «Динамо»",
+    ]
+
+    async def scenario(maker):
+        await _Parser().save_items("Championat", [
+            _item(f"https://a.test/agree{n}", t) for n, t in enumerate(titles)])
+        async with maker() as session:
+            rows = (await session.execute(select(NewsItem))).scalars().all()
+            return [(r.title, r.importance_level, r.is_strict) for r in rows]
+
+    for title, level, strict in run_with_db(scenario):
+        assert strict == importance.alerts_at(level), (
+            f"уровень {level} и is_strict={strict} разъехались на «{title[:50]}»")
+
+
+def test_the_level_column_is_added_to_an_existing_database(tmp_path):
+    """
+    Колонка доносится миграцией на живую базу.
+
+    create_all() создаёт недостающие ТАБЛИЦЫ, а существующую не трогает вовсе:
+    без записи в _ADDED_COLUMNS новый столбец на боевой базе не появился бы, и
+    первый же запрос упал бы посреди работы, а не при старте.
+    """
+    import asyncio
+    import sqlite3
+
+    db = tmp_path / "old.db"
+    con = sqlite3.connect(db)
+    con.execute("""CREATE TABLE news_items (
+        id INTEGER PRIMARY KEY, url TEXT, source TEXT, title TEXT,
+        dt_pub_utc REAL, dt_detect_utc REAL, is_strict BOOLEAN,
+        alert_pending BOOLEAN, in_digest BOOLEAN)""")
+    con.execute("INSERT INTO news_items (url, title) VALUES ('https://a.test/old', 'старая')")
+    con.commit()
+    con.close()
+
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from app.core.database import _add_missing_columns
+
+    async def migrate():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{db.as_posix()}")
+        async with engine.begin() as conn:
+            await _add_missing_columns(conn)
+        await engine.dispose()
+
+    asyncio.run(migrate())
+
+    con = sqlite3.connect(db)
+    cols = {r[1] for r in con.execute("PRAGMA table_info(news_items)")}
+    stored = con.execute("SELECT importance_level FROM news_items").fetchone()[0]
+    con.close()
+    assert "importance_level" in cols, f"колонка не доехала: {sorted(cols)}"
+    assert stored == 0, (
+        "уже лежащие строки получают 0: их уровень неизвестен, а окно доставки "
+        "двенадцать часов — до старых новостей тариф всё равно не дотянется")

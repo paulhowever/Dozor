@@ -120,6 +120,18 @@ def score(title: str) -> tuple[int, str]:
     return level, emoji
 
 
+def alerts_at(level: int) -> bool:
+    """
+    Достаточен ли уровень для мгновенного алерта.
+
+    Единственный владелец порога. Отдельно от should_alert, потому что
+    сохраняющий код уже знает уровень и пересчитывать его из заголовка значило
+    бы лемматизировать дважды; а вписать сравнение по месту — значило бы завести
+    второе определение «слать ли», которое разъедется с этим.
+    """
+    return level >= settings.ALERT_MIN_LEVEL
+
+
 def should_alert(title: str) -> bool:
     """
     Слать ли мгновенный алерт.
@@ -128,4 +140,4 @@ def should_alert(title: str) -> bool:
     которым выбрано значение по умолчанию. Ниже порог — больше новостей
     доезжает срочными, но и больше шума.
     """
-    return score(title)[0] >= settings.ALERT_MIN_LEVEL
+    return alerts_at(score(title)[0])
