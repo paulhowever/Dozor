@@ -104,8 +104,9 @@ def register_handlers(dispatcher):
     # Кнопка «сделать пост» — только когда подписка включена. Роутер, висящий
     # при выключенной функции, перехватывал бы нажатия и отвечал на них.
     if settings.ENABLE_SUBSCRIPTIONS:
-        from app.bot.handlers import post
+        from app.bot.handlers import payment, post
         dispatcher.include_router(post.router)
+        dispatcher.include_router(payment.router)
 
 
 async def main():

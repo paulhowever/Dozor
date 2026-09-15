@@ -1,0 +1,210 @@
+"""
+Обработчики оплаты.
+
+Два требования Telegram здесь не рекомендации, а условия работы:
+
+* на pre_checkout_query надо ответить в течение десяти секунд, иначе платёж
+  отменяется на стороне Telegram — деньги не спишутся, а подписчик увидит
+  ошибку и решит, что бот сломан;
+* бот обязан отвечать на /paysupport. Это прямое требование ToS для платных
+  ботов, а не вежливость.
+"""
+import time
+
+from sqlalchemy import select
+
+from app.bot.handlers import payment as handler
+from app.core.database import Subscriber
+from app.services import subscriptions
+
+DAY = 86400
+
+
+class _Answerable:
+    def __init__(self, user_id=1001):
+        self.from_user = type("U", (), {"id": user_id})()
+        self.replies = []
+
+    async def answer(self, text="", **kw):
+        self.replies.append(text)
+
+
+class _PreCheckout(_Answerable):
+    def __init__(self, user_id=1001, payload="tier:3"):
+        super().__init__(user_id)
+        self.invoice_payload = payload
+        self.id = "pcq-1"
+        self.ok = None
+
+    async def answer(self, ok=True, error_message=None, **kw):
+        self.ok = ok
+        self.replies.append(error_message or "ok")
+
+
+class _PaidMessage(_Answerable):
+    def __init__(self, user_id=1001, charge="ch-1", payload="tier:3", stars=100):
+        super().__init__(user_id)
+        self.successful_payment = type("SP", (), {
+            "telegram_payment_charge_id": charge,
+            "invoice_payload": payload,
+            "total_amount": stars,
+            "currency": "XTR",
+        })()
+
+
+def test_pre_checkout_is_always_answered(run_with_db):
+    """
+    Без ответа Telegram отменит платёж через десять секунд.
+
+    Причём выглядеть это будет как поломка бота, а не как наш отказ: подписчик
+    увидит ошибку оплаты, деньги не спишутся, и он уйдёт.
+    """
+    async def scenario(maker):
+        q = _PreCheckout()
+        await handler.pre_checkout(q)
+        return q
+
+    q = run_with_db(scenario)
+    assert q.ok is True, f"pre_checkout не подтверждён: {q.replies}"
+
+
+def test_a_broken_payload_is_rejected_not_ignored(run_with_db):
+    """
+    Непонятный заказ отклоняется ЯВНО, а не проходит молча.
+
+    Пропустить его значит взять деньги, не зная, за какой тариф, — и потом
+    решать это вручную с подписчиком, у которого уже списали.
+    """
+    async def scenario(maker):
+        q = _PreCheckout(payload="мусор")
+        await handler.pre_checkout(q)
+        return q
+
+    q = run_with_db(scenario)
+    assert q.ok is False, "заказ с непонятным содержимым подтверждён"
+
+
+def test_a_successful_payment_grants_the_subscription(run_with_db):
+    async def scenario(maker):
+        msg = _PaidMessage()
+        await handler.on_paid(msg)
+        async with maker() as session:
+            return msg, (await session.execute(select(Subscriber))).scalars().one()
+
+    msg, sub = run_with_db(scenario)
+    assert subscriptions.is_active(sub), "после оплаты подписка неактивна"
+    assert sub.min_level == 3, f"тариф не применён: {sub.min_level}"
+    assert msg.replies, "подписчику не подтвердили оплату"
+
+
+def test_a_repeated_payment_notification_thanks_only_once(run_with_db):
+    """
+    Повтор апдейта не приводит ко второму «спасибо за оплату».
+
+    Подписчик, получивший два подтверждения на один платёж, идёт проверять, не
+    списали ли с него дважды, — и это худшее, чем можно встретить нового
+    клиента.
+    """
+    async def scenario(maker):
+        first, second = _PaidMessage(), _PaidMessage()
+        await handler.on_paid(first)
+        await handler.on_paid(second)
+        async with maker() as session:
+            sub = (await session.execute(select(Subscriber))).scalars().one()
+        return first, second, sub
+
+    first, second, sub = run_with_db(scenario)
+    left = (sub.paid_until - time.time()) / DAY
+    assert 29 < left <= 30, f"повтор начислил {left:.1f} дней"
+    assert first.replies, "первое подтверждение не отправлено"
+    assert not second.replies, f"на повтор ответили ещё раз: {second.replies}"
+
+
+def test_paysupport_answers(run_with_db):
+    """Ответ на /paysupport — прямое требование ToS для платных ботов."""
+    async def scenario(maker):
+        msg = _Answerable()
+        await handler.cmd_paysupport(msg)
+        return msg
+
+    msg = run_with_db(scenario)
+    assert msg.replies, "бот не отвечает на /paysupport — это нарушение ToS"
+
+
+def test_status_tells_an_unsubscribed_user_what_to_do(run_with_db):
+    async def scenario(maker):
+        msg = _Answerable(user_id=404)
+        await handler.cmd_status(msg)
+        return msg
+
+    msg = run_with_db(scenario)
+    assert msg.replies and len(msg.replies[0]) > 10, "пустой ответ на /status"
+
+
+def test_status_shows_when_the_subscription_ends(run_with_db):
+    async def scenario(maker):
+        async with maker() as session:
+            session.add(Subscriber(user_id=1001, min_level=3,
+                                   paid_until=time.time() + 5 * DAY,
+                                   created_at=time.time() - DAY))
+            await session.commit()
+        msg = _Answerable()
+        await handler.cmd_status(msg)
+        return msg
+
+    text = run_with_db(scenario).replies[0]
+    assert "5" in text or "дн" in text.lower(), f"в статусе нет срока: {text[:120]}"
+
+
+def test_the_payment_router_is_registered():
+    """
+    Роутер подключён к боту.
+
+    Незарегистрированный обработчик оплаты — худший из всех: подписчик платит,
+    Telegram шлёт подтверждение, а его никто не принимает. Деньги списаны,
+    доступа нет, и в логе пусто.
+    """
+    from app.core.config import settings as cfg
+    import app.main as main_module
+
+    registered = []
+
+    class _Dispatcher:
+        def include_router(self, router):
+            registered.append(router)
+
+        def __getattr__(self, name):
+            return lambda *a, **kw: None
+
+    before = cfg.ENABLE_SUBSCRIPTIONS
+    cfg.ENABLE_SUBSCRIPTIONS = True
+    try:
+        main_module.register_handlers(_Dispatcher())
+    finally:
+        cfg.ENABLE_SUBSCRIPTIONS = before
+
+    assert handler.router in registered, (
+        "роутер оплаты не подключён — подтверждение платежа примет некому")
+
+
+def test_the_shipped_tariffs_are_sane():
+    """
+    Поставляемые тарифы разобраны и упорядочены по строгости.
+
+    Чем уже тариф, тем он дешевле: «только срочное» это меньше новостей, а не
+    привилегия. Перепутанный порядок цен заметит первый же клиент, и объяснить
+    это будет нечем.
+    """
+    from app.core.config import Settings
+
+    shipped = Settings.model_fields["TARIFF_STARS"].default
+    before = handler.settings.TARIFF_STARS
+    handler.settings.TARIFF_STARS = shipped
+    try:
+        prices = handler.tariffs()
+    finally:
+        handler.settings.TARIFF_STARS = before
+
+    assert set(prices) == {0, 3, 4}, f"разобрано не то: {prices}"
+    assert prices[4] < prices[3] < prices[0], (
+        f"узкий тариф дороже широкого: {prices}")

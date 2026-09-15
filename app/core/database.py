@@ -93,6 +93,12 @@ class Subscriber(Base):
     # возвращаем. Смешать эти два события значит наказать того, кто заплатил.
     blocked: Mapped[bool] = mapped_column(Boolean, default=False)
 
+    # Сказали ли ему, что подписка кончилась. Одноразовость в пределах периода,
+    # а не навсегда: при продлении флаг снимается, иначе о следующем истечении
+    # мы промолчим. Без него оплаченный продукт просто перестаёт работать в
+    # тишине, и подписчик решает, что бот сломался.
+    expiry_notified: Mapped[bool] = mapped_column(Boolean, default=False)
+
     # Чем платил: stars или внешний провайдер. На доступ не влияет — оба
     # контура пишут в одно paid_until, — но нужно для разбора платежей.
     source: Mapped[str] = mapped_column(String, default="")
@@ -139,6 +145,36 @@ class Delivery(Base):
     error: Mapped[str] = mapped_column(String, default="")
 
 
+class Payment(Base):
+    """
+    Журнал платежей. Отдельно от подписки, и не ради красоты.
+
+    Во-первых, `charge_id` с уникальным ограничением — это защита от двойного
+    начисления на уровне БАЗЫ, а не только кода. Telegram вправе повторить
+    доставку апдейта; без такой защиты повтор дарит подписчику лишний месяц, а
+    при внешнем провайдере — наоборот, скрывает недоплату.
+
+    Во-вторых, это след. Деньги отличаются от новостей тем, что при споре надо
+    предъявить, кто, когда и сколько заплатил. По одному полю `paid_until`
+    этого не восстановить.
+    """
+    __tablename__ = "payments"
+    __table_args__ = (UniqueConstraint("charge_id", name="uq_payment_charge"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(Integer, index=True)
+
+    # Идентификатор платежа у провайдера. Для звёзд это
+    # telegram_payment_charge_id, для внешнего — его номер операции. Именно по
+    # нему и только по нему решается, начислять или нет.
+    charge_id: Mapped[str] = mapped_column(String, index=True)
+
+    source: Mapped[str] = mapped_column(String, default="")
+    stars: Mapped[int] = mapped_column(Integer, default=0)
+    days: Mapped[int] = mapped_column(Integer, default=0)
+    paid_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+
 # Столбцы, добавленные после первого релиза. create_all() их не доносит: она
 # создаёт недостающие ТАБЛИЦЫ, а существующую не трогает вовсе. На живой базе
 # новый столбец так и не появился бы, и первый же запрос упал бы с
@@ -154,6 +190,18 @@ _ADDED_COLUMNS = {
         # backfill тут не окупается: окно доставки двенадцать часов, и до
         # новостей, записанных до миграции, ни один тариф не дотянется.
         "importance_level": "INTEGER NOT NULL DEFAULT 0",
+    },
+    # Таблицы подписки. Их create_all создаёт целиком, если их ещё нет, — но
+    # ровно один раз. Дальше каждый новый столбец обязан появиться ЗДЕСЬ, иначе
+    # на базе, где таблица уже есть с прошлого выката, он не заведётся, и
+    # первый же запрос упадёт на «no such column» посреди работы.
+    #
+    # Поймано вживую: expiry_notified уронил тестового бота именно так.
+    "subscribers": {
+        "expiry_notified": "BOOLEAN NOT NULL DEFAULT 0",
+    },
+    "deliveries": {
+        "attempts": "INTEGER NOT NULL DEFAULT 0",
     },
 }
 
@@ -180,6 +228,12 @@ _ADDED_INDEXES = {
 async def _add_missing_columns(conn):
     for table, columns in _ADDED_COLUMNS.items():
         existing = {row[1] for row in await conn.execute(text(f"PRAGMA table_info({table})"))}
+        if not existing:
+            # Таблицы нет вовсе — значит её создаст create_all, сразу со всеми
+            # столбцами. PRAGMA на несуществующую таблицу возвращает пусто, и
+            # без этой проверки мы пытались бы добавить в неё колонку и падали
+            # на «no such table».
+            continue
         for name, ddl in columns.items():
             if name not in existing:
                 await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))

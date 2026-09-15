@@ -13,7 +13,7 @@ from app.services.parser.sportsru import SportsRuParser
 from app.services.parser.sport24 import Sport24Parser
 from app.services.alerts import alert_service
 from app.services import daily_review
-from app.services import delivery, heartbeat
+from app.services import delivery, heartbeat, payments
 from app.services.digest import DigestService
 import logging
 
@@ -216,6 +216,13 @@ def setup_scheduler():
             tracked(delivery.deliver_pending), "interval", next_run_time=_at_once(),
             minutes=settings.SUBSCRIPTION_DELIVERY_MINUTES, id="subscription_delivery")
         log.info(f"Subscription delivery: every {settings.SUBSCRIPTION_DELIVERY_MINUTES} min")
+
+        # Уведомление об истечении. Раз в два часа, а не раз в минуту: точность
+        # тут не нужна вовсе, а лишние пробуждения ради письма, которое каждому
+        # уходит один раз за период, — пустая работа.
+        scheduler.add_job(
+            tracked(payments.notify_expired), "interval", next_run_time=_at_once(),
+            hours=2, id="subscription_expiry")
 
     # Morning digest (cron at 08:00 MSK) - sends accumulated night news.
     # tracked — по той же причине, что и у остальных: утренний выпуск отправляет
