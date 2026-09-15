@@ -390,3 +390,77 @@ def test_the_attempt_is_recorded_before_the_send(run_with_db, monkeypatch):
     assert seen.get("rows") == 1, (
         f"на момент отправки строк доставки было {seen.get('rows')}, а надо 1: "
         f"попытка обязана отмечаться до отправки")
+
+
+# ---------- джоба в расписании ----------
+
+def _registered_jobs():
+    """Джобы с id, которые ставит setup_scheduler."""
+    from app.services import scheduler
+
+    out = {}
+
+    class _Collector:
+        def add_job(self, func, *args, **kwargs):
+            if kwargs.get("id"):
+                out[kwargs["id"]] = (func, args[0] if args else None, kwargs)
+
+        def start(self):
+            pass
+
+    original, scheduler.scheduler = scheduler.scheduler, _Collector()
+    try:
+        scheduler.setup_scheduler()
+    finally:
+        scheduler.scheduler = original
+    return out
+
+
+def test_delivery_is_not_scheduled_while_the_switch_is_off(monkeypatch):
+    """
+    С выключенным рубильником джобы нет в расписании вовсе.
+
+    Не «есть, но ничего не делает»: мерж ветки в main не должен добавлять на
+    работающий бот даже холостых пробуждений, а джоба, которую видно в
+    расписании, читается как работающая функция.
+    """
+    from app.core.config import settings as cfg
+    monkeypatch.setattr(cfg, "ENABLE_SUBSCRIPTIONS", False)
+    assert "subscription_delivery" not in _registered_jobs()
+
+
+def test_delivery_is_scheduled_when_switched_on(monkeypatch):
+    from app.core.config import settings as cfg
+    monkeypatch.setattr(cfg, "ENABLE_SUBSCRIPTIONS", True)
+    jobs = _registered_jobs()
+    assert "subscription_delivery" in jobs, (
+        f"джоба рассылки не зарегистрирована: {sorted(jobs)}")
+
+
+def test_the_delivery_job_waits_for_shutdown(monkeypatch):
+    """
+    Джоба обёрнута в tracked, иначе остановка её не дождётся.
+
+    Рассылка отправляет и лишь потом помечает отправленное. Отмена между этими
+    шагами оставляет строку в состоянии sending навсегда: следующий прогон её
+    не тронет, и новость для подписчика пропадёт молча.
+    """
+    from app.core.config import settings as cfg
+    monkeypatch.setattr(cfg, "ENABLE_SUBSCRIPTIONS", True)
+    func, _trigger, _kw = _registered_jobs()["subscription_delivery"]
+    assert getattr(func, "__name__", "") == "run", (
+        f"джоба рассылки зарегистрирована без tracked: "
+        f"{getattr(func, '__name__', func)!r}")
+
+
+def test_the_delivery_job_runs_on_an_interval(monkeypatch):
+    """
+    Интервал, а не крон. Рассылка — это «разгрести накопившееся», у неё нет
+    момента, в который надо попасть; крон на перезапуске просто пропустил бы
+    окно и молча ничего не разослал.
+    """
+    from app.core.config import settings as cfg
+    monkeypatch.setattr(cfg, "ENABLE_SUBSCRIPTIONS", True)
+    _func, trigger, kwargs = _registered_jobs()["subscription_delivery"]
+    assert trigger == "interval", f"тип расписания {trigger!r}, а ожидался interval"
+    assert kwargs.get("minutes") == cfg.SUBSCRIPTION_DELIVERY_MINUTES
