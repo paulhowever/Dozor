@@ -13,6 +13,7 @@ from app.services.parser.sportsru import SportsRuParser
 from app.services.parser.sport24 import Sport24Parser
 from app.services.alerts import alert_service
 from app.services import daily_review
+from app.services import heartbeat
 from app.services.digest import DigestService
 import logging
 
@@ -105,6 +106,16 @@ async def _poll_and_save(parser_cls, source_name):
     # по счётчику пустых опросов.
     log.debug(f"Starting poll for {source_name}")
     items = await parser.poll()
+
+    # Опрос состоялся — процесс работает и сеть есть. Отметка ставится здесь, а
+    # не в save_items: та возвращается сразу при пустой пачке, а пустой улов —
+    # это не отсутствие жизни. В тихие часы пульс обязан продолжать биться,
+    # иначе сторож начнёт ругаться впустую, и на его ругань перестанут смотреть.
+    #
+    # Про диск эта отметка НЕ говорит ничего: она ставится, даже когда база
+    # открыта только на чтение. Доказательство диска — вторая отметка, её
+    # ставит save_items после удачного коммита.
+    heartbeat.polled()
 
     if items:
         missed = _empty_polls.pop(source_name, 0)
