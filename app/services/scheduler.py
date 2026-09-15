@@ -129,6 +129,22 @@ async def morning_digest():
     service = DigestService()
     await service.generate_digest(force=True)
 
+def _at_once():
+    """
+    Момент первого запуска — «прямо сейчас».
+
+    APScheduler без next_run_time отсчитывает интервал ОТ ЗАПУСКА процесса.
+    На маке это терялось в общем шуме: он и так просыпался рывками. На сервере
+    перезапуск — это деплой или ребут, и каждый молча съедал окно: 15 сентября
+    контейнер стартовал в 11:01, а дайджест впервые проснулся бы в 11:31, при
+    последнем выпуске в 10:22. Три выкатки за день складывались в полтора часа
+    тишины сверх обычной.
+
+    Парсеры это делали с самого начала, остальные интервальные джобы — нет.
+    """
+    return datetime.now(ZoneInfo(settings.TZ))
+
+
 def setup_scheduler():
     # Parsers (interval-based)
     if settings.ENABLE_CHAMPIONAT:
@@ -154,12 +170,13 @@ def setup_scheduler():
     # долг мог остаться после падения процесса между коммитом и отправкой, и
     # тогда его некому забрать — опрос про ту новость уже не вспомнит.
     scheduler.add_job(
-        tracked(alert_service.retry_pending), "interval",
+        tracked(alert_service.retry_pending), "interval", next_run_time=_at_once(),
         minutes=settings.ALERT_RETRY_INTERVAL_MINUTES, id="alert_retry")
 
     # Regular digest (interval)
     digest_service = DigestService()
     scheduler.add_job(tracked(digest_service.generate_digest), "interval",
+                      next_run_time=_at_once(),
                       minutes=settings.DIGEST_WINDOW_MINUTES, id="digest")
 
     # Вечерний вопрос владельцу. Не крон, а проверка состояния по интервалу.
@@ -171,7 +188,7 @@ def setup_scheduler():
     # сутки итогов ещё нет», и тогда пропущенный вечер догоняется первым же
     # пробуждением.
     scheduler.add_job(
-        tracked(daily_review.ask_if_due), "interval",
+        tracked(daily_review.ask_if_due), "interval", next_run_time=_at_once(),
         minutes=settings.DAILY_REVIEW_CHECK_MINUTES, id="daily_review")
     log.info(f"Daily review: checking every {settings.DAILY_REVIEW_CHECK_MINUTES} min "
              f"whether the card for a finished day is still missing")
