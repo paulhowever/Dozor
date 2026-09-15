@@ -1,9 +1,23 @@
+import os
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import Field
 from typing import List
 
+# Какой файл настроек читать. По умолчанию боевой — переменная нужна затем,
+# чтобы поднять ВТОРОЙ экземпляр рядом с работающим:
+#
+#     ENV_FILE=.env.dev python -m app.main
+#
+# Без неё имя было зашито в код, и тестовый бот читал бы боевой .env — то есть
+# поднялся бы с боевым токеном и боевой базой. Экспортировать переменные
+# вручную вместо этого недостаточно: незаданные в .env.dev значения подтянулись
+# бы из .env, и изоляция оказалась бы дырявой ровно там, где про неё забыли.
+ENV_FILE = os.getenv("ENV_FILE", ".env")
+
+
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file='.env', env_file_encoding='utf-8', extra='ignore')
+    model_config = SettingsConfigDict(env_file=ENV_FILE, env_file_encoding='utf-8', extra='ignore')
 
     # Telegram
     BOT_TOKEN: str
