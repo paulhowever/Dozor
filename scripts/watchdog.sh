@@ -24,9 +24,12 @@
 # Установка:
 #   1. Завести проверку на https://healthchecks.io (бесплатно), period 15 min,
 #      grace 10 min. Скопировать её UUID.
-#   2. Положить UUID в окружение крона.
+#   2. Положить UUID в ~/.watchdog.env (chmod 600) строкой HC_UUID=<uuid>.
+#      Отдельным файлом, а не в строке крона: URL пинга — это право сказать
+#      «я жив» за наш сервер, а строка крона видна в `crontab -l`.
 #   3. crontab -e:
-#        */10 * * * * HC_UUID=<uuid> /home/bot/dozor/scripts/watchdog.sh
+#        */10 * * * * . $HOME/.watchdog.env 2>/dev/null; HC_UUID="$HC_UUID" \
+#          $HOME/dozor/scripts/watchdog.sh >> $HOME/watchdog.log 2>&1
 #
 # Проверить сторожа можно ровно одним способом: остановить бота и дождаться
 # письма. Непроверенный сторож — не страховка, а её имитация.
