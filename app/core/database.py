@@ -1,6 +1,6 @@
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncAttrs
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
-from sqlalchemy import String, Float, Integer, Boolean, text
+from sqlalchemy import String, Float, Integer, Boolean, UniqueConstraint, text
 from pathlib import Path
 import time
 
@@ -96,6 +96,42 @@ class Subscriber(Base):
     # Чем платил: stars или внешний провайдер. На доступ не влияет — оба
     # контура пишут в одно paid_until, — но нужно для разбора платежей.
     source: Mapped[str] = mapped_column(String, default="")
+
+
+class Delivery(Base):
+    """
+    Что и кому уже ушло в личку.
+
+    Отдельная сущность, а не флаг на новости, и это принципиально. `in_digest`
+    несёт сразу три смысла — «отправлено», «нерелевантно по словарю», «протухло
+    вне окна», — и при нескольких адресатах первый становится свойством ПАРЫ, а
+    два других остаются свойствами новости. Слить их в одну колонку нельзя: вышло
+    бы либо по строке «нерелевантно» на каждого подписчика, либо повторная
+    рассылка протухшего каждому новому.
+
+    Уникальность пары — последняя защита от дубля: даже если джоба ошибётся в
+    отборе, база не даст отправить дважды.
+    """
+    __tablename__ = "deliveries"
+    __table_args__ = (UniqueConstraint("news_id", "subscriber_id", name="uq_delivery"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    news_id: Mapped[int] = mapped_column(Integer, index=True)
+    subscriber_id: Mapped[int] = mapped_column(Integer, index=True)
+
+    # sending — попытка отмечена, исход неизвестен;
+    # sent     — дошло;
+    # failed   — не дошло, причина в error.
+    #
+    # Состояние «попытка отмечена» существует не для красоты. Без него решение
+    # о повторе принимается по ОТСУТСТВИЮ записи об успехе, и падение между
+    # «ушло» и «записали» даёт повтор на каждом следующем прогоне — ровно та
+    # авария, что дала сорок две карточки дня подряд.
+    state: Mapped[str] = mapped_column(String, default="sending", index=True)
+
+    created_at: Mapped[float] = mapped_column(Float, default=time.time)
+    sent_at: Mapped[float] = mapped_column(Float, default=0.0)
+    error: Mapped[str] = mapped_column(String, default="")
 
 
 # Столбцы, добавленные после первого релиза. create_all() их не доносит: она
