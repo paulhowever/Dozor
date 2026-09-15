@@ -249,3 +249,48 @@ def test_the_daily_review_is_not_scheduled_by_the_clock():
         f"попадание в минуту не работает, нужна проверка состояния")
     assert kwargs.get("minutes"), "интервальная джоба без периода"
     assert getattr(func, "__name__", "") == "run", "и по-прежнему под tracked"
+
+
+def test_interval_jobs_start_at_once_after_a_restart():
+    """
+    Интервальные джобы проверяют своё дело сразу при старте, а не через интервал.
+
+    APScheduler без next_run_time отсчитывает интервал ОТ МОМЕНТА ЗАПУСКА.
+    На маке это было незаметно — он и так просыпался рывками. На сервере
+    перезапуск означает деплой или ребут, и каждый такой перезапуск молча
+    съедал окно: 15 сентября контейнер стартовал в 11:01, а джоба дайджеста
+    впервые проснулась бы в 11:31, при том что последний выпуск был в 10:22.
+    Три выкатки за день — до полутора часов тишины сверх обычной.
+
+    Парсеры от этого защищены явно, остальные интервальные джобы — нет. Крону
+    (утренний выпуск) next_run_time не нужен и не ставится: у него есть свой
+    момент.
+    """
+    from datetime import datetime
+
+    registered = {}
+
+    class _Collector:
+        def add_job(self, func, *args, **kwargs):
+            if kwargs.get("id"):
+                registered[kwargs["id"]] = (args[0] if args else None, kwargs)
+
+        def start(self):
+            pass
+
+    original, scheduler.scheduler = scheduler.scheduler, _Collector()
+    try:
+        scheduler.setup_scheduler()
+    finally:
+        scheduler.scheduler = original
+
+    interval_jobs = {job_id for job_id, (trigger, _) in registered.items()
+                     if trigger == "interval"}
+    assert interval_jobs, f"интервальных джоб не нашлось вовсе: {sorted(registered)}"
+
+    for job_id in sorted(interval_jobs):
+        _trigger, kwargs = registered[job_id]
+        start = kwargs.get("next_run_time")
+        assert isinstance(start, datetime), (
+            f"джоба {job_id} без next_run_time: после перезапуска она впервые "
+            f"проснётся только через свой интервал, и окно пропадёт молча")
