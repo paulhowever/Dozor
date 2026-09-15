@@ -20,6 +20,7 @@ import logging
 import time
 
 from aiogram.exceptions import TelegramForbiddenError
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from sqlalchemy import or_, select
 
 from app.core.config import settings
@@ -34,6 +35,10 @@ log = logging.getLogger("Delivery")
 # 150 сообщений в сутки её не создают, — а чтобы подписчик, вернувшийся после
 # долгого отсутствия, не получил стену из полусотни сообщений подряд.
 BATCH_PER_SUBSCRIBER = 10
+
+# Префикс кнопки. Отдельный от «fb:» в канале намеренно: там кнопки оценки для
+# владельца, здесь — рабочий инструмент подписчика, и путать их права нельзя.
+POST_PREFIX = "post:"
 
 # Пауза между отправками. Telegram отдаёт около 30 сообщений в секунду на всего
 # бота, и упереться в лимит значит получить 429 с блокировкой ВСЕГО бота, а не
@@ -124,6 +129,22 @@ async def _collect(now: float):
     return work
 
 
+def post_keyboard(news_id: int) -> InlineKeyboardMarkup:
+    """
+    Кнопка «сделать пост» под новостью в личке.
+
+    Это и есть продукт: админ платит не за то, чтобы читать новости, а за то,
+    чтобы их публиковать. Лента без кнопки экономит ему чтение источников, но
+    не работу — то есть ровно то, что бесплатные RSS-мосты дают даром.
+
+    В callback_data только id: у Telegram на неё 64 байта, и заголовок туда не
+    влезет даже обрезанный. Всё остальное берётся из базы при нажатии.
+    """
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="📝 Сделать пост", callback_data=f"{POST_PREFIX}{news_id}"),
+    ]])
+
+
 async def _commit_quietly(session, what: str) -> bool:
     """
     Записать пометку, не роняя прогон.
@@ -185,6 +206,7 @@ async def _deliver_one(sub_id: int, user_id: int, item: dict, alerts) -> bool:
                 chat_id=user_id,
                 text=alerts.render(item["source"], item["title"], item["url"],
                                    item["dt_pub_utc"]),
+                reply_markup=post_keyboard(item["id"]),
                 disable_web_page_preview=False,
             )
         except TelegramForbiddenError:

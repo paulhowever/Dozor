@@ -964,3 +964,42 @@ def test_the_oldest_news_goes_out_first(run_with_db, monkeypatch):
     assert oldest in body, f"самая старая новость не ушла первой партией: нет «{oldest}»"
     assert newest not in body, (
         "самая свежая уехала вперёд старых — старые будут голодать")
+
+
+# ---------- кнопка «сделать пост» ----------
+
+def test_the_delivered_news_carries_a_post_button(run_with_db, monkeypatch):
+    """
+    Под новостью в личке стоит кнопка, делающая готовый пост.
+
+    Это и есть продукт: админ платит не за то, чтобы читать новости, а за то,
+    чтобы их публиковать. Лента без кнопки экономит ему чтение источников, но
+    не работу — то есть ровно то, что бесплатные RSS-мосты дают даром.
+    """
+    from app.core.config import settings as cfg
+    monkeypatch.setattr(cfg, "ENABLE_SUBSCRIPTIONS", True)
+
+    captured = []
+
+    class _Keyboarded(_Recorder):
+        async def send_message(self, chat_id, **kw):
+            captured.append(kw.get("reply_markup"))
+            return await super().send_message(chat_id, **kw)
+
+    monkeypatch.setattr(delivery_module, "bot", _Keyboarded())
+
+    async def scenario(maker):
+        async with maker() as session:
+            _add_sub(session, 1001, min_level=0)
+            _fresh_news(session, 3, "https://a.test/btn")
+            await session.commit()
+        await delivery_module.deliver_pending()
+        async with maker() as session:
+            return (await session.execute(select(NewsItem))).scalars().one().id
+
+    news_id = run_with_db(scenario)
+    assert captured and captured[0] is not None, "под новостью в личке нет кнопки"
+    data = captured[0].inline_keyboard[0][0].callback_data
+    assert str(news_id) in data, f"кнопка не несёт id новости: {data!r}"
+    assert len(data.encode()) <= 64, (
+        f"callback_data длиннее 64 байт — Telegram такую кнопку не примет: {data!r}")

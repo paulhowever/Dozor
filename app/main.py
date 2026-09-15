@@ -87,14 +87,30 @@ async def on_shutdown():
     logging.info("Bot stopped.")
 
 
+def register_handlers(dispatcher):
+    """
+    Подключить все роутеры.
+
+    Отдельной функцией, а не строчками внутри main(): написанный, но не
+    подключённый обработчик — это кнопка, которая молча крутится и ничего не
+    делает. Снаружи неотличимо от поломки, а в логе пусто: Telegram просто не
+    находит, кому отдать нажатие. Регистрация внутри main() была непроверяемой,
+    и это ровно та дыра, что нашлась у джоб планировщика.
+    """
+    dispatcher.include_router(start.router)
+    dispatcher.include_router(admin.router)
+    dispatcher.include_router(feedback.router)
+    dispatcher.include_router(daily_review.router)
+    # Кнопка «сделать пост» — только когда подписка включена. Роутер, висящий
+    # при выключенной функции, перехватывал бы нажатия и отвечал на них.
+    if settings.ENABLE_SUBSCRIPTIONS:
+        from app.bot.handlers import post
+        dispatcher.include_router(post.router)
+
+
 async def main():
     setup_logging()
-
-    # Register routers
-    dp.include_router(start.router)
-    dp.include_router(admin.router)
-    dp.include_router(feedback.router)
-    dp.include_router(daily_review.router)
+    register_handlers(dp)
 
     try:
         # Startup
