@@ -306,6 +306,39 @@ def stats(now: float | None = None) -> dict:
     }
 
 
+def render_empty_day(date: str) -> str:
+    """
+    Текст на сутки, в которые не нашлось ни одной новости.
+
+    Это не тихий день, а перечень аварий: замолчали все источники, база открыта
+    только на чтение, диск полон. Прежде карточка в таком случае не
+    отправлялась вовсе, и здоровая суббота выглядела ровно как мёртвый бот.
+
+    Имена молчащих источников берутся из счётчика пустых опросов — он уже
+    ведётся и уже умеет отличать сломанный источник от тихих новостей, ему не
+    хватало только адресата. Без имён владелец узнаёт «что-то не так», но не
+    узнаёт что, и идёт читать логи вместо того, чтобы чинить.
+    """
+    # Импорт внутри функции: scheduler тянет за собой все шесть парсеров, а
+    # daily_review импортируется из admin, и на верхнем уровне это дало бы
+    # импортный цикл.
+    from app.services.scheduler import source_health
+
+    day = datetime.strptime(date, "%Y-%m-%d").strftime("%d.%m")
+    lines = [f"⚠️ <b>За {day} не найдено ни одной новости</b>", ""]
+
+    silent = source_health()
+    if silent:
+        lines.append("Молчат подряд:")
+        for name, misses in sorted(silent.items(), key=lambda kv: -kv[1]):
+            lines.append(f"  • {name} — {misses} опросов")
+    else:
+        lines.append("Источники отвечают — значит дело не в них.")
+    lines += ["", "<i>Пустые сутки — это обычно поломка, а не тихий день. "
+                  "Стоит заглянуть в логи.</i>"]
+    return "\n".join(lines)
+
+
 async def ask_if_due(now: float | None = None) -> bool:
     """
     Спросить, если за какие-то сутки итогов ещё нет. Зовётся по интервалу.
@@ -337,15 +370,16 @@ async def ask(for_date: str | None = None, now: float | None = None) -> bool:
         start = tz.localize(datetime(day.year, day.month, day.day))
         start_ts, end_ts = start.timestamp(), (start + timedelta(days=1)).timestamp()
     data = await counters(start_ts, end_ts)
-    if data["found"] == 0:
-        log.info(f"Daily review for {date} skipped: nothing was found that day")
-        return False
+    empty_day = data["found"] == 0
 
     try:
         message = await bot.send_message(
             chat_id=settings.TELEGRAM_CHANNEL,
-            text=render(date, data),
-            reply_markup=keyboard(date),
+            text=render_empty_day(date) if empty_day else render(date, data),
+            # У предупреждения шкалы нет: просить оценить по десятибалльной
+            # день, в который новостей не было, — значит предложить оценить
+            # аварию и испортить выборку, по которой считается среднее.
+            reply_markup=None if empty_day else keyboard(date),
             disable_web_page_preview=True,
         )
     except Exception as e:

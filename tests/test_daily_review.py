@@ -197,21 +197,36 @@ def test_a_failed_write_keeps_the_existing_journal(monkeypatch, tmp_path):
 # ---------- отправка ----------
 
 def test_an_empty_day_is_not_asked_about(run_with_db, monkeypatch):
-    """Если бот пролежал сутки, «как вам новости» — не вопрос, а шум."""
+    """
+    В пустой день не СПРАШИВАЮТ — но и не молчат.
+
+    Прежде «как вам новости» просто не отправлялось: если бот пролежал сутки,
+    вопрос был бы шумом. Мысль верная, а вывод из неё был сделан слишком
+    широкий — молчали вообще. Между тем ноль новостей за сутки это не тихий
+    день, а перечень аварий, и молчание делало их неотличимыми от субботы.
+
+    Теперь вопрос не задаётся (шкалы нет), а предупреждение уходит.
+    """
     sent = []
+
+    class _Message:
+        message_id = 42
+        chat = type("C", (), {"id": -100})()
 
     class _Bot:
         async def send_message(self, **kwargs):
             sent.append(kwargs)
-            raise AssertionError("в пустой день спрашивать нечего")
+            return _Message()
 
     monkeypatch.setattr(daily_review, "bot", _Bot())
 
     async def scenario(maker):
         return await daily_review.ask()
 
-    assert run_with_db(scenario) is False
-    assert sent == []
+    run_with_db(scenario)
+    assert len(sent) == 1, "владелец не узнал о пустых сутках вовсе"
+    assert sent[0].get("reply_markup") is None, (
+        "в пустой день всё-таки спросили оценку — это предложение оценить аварию")
 
 
 def test_a_busy_day_is_asked_about_and_recorded(run_with_db, monkeypatch, tmp_path):
@@ -551,3 +566,102 @@ def test_the_catch_up_card_sums_the_day_it_is_about(run_with_db, monkeypatch):
     assert card["counters"]["found"] == 3, (
         f"счётчики обязаны накрывать 12-е (три новости), а не начавшуюся ночь: "
         f"{card['counters']}")
+
+
+# ---------- пустые сутки — это авария, а не тихий день ----------
+
+def test_a_day_with_no_news_still_reaches_the_owner(run_with_db, monkeypatch):
+    """
+    При нуле найденных новостей уходит ПРЕДУПРЕЖДЕНИЕ, а не тишина.
+
+    Карточка — единственное, что бот обязан присылать по расписанию, то есть
+    единственный признак жизни между выпусками. Но при `found == 0` она не
+    отправлялась вовсе, а ноль за сутки — это перечень аварий: замолчали все
+    источники, база открыта только на чтение, диск полон. Здоровая суббота и
+    мёртвый бот давали ровно одну картину — молчание.
+    """
+    sent = []
+
+    class _Message:
+        message_id = 555
+        chat = type("C", (), {"id": -100})()
+
+    class _Bot:
+        async def send_message(self, **kwargs):
+            sent.append(kwargs)
+            return _Message()
+
+    monkeypatch.setattr(daily_review, "bot", _Bot())
+
+    async def scenario(maker):
+        # Ни одной новости за сутки.
+        return await daily_review.ask(for_date="2026-09-12", now=_at(23, 0))
+
+    run_with_db(scenario)
+    assert len(sent) == 1, f"при нуле новостей владелец не узнал ничего: {sent}"
+    text = sent[0]["text"]
+    assert "ни одной" in text.lower() or "не найдено" in text.lower(), (
+        f"текст не говорит, что новостей не было: {text[:150]}")
+
+
+def test_the_empty_day_warning_names_the_silent_sources(run_with_db, monkeypatch):
+    """
+    В предупреждении названы молчащие источники.
+
+    Счётчик пустых опросов уже ведётся и уже отличает сломанный источник от
+    тихих новостей — ему не хватало только адресата. Без имён владелец узнаёт
+    «что-то не так», но не узнаёт что, и идёт читать логи вместо того, чтобы
+    чинить.
+    """
+    from app.services import scheduler as scheduler_module
+
+    sent = []
+
+    class _Message:
+        message_id = 555
+        chat = type("C", (), {"id": -100})()
+
+    class _Bot:
+        async def send_message(self, **kwargs):
+            sent.append(kwargs)
+            return _Message()
+
+    monkeypatch.setattr(daily_review, "bot", _Bot())
+    monkeypatch.setattr(scheduler_module, "_empty_polls",
+                        __import__("collections").defaultdict(int, {"SportsRu": 40}))
+
+    async def scenario(maker):
+        return await daily_review.ask(for_date="2026-09-12", now=_at(23, 0))
+
+    run_with_db(scenario)
+    assert "SportsRu" in sent[0]["text"], (
+        f"молчащий источник не назван: {sent[0]['text'][:200]}")
+
+
+def test_the_empty_day_warning_carries_no_rating_buttons(run_with_db, monkeypatch):
+    """
+    У предупреждения нет шкалы оценки.
+
+    Спрашивать «как вам сегодняшние новости» в день, когда новостей не было, —
+    значит просить оценить аварию по десятибалльной шкале и испортить выборку
+    баллов, по которой считается недельное среднее.
+    """
+    sent = []
+
+    class _Message:
+        message_id = 555
+        chat = type("C", (), {"id": -100})()
+
+    class _Bot:
+        async def send_message(self, **kwargs):
+            sent.append(kwargs)
+            return _Message()
+
+    monkeypatch.setattr(daily_review, "bot", _Bot())
+
+    async def scenario(maker):
+        return await daily_review.ask(for_date="2026-09-12", now=_at(23, 0))
+
+    run_with_db(scenario)
+    assert sent[0].get("reply_markup") is None, (
+        "под предупреждением о пустых сутках стоят кнопки оценки")

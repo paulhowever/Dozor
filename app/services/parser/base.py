@@ -12,7 +12,7 @@ from app.core.config import settings
 from app.core.utils import normalize_url
 from app.services import relevance
 from app.services import importance
-from app.services import corpus
+from app.services import corpus, heartbeat
 from app.services.alerts import alert_service
 
 # Sources whose existing backlog has already been ingested by this process.
@@ -202,6 +202,13 @@ class BaseParser(ABC):
                 self.log.error(f"Parser {source}: failed to save batch of {saved_count}, no alerts sent: "
                     f"{type(e).__name__}: {e}")
                 return
+
+            # Данные дошли до диска — и только здесь, после удачного коммита.
+            # Поставить отметку раньше или в ветке отката значит заверить
+            # сторожа, что диск в порядке, ровно в тот момент, когда он сломан:
+            # неверный HOST_UID и полный диск падают именно на записи, а
+            # контейнер при этом показывает Up и зелёный лог.
+            heartbeat.committed()
 
         # Идентификатор нужен кнопкам «важно / не важно»: по нему обработчик
         # находит новость, чтобы записать оценку владельца. expire_on_commit
