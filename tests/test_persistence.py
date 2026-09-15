@@ -2415,3 +2415,65 @@ def test_every_model_column_reaches_an_existing_database(tmp_path):
         f"колонки не доедут на живую базу: {missing}. "
         f"Добавьте их в _ADDED_COLUMNS в app/core/database.py — "
         f"create_all в существующую таблицу столбцы не доносит")
+
+
+def test_the_window_predicates_are_exact_complements(run_with_db):
+    """
+    Каждая ждущая новость попадает РОВНО в одно из двух множеств.
+
+    «Ждёт в окне» и «протухла вне окна» обязаны быть точными дополнениями:
+    попади новость в оба — уедет в выпуск и тут же спишется как протухшая;
+    не попади ни в одно — зависнет навсегда, не отправившись и не списавшись,
+    и ни один счётчик о ней не скажет.
+
+    Сегодня это верно (`> cutoff` и `<= cutoff`), но держалось ни на чём:
+    любую границу можно было сдвинуть, и ни один тест не краснел. Проверяем
+    само СВОЙСТВО, а не числа, — тогда оно переживёт смену окна.
+    """
+    import time as _time
+
+    from app.services.digest import pending_in_window, stale_outside_window, WINDOW_HOURS
+
+    now = _time.time()
+    edge = now - WINDOW_HOURS * 3600
+
+    async def scenario(maker):
+        async with maker() as session:
+            # Ровно на срезе, чуть раньше и чуть позже — плюс уже отправленная,
+            # которой не место ни в одном множестве.
+            for n, moment in enumerate((edge, edge - 1, edge + 1, now - 60)):
+                session.add(NewsItem(url=f"https://a.test/edge{n}", source="Championat",
+                                     title=f"Зенит: новость {n}",
+                                     dt_pub_utc=moment, dt_detect_utc=moment))
+            # Отправленные — и свежая, и СТАРАЯ. Старая обязательна: без неё
+            # «протухшие» можно было перестать фильтровать по in_digest, и
+            # списание пошло бы по второму кругу за уже отправленным.
+            session.add(NewsItem(url="https://a.test/done", source="Championat",
+                                 title="Зенит: уже отправлена",
+                                 dt_pub_utc=now - 60, dt_detect_utc=now - 60,
+                                 in_digest=True))
+            session.add(NewsItem(url="https://a.test/done-old", source="Championat",
+                                 title="Зенит: отправлена давно",
+                                 dt_pub_utc=edge - 3600, dt_detect_utc=edge - 3600,
+                                 in_digest=True))
+            await session.commit()
+        async with maker() as session:
+            waiting = {r.url for r in (await session.execute(
+                select(NewsItem).where(*pending_in_window(now)))).scalars().all()}
+            stale = {r.url for r in (await session.execute(
+                select(NewsItem).where(*stale_outside_window(now)))).scalars().all()}
+            everything = {r.url for r in (await session.execute(
+                select(NewsItem))).scalars().all()}
+        return waiting, stale, everything
+
+    waiting, stale, everything = run_with_db(scenario)
+
+    assert not (waiting & stale), (
+        f"новость попала в оба множества — уедет и тут же спишется: {waiting & stale}")
+
+    unsent = everything - {"https://a.test/done", "https://a.test/done-old"}
+    assert waiting | stale == unsent, (
+        f"ждущая новость не попала никуда и зависнет навсегда: "
+        f"{unsent - (waiting | stale)}")
+    assert not ({"https://a.test/done", "https://a.test/done-old"} & (waiting | stale)), (
+        "уже отправленная новость снова считается ждущей или протухшей")

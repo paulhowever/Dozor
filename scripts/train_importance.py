@@ -112,7 +112,7 @@ def main():
         return 1
 
     # Базовая точка отсчёта: правила на тех же данных.
-    rules = evaluate(rows, relevance.should_alert)
+    rules = evaluate(rows, relevance.alerts_by_rules_only)
     print(f"Правила:  precision {rules[0]:.3f}  recall {rules[1]:.3f}  F1 {rules[2]:.3f}")
 
     weights, bias = train(rows)

@@ -7,7 +7,6 @@ from app.core.loader import bot, dp
 from app.core.database import init_db, engine
 from app.services.scheduler import setup_scheduler, scheduler, wait_for_polls
 from app.bot.handlers import admin, daily_review, feedback, start
-from app.core.server import start_server
 
 
 def setup_logging():
@@ -116,9 +115,6 @@ async def main():
     try:
         # Startup
         await on_startup()
-
-        # Start Web Server (for Render/Fly health checks)
-        await start_server()
 
         # Start polling
         await bot.delete_webhook(drop_pending_updates=True)

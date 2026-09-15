@@ -28,7 +28,8 @@ def parser():
 
 def test_entry_becomes_item_with_feed_date(parser):
     entries = [_entry("https://example.com/1", "Заголовок", (2026, 9, 7, 14, 30, 0, 0, 0, 0))]
-    (link, title, dt), = parser._entries_to_items(entries)
+    # Четвёртым идёт автор: половина лент его не отдаёт, и здесь он пуст.
+    (link, title, dt, _author), = parser._entries_to_items(entries)
     assert link == "https://example.com/1"
     assert title == "Заголовок"
     assert dt.astimezone(timezone.utc).hour == 14
@@ -59,7 +60,7 @@ def test_section_filter_keeps_only_matching_links():
         _entry("https://example.com/football/3", "Ещё футбол"),
     ]
     items = _Football()._entries_to_items(entries)
-    assert [t for _, t, _ in items] == ["Футбол", "Ещё футбол"]
+    assert [t for _, t, _, _ in items] == ["Футбол", "Ещё футбол"]
 
 
 def test_no_section_filter_keeps_everything(parser):
@@ -77,11 +78,11 @@ def test_max_entries_caps_the_head():
     entries = [_entry(f"https://example.com/{i}", f"Новость {i}") for i in range(10)]
     items = _Small()._entries_to_items(entries)
     assert len(items) == 2
-    assert [t for _, t, _ in items] == ["Новость 0", "Новость 1"]
+    assert [t for _, t, _, _ in items] == ["Новость 0", "Новость 1"]
 
 
 def test_missing_date_falls_back_to_now(parser):
     """Без даты в фиде запись всё равно сохраняется — но помечается текущим временем."""
     before = datetime.now(timezone.utc)
-    (_, _, dt), = parser._entries_to_items([_entry("https://example.com/1", "Без даты")])
+    (_, _, dt, _author), = parser._entries_to_items([_entry("https://example.com/1", "Без даты")])
     assert before <= dt.astimezone(timezone.utc) <= datetime.now(timezone.utc)

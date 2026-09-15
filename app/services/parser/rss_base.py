@@ -14,7 +14,38 @@ import asyncio
 import feedparser
 import httpx
 from datetime import datetime, timezone
+import re
+
 from app.services.parser.base import BaseParser
+
+# «editor@example.com (Анна Смирнова)» — почта редакции и имя в скобках.
+_EMAIL_WRAPPED = re.compile(r"^\S+@\S+\s*\((.+)\)\s*$")
+_BARE_EMAIL = re.compile(r"^\S+@\S+$")
+
+
+def clean_author(raw) -> str:
+    """
+    Имя автора из того, что отдала лента. Пустая строка, если автора нет.
+
+    Указание автора — обязательное условие и ст. 1274 ГК при цитировании, и
+    лицензии CC BY у Sovsport. Ссылку бот ставил и раньше; не хватало ровно
+    этого поля.
+
+    Пустая строка, а не None: колонка в базе не пустая по умолчанию, а шаблон
+    с None однажды напечатал бы «Автор: None».
+
+    Почта без имени — не автор. Публиковать чужой служебный адрес вместо
+    имени значит выглядеть так, будто мы не разобрались, что вставляем.
+    """
+    raw = (raw or "").strip()
+    if not raw:
+        return ""
+    wrapped = _EMAIL_WRAPPED.match(raw)
+    if wrapped:
+        return wrapped.group(1).strip()
+    if _BARE_EMAIL.match(raw):
+        return ""
+    return raw
 
 
 class RssParser(BaseParser):
@@ -67,7 +98,13 @@ class RssParser(BaseParser):
             dtp = e.get("published_parsed") or e.get("updated_parsed")
             dt = datetime(*dtp[:6], tzinfo=timezone.utc) if dtp else datetime.now(timezone.utc)
 
-            out.append((link, title, dt))
+            # Автор берётся из ленты, если он там есть: у Championat это
+            # «Иван Петров», у Sport24 — «editor@example.com (Анна)», и
+            # чистка приводит оба к имени. Половина лент автора не отдаёт
+            # вовсе, и это нормально — «если он указан».
+            author = clean_author(
+                e.get("author") or (e.get("author_detail") or {}).get("name"))
+            out.append((link, title, dt, author))
             if len(out) >= self.MAX_ENTRIES:
                 break
         return out

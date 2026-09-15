@@ -139,7 +139,7 @@ def test_rule_only_alert_follows_the_configured_threshold(monkeypatch, threshold
     """
     monkeypatch.setattr(settings, "ALERT_MIN_LEVEL", threshold)
     assert relevance.calculate_importance(LEVEL_3)[0] == 3, "образец сменил уровень"
-    assert relevance.should_alert(LEVEL_3) is alerts
+    assert relevance.alerts_by_rules_only(LEVEL_3) is alerts
 
 
 def test_the_link_is_escaped_too():

@@ -75,7 +75,7 @@ def test_routine_zenit_news_is_not_important():
     title = "В Зените рассказали о погоде на стадионе"
     score, _ = relevance.calculate_importance(title)
     assert score < 3
-    assert relevance.should_alert(title) is False
+    assert relevance.alerts_by_rules_only(title) is False
 
 
 def test_identity_markers_are_not_importance_keywords():
@@ -93,7 +93,7 @@ def test_zenit_as_subject_with_keyword_scores_max():
 
 def test_player_with_keyword_triggers_alert():
     """Игрок + событие = алерт, даже если слова «Зенит» в заголовке нет."""
-    assert relevance.should_alert("Латышенок получил травму и выбыл на месяц") is True
+    assert relevance.alerts_by_rules_only("Латышенок получил травму и выбыл на месяц") is True
 
 
 def test_zenit_mentioned_without_keyword_is_digest_only():
@@ -122,7 +122,7 @@ def test_should_alert_matches_threshold():
         "Спартак обыграл ЦСКА",
     ]:
         score, _ = relevance.calculate_importance(title)
-        assert relevance.should_alert(title) is (score >= settings.ALERT_MIN_LEVEL)
+        assert relevance.alerts_by_rules_only(title) is (score >= settings.ALERT_MIN_LEVEL)
 
 
 # ---------- загрузка ключевиков ----------
