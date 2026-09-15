@@ -2347,6 +2347,7 @@ def test_the_level_column_is_added_to_an_existing_database(tmp_path):
         "уже лежащие строки получают 0: их уровень неизвестен, а окно доставки "
         "двенадцать часов — до старых новостей тариф всё равно не дотянется")
 
+
 def test_every_model_column_reaches_an_existing_database(tmp_path):
     """
     Ни одна колонка модели не теряется при миграции живой базы.
@@ -2376,7 +2377,19 @@ def test_every_model_column_reaches_an_existing_database(tmp_path):
         dt_pub_utc REAL, dt_detect_utc REAL, is_strict BOOLEAN, in_digest BOOLEAN)""")
     con.execute("""CREATE TABLE digest_history (
         id INTEGER PRIMARY KEY, dt_created REAL, items_count INTEGER)""")
+    # Таблицы подписки — в их ПЕРВОЙ редакции, без добавленных потом колонок.
     #
+    # Без этих двух строк у проверки слепое пятно: create_all создаёт
+    # отсутствующую таблицу сразу полной, поэтому колонка, добавленная в модель
+    # новой таблицы, тест проходила. А в бою таблица уже существует с прошлого
+    # выката, и новый столбец в неё не доедет. Поймано вживую: expiry_notified
+    # уронил тестового бота на «no such column».
+    con.execute("""CREATE TABLE subscribers (
+        id INTEGER PRIMARY KEY, user_id INTEGER, min_level INTEGER,
+        paid_until REAL, created_at REAL, blocked BOOLEAN, source VARCHAR)""")
+    con.execute("""CREATE TABLE deliveries (
+        id INTEGER PRIMARY KEY, news_id INTEGER, subscriber_id INTEGER,
+        state VARCHAR, created_at REAL, sent_at REAL, error VARCHAR)""")
     con.commit()
     con.close()
 

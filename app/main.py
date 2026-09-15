@@ -44,10 +44,38 @@ def setup_logging():
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
+def check_tariffs():
+    """
+    Пожаловаться на испорченные тарифы при старте.
+
+    Именно при старте, а не при первом /subscribe: перезапуск делает владелец
+    и смотрит в `docker compose logs`, а /subscribe нажимает клиент — и там
+    узнавать о поломке уже поздно.
+
+    Жалоба, а не отказ запускаться. Процесс один на всё: канал с новостями
+    живёт в нём же, и ронять работающую рассылку из-за опечатки в прайсе —
+    несоразмерно. Продать испорченный тариф всё равно нельзя, `tariffs()` его
+    не вернёт; здесь решается только видимость.
+
+    При выключенных подписках не проверяется вовсе: ругань про настройку,
+    которой никто не пользуется, приучает не смотреть в лог.
+    """
+    if not settings.ENABLE_SUBSCRIPTIONS:
+        return
+    from app.bot.handlers.payment import tariff_problems, tariffs
+
+    for problem in tariff_problems():
+        logging.error(f"TARIFF_STARS: {problem}")
+    if not tariffs():
+        logging.error("TARIFF_STARS: продавать нечего — ни одного исправного "
+                      "тарифа, /subscribe покажет пустой список")
+
+
 async def on_startup():
     logging.info("Starting Zenit Watcher v2...")
     if not settings.ADMIN_IDS:
         logging.warning("ADMIN_IDS is empty — /admin will not work. Set ADMIN_IDS in .env (e.g. 123456789).")
+    check_tariffs()
     await init_db()
     setup_scheduler()
     logging.info("Scheduler started.")
@@ -86,21 +114,50 @@ async def on_shutdown():
     logging.info("Bot stopped.")
 
 
+def register_handlers(dispatcher):
+    """
+    Подключить все роутеры.
+
+    Отдельной функцией, а не строчками внутри main(): написанный, но не
+    подключённый обработчик — это кнопка, которая молча крутится и ничего не
+    делает. Снаружи неотличимо от поломки, а в логе пусто: Telegram просто не
+    находит, кому отдать нажатие. Регистрация внутри main() была непроверяемой,
+    и это ровно та дыра, что нашлась у джоб планировщика.
+    """
+    dispatcher.include_router(start.router)
+    dispatcher.include_router(admin.router)
+    dispatcher.include_router(feedback.router)
+    dispatcher.include_router(daily_review.router)
+    # Кнопка «сделать пост» — только когда подписка включена. Роутер, висящий
+    # при выключенной функции, перехватывал бы нажатия и отвечал на них.
+    if settings.ENABLE_SUBSCRIPTIONS:
+        from app.bot.handlers import payment, post
+        dispatcher.include_router(post.router)
+        dispatcher.include_router(payment.router)
+
+
 async def main():
     setup_logging()
-
-    # Register routers
-    dp.include_router(start.router)
-    dp.include_router(admin.router)
-    dp.include_router(feedback.router)
-    dp.include_router(daily_review.router)
+    register_handlers(dp)
 
     try:
         # Startup
         await on_startup()
 
-        # Start polling
-        await bot.delete_webhook(drop_pending_updates=True)
+        # Start polling.
+        #
+        # drop_pending_updates НЕ ставим. Обновление бота делается вручную и с
+        # перезапуском, а апдейт, пришедший в это окно, был бы выброшен без
+        # следа. Для новостей это безразлично — их мы берём из источников, а не
+        # из апдейтов. Но апдейт об успешной оплате выбросить нельзя: деньги
+        # списаны, начисления нет, записи в payments нет, в логе пусто, и узнать
+        # об этом можно только от самого подписчика.
+        #
+        # Плата за это — нажатия кнопок, накопившиеся за время простоя,
+        # обработаются при старте. Все обработчики к этому готовы: устаревшая
+        # кнопка отвечает «Кнопка устарела», удалённая новость — «больше
+        # недоступна», повторный платёж гасится по charge_id.
+        await bot.delete_webhook()
         await dp.start_polling(bot)
     finally:
         # Общий предел на завершение: второй Ctrl+C здесь уже не сработает —

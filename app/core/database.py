@@ -1,6 +1,6 @@
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncAttrs
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
-from sqlalchemy import String, Float, Integer, Boolean, text
+from sqlalchemy import String, Float, Integer, Boolean, UniqueConstraint, text
 from pathlib import Path
 import time
 
@@ -69,6 +69,125 @@ engine = create_async_engine(
 )
 async_session = async_sessionmaker(engine, expire_on_commit=False)
 
+class Subscriber(Base):
+    """
+    Кто получает персональную ленту в личке.
+
+    Отдельно от ADMIN_IDS намеренно: админ — это право управлять ботом, а
+    подписчик — оплаченный доступ к ленте. Пересекаться они могут, но это
+    разные вопросы, и смешать их значило бы раздавать доступ правами.
+    """
+    __tablename__ = "subscribers"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(Integer, unique=True, index=True)
+
+    # Тариф — это МИНИМАЛЬНЫЙ уровень важности, а не запись в справочнике.
+    # «Только срочное» = 4, «важное» = 3, «всё» = 0. Одно число вместо
+    # перечисления и таблицы соответствий: предикат доставки становится
+    # сравнением, и добавить тариф можно, не трогая код.
+    min_level: Mapped[int] = mapped_column(Integer, default=0)
+
+    # До какого момента оплачено, в epoch. Ноль значит «не платил ни разу».
+    paid_until: Mapped[float] = mapped_column(Float, default=0.0, index=True)
+
+    # Момент подписки — граница доставки. Без неё подписавшийся сегодня получил
+    # бы либо весь архив разом, либо ничего: «не доставлено» у новой строки
+    # выглядит одинаково и для вчерашней новости, и для минутной.
+    created_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+    # Заблокировал бота. Это НЕ неоплата: платящий подписчик, нажавший «Стоп»,
+    # остаётся платящим — слать перестаём, подписку не снимаем, денег не
+    # возвращаем. Смешать эти два события значит наказать того, кто заплатил.
+    blocked: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    # Сказали ли ему, что подписка кончилась. Одноразовость в пределах периода,
+    # а не навсегда: при продлении флаг снимается, иначе о следующем истечении
+    # мы промолчим. Без него оплаченный продукт просто перестаёт работать в
+    # тишине, и подписчик решает, что бот сломался.
+    expiry_notified: Mapped[bool] = mapped_column(Boolean, default=False)
+
+    # Чем платил: stars или внешний провайдер. На доступ не влияет — оба
+    # контура пишут в одно paid_until, — но нужно для разбора платежей.
+    source: Mapped[str] = mapped_column(String, default="")
+
+
+class Delivery(Base):
+    """
+    Что и кому уже ушло в личку.
+
+    Отдельная сущность, а не флаг на новости, и это принципиально. `in_digest`
+    несёт сразу три смысла — «отправлено», «нерелевантно по словарю», «протухло
+    вне окна», — и при нескольких адресатах первый становится свойством ПАРЫ, а
+    два других остаются свойствами новости. Слить их в одну колонку нельзя: вышло
+    бы либо по строке «нерелевантно» на каждого подписчика, либо повторная
+    рассылка протухшего каждому новому.
+
+    Уникальность пары — последняя защита от дубля: даже если джоба ошибётся в
+    отборе, база не даст отправить дважды.
+    """
+    __tablename__ = "deliveries"
+    __table_args__ = (UniqueConstraint("news_id", "subscriber_id", name="uq_delivery"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    news_id: Mapped[int] = mapped_column(Integer, index=True)
+    subscriber_id: Mapped[int] = mapped_column(Integer, index=True)
+
+    # sending — попытка отмечена, исход неизвестен;
+    # sent     — дошло;
+    # failed   — не дошло, причина в error.
+    #
+    # Состояние «попытка отмечена» существует не для красоты. Без него решение
+    # о повторе принимается по ОТСУТСТВИЮ записи об успехе, и падение между
+    # «ушло» и «записали» даёт повтор на каждом следующем прогоне — ровно та
+    # авария, что дала сорок две карточки дня подряд.
+    state: Mapped[str] = mapped_column(String, default="sending", index=True)
+
+    # Сколько раз пытались. Без счётчика повтор упавшей доставки превращается
+    # в вечный долбёж: адресат, у которого отправка падает всегда, получал бы
+    # попытку каждые две минуты до конца окна.
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+
+    created_at: Mapped[float] = mapped_column(Float, default=time.time)
+    sent_at: Mapped[float] = mapped_column(Float, default=0.0)
+    error: Mapped[str] = mapped_column(String, default="")
+
+
+class Payment(Base):
+    """
+    Журнал платежей. Отдельно от подписки, и не ради красоты.
+
+    Во-первых, `charge_id` с уникальным ограничением — это защита от двойного
+    начисления на уровне БАЗЫ, а не только кода. Telegram вправе повторить
+    доставку апдейта; без такой защиты повтор дарит подписчику лишний месяц, а
+    при внешнем провайдере — наоборот, скрывает недоплату.
+
+    Во-вторых, это след. Деньги отличаются от новостей тем, что при споре надо
+    предъявить, кто, когда и сколько заплатил. По одному полю `paid_until`
+    этого не восстановить.
+    """
+    __tablename__ = "payments"
+    __table_args__ = (UniqueConstraint("charge_id", name="uq_payment_charge"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(Integer, index=True)
+
+    # Идентификатор платежа у провайдера. Для звёзд это
+    # telegram_payment_charge_id, для внешнего — его номер операции. Именно по
+    # нему и только по нему решается, начислять или нет.
+    charge_id: Mapped[str] = mapped_column(String, index=True)
+
+    source: Mapped[str] = mapped_column(String, default="")
+    stars: Mapped[int] = mapped_column(Integer, default=0)
+    days: Mapped[int] = mapped_column(Integer, default=0)
+    paid_at: Mapped[float] = mapped_column(Float, default=time.time)
+
+    # Возвращён ли платёж. Отдельным полем, а не удалением строки: журнал
+    # платежей — это след, и возврат из него не должен стирать сам факт оплаты.
+    # Оно же делает возврат идемпотентным: повтор события ничего не отберёт.
+    refunded_at: Mapped[float] = mapped_column(Float, default=0.0)
+
+
 # Столбцы, добавленные после первого релиза. create_all() их не доносит: она
 # создаёт недостающие ТАБЛИЦЫ, а существующую не трогает вовсе. На живой базе
 # новый столбец так и не появился бы, и первый же запрос упал бы с
@@ -85,6 +204,21 @@ _ADDED_COLUMNS = {
         # новостей, записанных до миграции, ни один тариф не дотянется.
         "importance_level": "INTEGER NOT NULL DEFAULT 0",
         "author": "VARCHAR NOT NULL DEFAULT ''",
+    },
+    # Таблицы подписки. Их create_all создаёт целиком, если их ещё нет, — но
+    # ровно один раз. Дальше каждый новый столбец обязан появиться ЗДЕСЬ, иначе
+    # на базе, где таблица уже есть с прошлого выката, он не заведётся, и
+    # первый же запрос упадёт на «no such column» посреди работы.
+    #
+    # Поймано вживую: expiry_notified уронил тестового бота именно так.
+    "subscribers": {
+        "expiry_notified": "BOOLEAN NOT NULL DEFAULT 0",
+    },
+    "deliveries": {
+        "attempts": "INTEGER NOT NULL DEFAULT 0",
+    },
+    "payments": {
+        "refunded_at": "FLOAT NOT NULL DEFAULT 0",
     },
 }
 
@@ -111,6 +245,12 @@ _ADDED_INDEXES = {
 async def _add_missing_columns(conn):
     for table, columns in _ADDED_COLUMNS.items():
         existing = {row[1] for row in await conn.execute(text(f"PRAGMA table_info({table})"))}
+        if not existing:
+            # Таблицы нет вовсе — значит её создаст create_all, сразу со всеми
+            # столбцами. PRAGMA на несуществующую таблицу возвращает пусто, и
+            # без этой проверки мы пытались бы добавить в неё колонку и падали
+            # на «no such table».
+            continue
         for name, ddl in columns.items():
             if name not in existing:
                 await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
