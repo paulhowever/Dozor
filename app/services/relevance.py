@@ -199,7 +199,7 @@ def reset_caches():
     _phrase_sets.clear()
 
 
-def _load_from_files(file_paths: list, min_length: int = 2) -> set:
+def _load_from_files(file_paths: list, longer_than: int = 2) -> set:
     """
     Собрать слова из словарей.
 
@@ -217,22 +217,29 @@ def _load_from_files(file_paths: list, min_length: int = 2) -> set:
                 f"Dictionary {fpath} not found (cwd={os.getcwd()}); "
                 f"the filter will run without it — relevance and importance will be wrong")
             continue
-        if True:
-            try:
-                with open(fpath, "r", encoding="utf-8") as f:
-                    for line in f:
-                        line = line.strip().lower()
-                        if line and not line.startswith("#") and len(line) > min_length:
-                            keywords.add(line)
-            except Exception as e:
-                log.error(f"Error loading {fpath}: {type(e).__name__}: {e}", exc_info=True)
+        try:
+            with open(fpath, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip().lower()
+                    # Сравнение СТРОГОЕ, и имя параметра теперь об этом
+                    # честно говорит. Раньше он звался min_length, то есть
+                    # обещал «не короче двух», а на деле отбрасывал ровно
+                    # двухбуквенные записи словаря.
+                    #
+                    # Поведение НЕ трогаем: словари и цифры BASELINE.md
+                    # подбирались при нём, и «починка» off-by-one тихо сдвинула
+                    # бы релевантность. Переименование как раз и страхует от
+                    # такой починки в будущем.
+                    if line and not line.startswith("#") and len(line) > longer_than:
+                        keywords.add(line)
+        except Exception as e:
+            log.error(f"Error loading {fpath}: {type(e).__name__}: {e}", exc_info=True)
     return keywords
-
 def get_blocklist() -> set:
     """Get blocked keywords (cached)"""
     global _blocklist_cache
     if _blocklist_cache is None:
-        _blocklist_cache = _load_from_files([BLOCKLIST_FILE], min_length=2)
+        _blocklist_cache = _load_from_files([BLOCKLIST_FILE], longer_than=2)
     return _blocklist_cache
 
 def get_club_markers() -> set:
@@ -244,7 +251,7 @@ def get_club_markers() -> set:
     """
     global _club_markers_cache
     if _club_markers_cache is None:
-        _club_markers_cache = ZENIT_CORE | _load_from_files([settings.MARKERS_EXTRA_FILE], min_length=2)
+        _club_markers_cache = ZENIT_CORE | _load_from_files([settings.MARKERS_EXTRA_FILE], longer_than=2)
     return _club_markers_cache
 
 
@@ -257,7 +264,7 @@ def get_ambiguous_players() -> set:
     """Фамилии, которых недостаточно без клубного маркера (кэш)."""
     global _ambiguous_players_cache
     if _ambiguous_players_cache is None:
-        _ambiguous_players_cache = _load_from_files([AMBIGUOUS_PLAYERS_FILE], min_length=2)
+        _ambiguous_players_cache = _load_from_files([AMBIGUOUS_PLAYERS_FILE], longer_than=2)
     return _ambiguous_players_cache
 
 
@@ -276,7 +283,7 @@ def get_rival_clubs() -> set:
     """Other clubs (cached) — see OTHER_CLUBS_FILE for what they are for."""
     global _rival_clubs_cache
     if _rival_clubs_cache is None:
-        _rival_clubs_cache = _load_from_files([OTHER_CLUBS_FILE], min_length=2)
+        _rival_clubs_cache = _load_from_files([OTHER_CLUBS_FILE], longer_than=2)
     return _rival_clubs_cache
 
 
@@ -287,7 +294,7 @@ def get_player_names() -> set:
         _player_names_cache = _load_from_files([
             settings.MARKERS_MEN_FILE,
             settings.MARKERS_WOMEN_FILE,
-        ], min_length=3)
+        ], longer_than=3)
     return _player_names_cache
 
 def get_importance_keywords() -> set:
@@ -304,7 +311,7 @@ def get_importance_keywords() -> set:
     if _importance_keywords_cache is None:
         _importance_keywords_cache = _BASE_IMPORTANCE_KEYWORDS.copy()
         _importance_keywords_cache.update(
-            _load_from_files([IMPORTANCE_EXTRA_FILE], min_length=2)
+            _load_from_files([IMPORTANCE_EXTRA_FILE], longer_than=2)
         )
     return _importance_keywords_cache
 
@@ -386,7 +393,7 @@ def calculate_importance(title: str) -> tuple[int, str]:
         level = 0
     return level, importance_emoji(level)
 
-def should_alert(title: str) -> bool:
+def alerts_by_rules_only(title: str) -> bool:
     """
     Ушёл бы алерт по одним правилам, без модели.
 
@@ -394,6 +401,12 @@ def should_alert(title: str) -> bool:
     «важного» в одном репозитории означали бы, что замер меряет не то, что
     работает. Здесь отличается только отсутствие модели — это нужно
     train_importance.py, чтобы сравнить её с правилами.
+    
+    Имя намеренно НЕ should_alert: так называется функция в importance.py, и
+    это то, что бот делает на самом деле. Две одноимённые функции в двух
+    модулях, обе зовомые из измерительного кода, — уже стрелявший здесь класс
+    ошибки: коммит 3ec97c5 чинил замер важности в отрыве от пайплайна, и
+    полгода цифра была занижена (F1 0.616 против 0.735).
     """
     level, _ = calculate_importance(title)
     return level >= settings.ALERT_MIN_LEVEL

@@ -465,3 +465,25 @@ def test_mark_line_finds_a_link_with_an_apostrophe():
     url = "https://a.test/it's-a-deal"
     text = f"▫️ <a href='{escape_attr(url)}'>Заголовок</a>"
     assert mark_line(text, url, important=True).endswith(" ✅")
+
+
+def test_a_broken_button_gets_an_answer(monkeypatch):
+    """
+    Кнопку с непонятным содержимым отклоняем ЯВНО, а не молча.
+
+    Нажатие без ответа Telegram показывает как бесконечное вращение: для
+    владельца это неотличимо от зависшего бота, и он идёт смотреть логи вместо
+    того, чтобы нажать ещё раз.
+
+    Кнопки живут в переписке вечно, а формат callback_data менялся уже дважды —
+    так что старая кнопка из прошлогоднего сообщения это не экзотика.
+    """
+    from app.bot.handlers import admin as admin_module
+    from app.bot.handlers import feedback as handler
+
+    monkeypatch.setattr(admin_module.settings, "ADMIN_IDS_STR", "1")
+    cb = _Callback("fb:не-число", user_id=1)
+    asyncio.run(handler.cb_feedback(cb))
+    assert cb.answers, "нажатие на битую кнопку осталось без ответа — она крутится"
+    assert "разобрал" in cb.answers[0].lower(), (
+        f"ответ не объясняет, что не так: {cb.answers[0]!r}")

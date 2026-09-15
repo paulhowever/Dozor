@@ -66,7 +66,7 @@ def test_importance_is_not_triggered_by_word_fragments(title):
     """Обломок слова не должен делать новость важной и слать срочный алерт."""
     score, _ = relevance.calculate_importance(title)
     assert score < 3
-    assert relevance.should_alert(title) is False
+    assert relevance.alerts_by_rules_only(title) is False
 
 
 # ---------- склонения по-прежнему ловятся ----------

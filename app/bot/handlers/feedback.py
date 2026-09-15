@@ -23,10 +23,25 @@ log = logging.getLogger("FeedbackHandler")
 router = Router()
 
 
-@router.callback_query(F.data.startswith("fb:"))
-async def cb_feedback(callback: CallbackQuery):
+async def _rated_item(callback: CallbackQuery, log_prefix: str):
+    """
+    Общий пролог обеих кнопок: права, разбор, поиск, запись оценки.
+
+    Возвращает (новость, важна) или None, если дальше идти нельзя — на все
+    отказы ответ пользователю уже дан.
+
+    Вынесено потому, что этот класс ошибки в ЭТОМ ЖЕ файле уже дал дефект:
+    защиту `getattr(msg, 'html_text', None)` починили в одном обработчике из
+    двух, а во втором падение молча глоталось. Правило «починил класс — проверь
+    все экземпляры» нарушалось самой формой кода: экземпляров было два, и они
+    были невидимы друг для друга.
+
+    Различается у обработчиков ровно одно — что они делают с сообщением ПОСЛЕ
+    записи: под алертом дописывается пометка, под дайджестом снимается пара
+    кнопок. Это и остаётся в них.
+    """
     if await deny_if_not_admin(callback):
-        return
+        return None
 
     try:
         _, flag, raw_id = (callback.data or "").split(":", 2)
@@ -34,25 +49,35 @@ async def cb_feedback(callback: CallbackQuery):
         news_id = int(raw_id)
     except (ValueError, AttributeError):
         await callback.answer("Не разобрал кнопку.", show_alert=True)
-        return
+        return None
 
     try:
         async with async_session() as session:
             item = await session.scalar(select(NewsItem).where(NewsItem.id == news_id))
     except Exception as e:
-        log.error(f"Feedback: lookup failed: {type(e).__name__}: {e}", exc_info=True)
+        log.error(f"{log_prefix}: lookup failed: {type(e).__name__}: {e}", exc_info=True)
         await callback.answer("База недоступна, оценка не записана.", show_alert=True)
-        return
+        return None
 
     if item is None:
         # Новость могли удалить кнопкой «Очистить нерелевантные».
         await callback.answer("Новость уже удалена из базы.", show_alert=True)
-        return
+        return None
 
     user_id = callback.from_user.id if callback.from_user else 0
     if not feedback.record(item.source, item.url, item.title, important, user_id):
         await callback.answer("Не удалось записать. Подробности в логе.", show_alert=True)
+        return None
+
+    return item, important
+
+
+@router.callback_query(F.data.startswith("fb:"))
+async def cb_feedback(callback: CallbackQuery):
+    rated = await _rated_item(callback, "Feedback")
+    if rated is None:
         return
+    item, important = rated
 
     await callback.answer("Важно ✅" if important else "Не важно ❌")
 
@@ -85,33 +110,10 @@ async def cb_digest_feedback(callback: CallbackQuery):
     важной» бессмысленно — непонятно, что именно отмечено. Вместо этого
     исчезает пара кнопок той строки, которую оценили.
     """
-    if await deny_if_not_admin(callback):
+    rated = await _rated_item(callback, "Digest feedback")
+    if rated is None:
         return
-
-    try:
-        _, flag, raw_id = (callback.data or "").split(":", 2)
-        important = flag == "1"
-        news_id = int(raw_id)
-    except (ValueError, AttributeError):
-        await callback.answer("Не разобрал кнопку.", show_alert=True)
-        return
-
-    try:
-        async with async_session() as session:
-            item = await session.scalar(select(NewsItem).where(NewsItem.id == news_id))
-    except Exception as e:
-        log.error(f"Digest feedback: lookup failed: {type(e).__name__}: {e}", exc_info=True)
-        await callback.answer("База недоступна, оценка не записана.", show_alert=True)
-        return
-
-    if item is None:
-        await callback.answer("Новость уже удалена из базы.", show_alert=True)
-        return
-
-    user_id = callback.from_user.id if callback.from_user else 0
-    if not feedback.record(item.source, item.url, item.title, important, user_id):
-        await callback.answer("Не удалось записать. Подробности в логе.", show_alert=True)
-        return
+    item, important = rated
 
     await callback.answer(f"{'Важно ✅' if important else 'Не важно ❌'}: {item.title[:40]}")
 
@@ -120,7 +122,7 @@ async def cb_digest_feedback(callback: CallbackQuery):
         return
 
     rows = [row for row in msg.reply_markup.inline_keyboard
-            if not any((b.callback_data or "").endswith(f":{news_id}") for b in row)]
+            if not any((b.callback_data or "").endswith(f":{item.id}") for b in row)]
     keyboard = InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
     # html_text есть не у всякого сообщения (например, у подписи к медиа), а
     # ронять отмену клавиатуры из-за этого незачем.
