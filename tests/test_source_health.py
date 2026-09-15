@@ -251,7 +251,7 @@ def test_the_daily_review_is_not_scheduled_by_the_clock():
     assert getattr(func, "__name__", "") == "run", "и по-прежнему под tracked"
 
 
-def test_interval_jobs_start_at_once_after_a_restart():
+def test_interval_jobs_start_at_once_after_a_restart(monkeypatch):
     """
     Интервальные джобы проверяют своё дело сразу при старте, а не через интервал.
 
@@ -267,6 +267,16 @@ def test_interval_jobs_start_at_once_after_a_restart():
     момент.
     """
     from datetime import datetime
+
+    from app.core.config import settings as cfg
+
+    # Рубильники включены ВСЕ: джоба, которую видно только при включённой
+    # функции, иначе остаётся вне проверки — а это ровно то место, где
+    # появляется новый код. Проверено на себе: джоба рассылки подписчикам
+    # приехала без next_run_time и тест этого не заметил.
+    for name in dir(cfg):
+        if name.startswith("ENABLE_"):
+            monkeypatch.setattr(cfg, name, True, raising=False)
 
     registered = {}
 

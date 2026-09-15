@@ -203,7 +203,7 @@ def setup_scheduler():
     # состоянии sending навсегда, и новость для подписчика пропадёт молча.
     if settings.ENABLE_SUBSCRIPTIONS:
         scheduler.add_job(
-            tracked(delivery.deliver_pending), "interval",
+            tracked(delivery.deliver_pending), "interval", next_run_time=_at_once(),
             minutes=settings.SUBSCRIPTION_DELIVERY_MINUTES, id="subscription_delivery")
         log.info(f"Subscription delivery: every {settings.SUBSCRIPTION_DELIVERY_MINUTES} min")
 
