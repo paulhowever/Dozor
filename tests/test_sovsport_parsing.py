@@ -387,3 +387,47 @@ def test_an_undated_card_leaves_poll_with_no_date(parser, monkeypatch):
         f"карточка без даты вышла из poll() не с None: {by_url}")
     assert all(d is not None for u, d in by_url.items() if "/dated" in u), (
         "датированная карточка потеряла дату")
+
+
+# ---------- отказ одного адреса из нескольких ----------
+
+def test_one_dead_listing_does_not_take_the_other_down(parser, monkeypatch):
+    """
+    Сломался один адрес листинга — второй обязан быть опрошен.
+
+    Проверено в бою 16 сентября: Sportsdaily убрал раздел /football/, и тот
+    начал отдавать 404. До сегодняшней починки обработчика ошибки это означало
+    бы TypeError, вылетающий из poll(), — второй адрес не опрашивался бы вовсе,
+    и источник умер бы целиком при живом листинге /news/.
+
+    Свойство общее для всех HTML-парсеров с несколькими адресами, поэтому
+    проверяется вызовом, а не чтением списка URLS.
+    """
+    import asyncio
+    import httpx
+
+    good = """
+    <div class="card">
+      <span class="time">21:38 · 09.09.2026</span>
+      <a href="/football/news/zenit-vyigral"><div class="truncate_three">«Зенит» обыграл «Спартак» в матче чемпионата</div></a>
+    </div>
+    """
+
+    class _Resp:
+        def __init__(self, ok):
+            self.ok = ok
+            self.status_code = 200 if ok else 404
+            self.text = good if ok else "<html>404</html>"
+
+        def raise_for_status(self):
+            if not self.ok:
+                raise httpx.HTTPStatusError("404", request=None, response=None)
+
+    async def fake_get(self, url, **kw):
+        return _Resp(ok=url.endswith("/live/"))
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+    monkeypatch.setattr(SovsportParser, "URLS",
+                        ["https://www.sovsport.ru/dead/", "https://www.sovsport.ru/live/"])
+    items = asyncio.run(parser.poll())
+    assert items, "мёртвый первый адрес унёс с собой живой второй"
