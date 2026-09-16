@@ -1,5 +1,6 @@
 import logging
 import httpx
+from urllib.parse import urlparse
 from datetime import datetime, timezone
 from selectolax.parser import HTMLParser
 from app.core.config import settings
@@ -41,6 +42,25 @@ class SovsportParser(BaseParser):
     # тренером сборных России». Лид уезжал в дайджест как часть заголовка и
     # добавлял шум в матчинг ключевиков.
     TITLE_SELECTOR = "div[class*='truncate_three']"
+
+    @staticmethod
+    def is_news_section(href: str) -> bool:
+        """
+        Футбольная ли это новость — по РАЗДЕЛУ адреса, а не по подстроке.
+
+        Проверка стояла как «/football/ есть в ссылке», и прогнозы на ставки
+        проходили её целиком: их адрес выглядит как /predictions/football/rpl/…,
+        подстрока в нём есть. Замер на корпусе: 22 строки из раздела ставок,
+        две прошли и фильтр релевантности («РПЛ: Зенит – Локомотив»), то есть
+        уехали бы в канал как новость. Прогноз на ставку — другой жанр, и в
+        ленте новостей он подрывает доверие ко всей ленте.
+
+        Сравнивается начало пути, потому что раздел — это именно начало пути.
+        Тот же класс ошибки, что уже чинили в регулярках дат: заякорили начало
+        строки и забыли, что подстрока может стоять в середине.
+        """
+        path = urlparse(href).path
+        return path.startswith("/football/")
 
     def _extract_title(self, anchor) -> str:
         """
@@ -111,8 +131,7 @@ class SovsportParser(BaseParser):
                         if "sovsport.ru" not in href:
                             continue
                         
-                        # Strict section check
-                        if "/football/" not in href:
+                        if not self.is_news_section(href):
                             continue
                         
                         published = self._find_published(a)

@@ -185,3 +185,29 @@ def test_a_broken_selector_is_reported(parser, caplog, monkeypatch):
 
     assert any("markup has probably changed" in r.message for r in caplog.records), \
         "исчезновение узла заголовка должно попадать в лог"
+
+
+# ---------- раздел ----------
+
+@pytest.mark.parametrize("href, ok, note", [
+    ("https://www.sovsport.ru/football/news/zenit-nashel-zamenu", True,  "новость"),
+    ("https://www.sovsport.ru/football/articles/itogi-tura",      True,  "статья"),
+    ("https://www.sovsport.ru/predictions/football/rpl",          False, "раздел ставок"),
+    ("https://www.sovsport.ru/predictions/football/rpl/zenit-lokomotiv", False, "прогноз на матч"),
+    ("https://www.sovsport.ru/hockey/news/ska-vyigral",           False, "чужой вид спорта"),
+])
+def test_only_the_football_section_is_news(parser, href, ok, note):
+    """
+    Прогноз на ставку — не футбольная новость, даже если адрес похож.
+
+    Проверка раздела искала подстроку «/football/», а адрес прогноза выглядит
+    как /predictions/football/rpl/... — подстрока в нём есть, и карточка
+    проходила. Замер на корпусе: 22 строки из раздела ставок, две прошли фильтр
+    релевантности («РПЛ: Зенит – Локомотив») и уехали бы в канал как новость.
+    Это не шум, а другой жанр в новостной ленте.
+
+    Проверяется вызовом единицы, а не через poll(): poll ходит в сеть, а тест
+    ходить в сеть не должен — первая версия этой проверки сходила на живой сайт
+    и отличалась от настоящей только тем, что случайно краснела.
+    """
+    assert parser.is_news_section(href) is ok, note
