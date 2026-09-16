@@ -1,7 +1,8 @@
+import json
 import logging
 import httpx
 from urllib.parse import urlparse
-from datetime import datetime, timezone
+from datetime import datetime
 from selectolax.parser import HTMLParser
 from app.core.config import settings
 from app.services.parser.base import BaseParser
@@ -42,6 +43,43 @@ class SovsportParser(BaseParser):
     # тренером сборных России». Лид уезжал в дайджест как часть заголовка и
     # добавлял шум в матчинг ключевиков.
     TITLE_SELECTOR = "div[class*='truncate_three']"
+
+    @staticmethod
+    def parse_published(html: str):
+        """
+        Дата публикации из JSON-LD страницы статьи. None — не нашлось.
+
+        Только JSON-LD, и это осознанно: он проверен на живых страницах —
+        карточки, у которых в листинге даты нет, отдают здесь datePublished
+        с часовым поясом. Разбор по регулярке рядом означал бы поверить в
+        непроверенное и однажды взять чужое поле из соседнего скрипта.
+
+        Испорченный JSON проглатывается молча: разметку правит не тот, кто её
+        читает, и у неё нет причин оставаться валидной.
+        """
+        for node in HTMLParser(html).css('script[type="application/ld+json"]'):
+            try:
+                data = json.loads(node.text())
+            except Exception:
+                continue
+            for obj in (data if isinstance(data, list) else [data]):
+                if not isinstance(obj, dict):
+                    continue
+                raw = obj.get("datePublished")
+                if not raw:
+                    continue
+                try:
+                    return datetime.fromisoformat(raw)
+                except ValueError:
+                    continue
+        return None
+
+    async def fetch_publication_date(self, url: str):
+        """Открыть страницу статьи ради даты, которой не было в листинге."""
+        async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
+            r = await client.get(url, headers=self.HTML_HEADERS)
+            r.raise_for_status()
+            return self.parse_published(r.text)
 
     @staticmethod
     def is_news_section(href: str) -> bool:
@@ -137,7 +175,9 @@ class SovsportParser(BaseParser):
                         published = self._find_published(a)
                         if published is None:
                             undated_links.add(href)
-                            published = datetime.now(timezone.utc)
+                        # None доезжает до save_items как «дата неизвестна».
+                        # Фолбэк на now() стоял здесь, и отличить неизвестность
+                        # от «опубликовано только что» было уже нечем.
                         items.append((href, title, published))
                         
                 except Exception as e:

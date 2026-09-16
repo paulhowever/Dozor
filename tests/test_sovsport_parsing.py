@@ -211,3 +211,59 @@ def test_only_the_football_section_is_news(parser, href, ok, note):
     и отличалась от настоящей только тем, что случайно краснела.
     """
     assert parser.is_news_section(href) is ok, note
+
+
+# ---------- дата со страницы статьи ----------
+
+ARTICLE_HTML = """
+<html><head>
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"NewsArticle",
+ "headline":"Заголовок","datePublished":"2026-09-15T17:30:00+03:00",
+ "dateModified":"2026-09-15T18:00:00+03:00"}
+</script>
+</head><body>текст</body></html>
+"""
+
+
+def test_the_date_is_read_from_json_ld(parser):
+    """
+    Со страницы статьи дата берётся из JSON-LD.
+
+    Это единственный источник, который проверен на живых страницах: карточки
+    листинга без даты отдают её здесь, и с часовым поясом. Заводить рядом
+    разбор по регулярке значило бы поверить в непроверенное.
+    """
+    from datetime import timezone
+    got = parser.parse_published(ARTICLE_HTML)
+    assert got is not None, "дата не найдена в JSON-LD"
+    assert got.astimezone(timezone.utc).isoformat() == "2026-09-15T14:30:00+00:00", (
+        f"разобрано не то время: {got}")
+
+
+def test_a_page_without_json_ld_gives_none(parser):
+    """Нет даты — значит None, а не догадка: фолбэк живёт в BaseParser."""
+    assert parser.parse_published("<html><body>ничего</body></html>") is None
+
+
+def test_broken_json_ld_does_not_raise(parser):
+    """
+    Испорченный JSON на чужой странице не должен ронять опрос.
+
+    Разметку правит не тот, кто читает: у неё нет причин оставаться валидной.
+    """
+    assert parser.parse_published('<script type="application/ld+json">{ломаный</script>') is None
+
+
+def test_an_undated_card_reports_no_date_instead_of_now(parser):
+    """
+    Карточка без даты отдаёт None, а не now().
+
+    Раньше фолбэк ставился прямо в парсере, и отличить «дата неизвестна» от
+    «опубликовано только что» было уже нечем — ни здесь, ни ниже по конвейеру.
+    Теперь неизвестность доезжает до save_items, и решение принимается там,
+    где известно, поедет ли карточка в ленту вообще.
+    """
+    html = '<div class="card"><a href="/football/news/x">«Зенит» объявил о переходе игрока</a></div>'
+    anchor = _anchor(html)
+    assert parser._find_published(anchor) is None

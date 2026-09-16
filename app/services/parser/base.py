@@ -23,6 +23,13 @@ _seeded_sources: set[str] = set()
 class BaseParser(ABC):
     MAX_NEWS_AGE_HOURS = 24
 
+    # Сколько страниц статей готовы открыть за одну пачку ради недостающей
+    # даты. Предел, а не настройка: если разметка листинга изменится и даты
+    # пропадут у ВСЕХ карточек, без него мы раз в минуту тянули бы полсотни
+    # страниц по полмегабайта — то есть сами устроили бы себе блокировку у
+    # источника, который до сих пор нас пускал.
+    MAX_DATE_FETCHES_PER_BATCH = 10
+
     # Origin used to expand site-relative hrefs; set by HTML parsers.
     BASE_URL: str = ""
 
@@ -103,10 +110,58 @@ class BaseParser(ABC):
         cutoff = datetime.now(timezone.utc) - timedelta(hours=self.MAX_NEWS_AGE_HOURS)
         return dt < cutoff
 
+    async def fetch_publication_date(self, url: str):
+        """
+        Дата публикации со страницы статьи. None — «не умею» или «не нашлось».
+
+        Часть карточек листинга даты не несёт вовсе, и раньше им подставлялось
+        now(). Свежую новость это почти не искажало, а вот живую таблицу
+        трансферов, опубликованную два месяца назад, превращало в сегодняшнюю
+        новость.
+
+        По умолчанию None, и это не заглушка: пять парсеров из шести дату в
+        листинге отдают, и требовать от них реализации значило бы менять их все
+        ради одного. Обогащение — удобство, а не условие работы.
+        """
+        return None
+
     @abstractmethod
     async def poll(self) -> List[Tuple[str, str, datetime]]:
-        """Returns list of (link, title, dt_utc)"""
+        """
+        Returns list of (link, title, dt_utc).
+
+        dt_utc может быть None — «дата неизвестна». Тогда save_items спросит
+        её у fetch_publication_date, и только для тех карточек, которые и так
+        поедут в ленту: страница статьи весит полмегабайта.
+        """
         pass
+
+    async def _resolve_date(self, url: str, spent: int):
+        """
+        Достать дату публикации. Возвращает (дата, сколько запросов потрачено).
+
+        Отказ обогащения не должен стоить новости: сбой сети, отсутствие даты
+        на странице и упёршийся предел кончаются одинаково — прежним фолбэком
+        на now(). Менять тихую неточность в дате на тихую потерю новости было
+        бы плохим разменом.
+        """
+        fallback = datetime.now(timezone.utc)
+        if spent >= self.MAX_DATE_FETCHES_PER_BATCH:
+            self.log.warning(
+                f"Date lookup limit of {self.MAX_DATE_FETCHES_PER_BATCH} reached; "
+                f"{url} keeps the now() fallback")
+            return fallback, spent
+        try:
+            found = await self.fetch_publication_date(url)
+        except Exception as e:
+            self.log.warning(f"Could not read the publication date of {url}: "
+                             f"{type(e).__name__}: {e}")
+            return fallback, spent + 1
+        if found is None:
+            return fallback, spent + 1
+        if found.tzinfo is None:
+            found = found.replace(tzinfo=timezone.utc)
+        return found, spent + 1
 
     async def save_items(self, source: str, items: List[Tuple[str, str, datetime]]):
         if not items:
@@ -129,6 +184,9 @@ class BaseParser(ABC):
         # запрос на дубль сбрасывает уже добавленный элемент и находит его сам.
         # Проверено мутацией: с отключённым набором тесты остаются зелёными.
         seen_in_batch = set()
+
+        # Сколько страниц статей уже открыли в этой пачке — против предела.
+        date_fetches = 0
 
         # Cold start: on the very first batch from a source we have never stored
         # anything for, the whole listing page looks new. Store it silently —
@@ -153,8 +211,9 @@ class BaseParser(ABC):
                 # Normalize URL to prevent duplicates from tracking params
                 normalized_link = normalize_url(link)
 
-                # Skip old news
-                if self.is_news_too_old(dt):
+                # Skip old news. Дату могли не отдать — тогда судить рано,
+                # проверка повторится ниже, после обогащения.
+                if dt is not None and self.is_news_too_old(dt):
                     skipped_old += 1
                     continue
 
@@ -163,7 +222,8 @@ class BaseParser(ABC):
                 # В корпус попадает всё, что дошло сюда, — и то, что фильтр
                 # сейчас отбросит. Иначе в выборке не будет пропусков и recall
                 # посчитать нечем. Сборщик сам дедуплицирует по URL.
-                corpus.record(source, normalized_link, title, dt)
+                corpus.record(source, normalized_link, title,
+                              dt or datetime.now(timezone.utc))
 
                 # Check Zenit relevance
                 if not relevance.is_zenit_relevant(title):
@@ -181,6 +241,21 @@ class BaseParser(ABC):
                 if result.scalar_one_or_none():
                     skipped_duplicate += 1
                     continue
+
+                # Дату спрашиваем ТОЛЬКО здесь: карточка уже прошла фильтр
+                # релевантности и проверку на дубль, то есть действительно
+                # поедет в ленту. Страница статьи весит полмегабайта, а листинг
+                # отдаёт полсотни карточек каждую минуту — ходить за всеми
+                # значило бы тянуть гигабайты в сутки ради того, что фильтр тут
+                # же выбросит.
+                if dt is None:
+                    dt, date_fetches = await self._resolve_date(
+                        normalized_link, date_fetches)
+                    # Настоящая дата может оказаться старой — ради этого всё и
+                    # затевалось.
+                    if self.is_news_too_old(dt):
+                        skipped_old += 1
+                        continue
 
                 # Уровень берём один раз и сохраняем: по нему различаются
                 # тарифы подписки, а решение об алерте — тот же уровень против

@@ -83,3 +83,167 @@ def test_dedupe_does_not_normalize(parser):
     """_dedupe работает по сырым ссылкам; нормализация — задача normalize_url."""
     items = [_item("https://example.com/1"), _item("https://example.com/1/")]
     assert len(parser._dedupe(items)) == 2
+
+
+# ---------- дата со страницы статьи ----------
+#
+# Часть карточек листинга даты не несёт вовсе, и раньше им подставлялось now().
+# Свежую новость это почти не искажало, а вот живую таблицу трансферов,
+# опубликованную два месяца назад, делало сегодняшней новостью.
+#
+# Контракт: парсер, который не умеет доставать дату, возвращает None из
+# fetch_publication_date, и всё работает как раньше.
+
+from app.core.database import NewsItem  # noqa: E402
+from sqlalchemy import select  # noqa: E402
+
+HOUR = 3600
+
+
+class _Enriching(BaseParser):
+    """Парсер, у которого часть карточек приходит без даты."""
+    BASE_URL = "https://example.com"
+
+    def __init__(self, answer=None, fail=False):
+        super().__init__()
+        self.answer = answer
+        self.fail = fail
+        self.asked = []
+
+    async def poll(self):
+        return []
+
+    async def fetch_publication_date(self, url):
+        self.asked.append(url)
+        if self.fail:
+            raise RuntimeError("сеть недоступна")
+        return self.answer
+
+
+def test_a_parser_without_enrichment_answers_none():
+    """
+    Контракт по умолчанию: не умеешь — молчи.
+
+    Пять парсеров из шести дату отдают в листинге, и требовать от них
+    реализации значило бы менять их все ради одного.
+    """
+    import asyncio
+
+    class _Plain(BaseParser):
+        async def poll(self):
+            return []
+
+    assert asyncio.run(_Plain().fetch_publication_date("https://a.test/x")) is None
+
+
+def test_an_unknown_date_is_fetched_from_the_article(run_with_db):
+    """Дата, которой нет в листинге, берётся со страницы статьи."""
+    from datetime import datetime, timedelta, timezone
+    real = datetime.now(timezone.utc) - timedelta(hours=3)
+    parser = _Enriching(answer=real)
+
+    async def scenario(maker):
+        await parser.save_items("Sovsport", [("https://a.test/n1", "«Зенит» объявил о переходе игрока", None)])
+        async with maker() as session:
+            rows = (await session.execute(select(NewsItem))).scalars().all()
+            return [(r.url, r.dt_pub_utc) for r in rows]
+
+    rows = run_with_db(scenario)
+    assert len(rows) == 1, f"новость не сохранилась: {rows}"
+    assert abs(rows[0][1] - real.timestamp()) < 2, (
+        "сохранено не то время, что отдала страница статьи")
+    assert parser.asked == ["https://a.test/n1"], f"запрошено не то: {parser.asked}"
+
+
+def test_an_article_older_than_the_window_is_dropped(run_with_db):
+    """
+    Настоящая дата может оказаться старой — и тогда новость не новость.
+
+    Ради этого всё и делается: живая таблица трансферов, опубликованная два
+    месяца назад, лежит в листинге без даты и с фолбэком now() въезжала в
+    ленту как сегодняшняя новость.
+    """
+    from datetime import datetime, timedelta, timezone
+    old = datetime.now(timezone.utc) - timedelta(days=60)
+    parser = _Enriching(answer=old)
+
+    async def scenario(maker):
+        await parser.save_items("Sovsport", [("https://a.test/old", "«Зенит»: таблица трансферов РПЛ", None)])
+        async with maker() as session:
+            return (await session.execute(select(NewsItem))).scalars().all()
+
+    assert run_with_db(scenario) == [], "двухмесячная запись сохранена как новость"
+
+
+def test_a_failed_fetch_does_not_lose_the_news(run_with_db):
+    """
+    Сеть моргнула — новость всё равно сохраняется, с прежним фолбэком.
+
+    Обогащение это удобство, а не условие работы. Уронить на нём сохранение
+    значило бы менять тихую неточность в дате на тихую потерю новости.
+    """
+    parser = _Enriching(fail=True)
+
+    async def scenario(maker):
+        await parser.save_items("Sovsport", [("https://a.test/n2", "«Зенит» объявил о переходе игрока", None)])
+        async with maker() as session:
+            return (await session.execute(select(NewsItem))).scalars().all()
+
+    assert len(run_with_db(scenario)) == 1, "сбой обогащения потерял новость"
+
+
+def test_irrelevant_cards_are_not_fetched(run_with_db):
+    """
+    За страницей ходим только для того, что и так поедет в ленту.
+
+    Страница статьи весит полмегабайта, а листинг отдаёт полсотни карточек
+    каждую минуту. Ходить за всеми — это гигабайты в сутки ради новостей,
+    которые фильтр тут же выбросит.
+    """
+    from datetime import datetime, timezone
+    parser = _Enriching(answer=datetime.now(timezone.utc))
+
+    async def scenario(maker):
+        await parser.save_items("Sovsport", [
+            ("https://a.test/hockey", "СКА обыграл ЦСКА в матче КХЛ", None),
+            ("https://a.test/zenit", "«Зенит» объявил о переходе игрока", None),
+        ])
+
+    run_with_db(scenario)
+    assert parser.asked == ["https://a.test/zenit"], (
+        f"ходили за страницей нерелевантной карточки: {parser.asked}")
+
+
+def test_a_known_date_is_never_fetched(run_with_db):
+    """Карточка с датой в листинге лишнего запроса не порождает."""
+    from datetime import datetime, timezone
+    parser = _Enriching(answer=datetime.now(timezone.utc))
+
+    async def scenario(maker):
+        await parser.save_items("Sovsport", [
+            ("https://a.test/dated", "«Зенит» объявил о переходе игрока",
+             datetime.now(timezone.utc))])
+
+    run_with_db(scenario)
+    assert parser.asked == [], f"лишний запрос за уже известной датой: {parser.asked}"
+
+
+def test_the_number_of_fetches_per_batch_is_capped(run_with_db):
+    """
+    Предел на пачку: поломка сайта не должна превращаться в ливень запросов.
+
+    Если разметка листинга изменится и даты пропадут у ВСЕХ карточек, без
+    предела мы бы раз в минуту тянули полсотни страниц по полмегабайта — то
+    есть сами бы и устроили себе блокировку.
+    """
+    from datetime import datetime, timezone
+    parser = _Enriching(answer=datetime.now(timezone.utc))
+    items = [(f"https://a.test/n{i}", f"«Зенит» объявил о переходе игрока номер {i}", None)
+             for i in range(BaseParser.MAX_DATE_FETCHES_PER_BATCH + 4)]
+
+    async def scenario(maker):
+        await parser.save_items("Sovsport", items)
+
+    run_with_db(scenario)
+    assert len(parser.asked) == BaseParser.MAX_DATE_FETCHES_PER_BATCH, (
+        f"предел на пачку не соблюдён: запрошено {len(parser.asked)}")
