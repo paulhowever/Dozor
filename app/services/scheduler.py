@@ -13,8 +13,8 @@ from app.services.parser.sportsru import SportsRuParser
 from app.services.parser.sport24 import Sport24Parser
 from app.services.alerts import alert_service
 from app.services import daily_review
-from app.services import delivery, heartbeat, payments
-from app.services.digest import DigestService
+from app.services import delivery, heartbeat, payments, ping
+from app.services.digest import DigestOutcome, DigestService
 import logging
 
 # coalesce: если бот стоял, не догонять пропущенные запуски пачкой — хватит
@@ -137,7 +137,49 @@ async def morning_digest():
     """Send accumulated night digest at 08:00"""
     log.info("Morning digest triggered (08:00)")
     service = DigestService()
-    await service.generate_digest(force=True)
+    outcome = await service.generate_digest(force=True)
+
+    # Отчитываемся о том, что джоба ОТРАБОТАЛА, а не что что-то отправлено.
+    # «Ночью не нашлось ни одной новости» — законный исход: считать его отказом
+    # значило бы будить владельца за тихую ночь, а сторож, на чью ругань
+    # перестали смотреть, хуже отсутствующего.
+    #
+    # А вот несостоявшийся утренний выпуск — это поломка, о которой сегодня не
+    # узнаёт НИКТО: уведомления на этот случай в проекте нет вовсе, и канал
+    # просто выглядит тихим с утра.
+    #
+    # Исключение сюда не доходит намеренно: при падении выпуска отчёта не
+    # будет, и тревогу поднимет отсутствие пинга.
+    if outcome is not DigestOutcome.FAILED:
+        await ping.report(settings.PING_DIGEST_URL, "утренний дайджест")
+    return outcome
+
+
+async def report_sources():
+    """
+    Отчитаться, ПОКА все источники отвечают.
+
+    Молчащий источник сегодня виден только в логе и в панели, которую надо
+    открыть самому. Вечерняя карточка «за сутки ни одной новости» не помогает:
+    она срабатывает, лишь когда пустыми оказались ВСЕ сутки, а при пяти живых
+    источниках из шести день пустым не будет — и умерший источник останется
+    незамеченным на неделю.
+
+    Схема та же, что у шелл-сторожа: молчим, когда плохо, и тревогу поднимает
+    сторона, которая не умрёт вместе с ботом.
+
+    Порог берётся тот же, по которому парсер уже кричит в лог. Завести здесь
+    второй ответ на вопрос «молчит ли источник» значило бы получить два
+    определения, которые однажды разъедутся, — этот класс ошибки в проекте уже
+    случался.
+    """
+    silent = {name: n for name, n in source_health().items()
+              if n >= EMPTY_POLL_THRESHOLD}
+    if silent:
+        log.warning(f"Not reporting healthy sources: {silent} silent for "
+                    f"{EMPTY_POLL_THRESHOLD}+ polls")
+        return False
+    return await ping.report(settings.PING_SOURCES_URL, "опрос источников")
 
 def _at_once():
     """
@@ -223,6 +265,12 @@ def setup_scheduler():
         scheduler.add_job(
             tracked(payments.notify_expired), "interval", next_run_time=_at_once(),
             hours=2, id="subscription_expiry")
+
+    # Отчёт о живых источниках. Интервал вдвое короче периода проверки у
+    # сторожа: одна пропущенная попытка не должна поднимать тревогу.
+    scheduler.add_job(
+        tracked(report_sources), "interval", next_run_time=_at_once(),
+        minutes=5, id="sources_report")
 
     # Morning digest (cron at 08:00 MSK) - sends accumulated night news.
     # tracked — по той же причине, что и у остальных: утренний выпуск отправляет
