@@ -26,7 +26,7 @@ from sqlalchemy import or_, select
 from app.core.config import settings
 from app.core.database import async_session, Delivery, NewsItem, Subscriber
 from app.core.loader import bot
-from app.services import subscriptions
+from app.services import dedup, subscriptions
 from app.services.alerts import AlertService
 
 log = logging.getLogger("Delivery")
@@ -44,6 +44,12 @@ POST_PREFIX = "post:"
 # бота, и упереться в лимит значит получить 429 с блокировкой ВСЕГО бота, а не
 # одного чата: команды других подписчиков в это время тоже не обслужатся.
 SEND_PAUSE = 0.05
+
+# Состояние строки доставки для подавленного дубля. Отдельное от "failed":
+# провал — это то, что надо повторить, а дубль повторять нечего. Слить их в
+# одно значение значило бы либо вечно перепроверять дубли, либо списывать
+# сетевые сбои как дубли.
+DUPLICATE = "duplicate"
 
 
 async def deliver_pending() -> int:
@@ -72,7 +78,9 @@ async def deliver_pending() -> int:
         return 0
 
     alerts = AlertService()
-    work = await _collect(time.time())
+    work, duplicates = await _collect(time.time())
+    if duplicates:
+        await _record_duplicates(duplicates)
     delivered = 0
 
     for sub_id, user_id, item in work:
@@ -93,27 +101,47 @@ async def deliver_pending() -> int:
 
 async def _collect(now: float):
     """
-    Собрать работу: список (id подписчика, его chat_id, данные новости).
+    Собрать работу и подавленные дубли.
+
+    Возвращает (work, duplicates): work — список (id подписчика, его chat_id,
+    данные новости), duplicates — список (id подписчика, id новости, id той
+    новости, дублем которой она признана).
 
     Новости отдаются простыми словарями, а не ORM-объектами: после закрытия
     сессии у объекта нельзя трогать ничего, что не было загружено, и словарь
     делает это ограничение явным вместо того, чтобы полагаться на удачу.
+
+    Сессия здесь по-прежнему ТОЛЬКО читающая. Подавленные дубли не пишутся на
+    месте, а возвращаются наружу: запись из этой сессии означала бы держать
+    пишущую транзакцию весь обход подписчиков, а писатель у SQLite один, и
+    коммит парсера ждал бы её.
     """
-    work = []
+    work, duplicates = [], []
     async with async_session() as session:
+        # Веса IDF считаются один раз на прогон и общие для всех подписчиков:
+        # «редко ли встречается это слово» — свойство потока новостей, а не
+        # адресата.
+        idf = dedup.build_idf(await dedup.recent_titles(session))
+        cutoff = dedup.rare_cutoff(idf)
+        # Ровно тот же порог истории, что у канала. Пока документов мало,
+        # редким выглядит каждое слово, и похожими окажутся любые две новости —
+        # первый день подписки схлопнулся бы почти целиком.
+        collapsing = idf.documents >= dedup.MIN_IDF_DOCS
+
         subs = (await session.execute(select(Subscriber))).scalars().all()
         for sub in subs:
             if not subscriptions.receives_now(sub, now):
                 continue
 
-            # Исключаем ТОЛЬКО доставленное и списанное по числу попыток.
-            # Раньше здесь стояло «есть любая строка доставки», и упавшая
+            # Исключаем доставленное, списанное по числу попыток и подавленные
+            # дубли. Раньше здесь стояло «есть любая строка доставки», и упавшая
             # отправка исключала новость навсегда: один моргнувший запрос —
             # и для платящего подписчика её больше не существовало, а в логе
             # оставалась одна строка, которую никто не читает.
             done = select(Delivery.news_id).where(
                 Delivery.subscriber_id == sub.id,
                 or_(Delivery.state == "sent",
+                    Delivery.state == DUPLICATE,
                     Delivery.attempts >= settings.DELIVERY_MAX_ATTEMPTS),
             )
             stmt = (select(NewsItem)
@@ -121,12 +149,68 @@ async def _collect(now: float):
                     .where(NewsItem.id.notin_(done))
                     .order_by(NewsItem.dt_detect_utc)
                     .limit(BATCH_PER_SUBSCRIBER))
-            for item in (await session.execute(stmt)).scalars().all():
+            candidates = (await session.execute(stmt)).scalars().all()
+
+            seen = await _already_seen(session, sub.id, now) if collapsing else []
+            for item in candidates:
+                if collapsing:
+                    bag = dedup.tokens(item.title)
+                    twin = next((t for t in seen
+                                 if dedup.similarity(bag, t[0], idf, cutoff)
+                                 >= dedup.DEFAULT_THRESHOLD), None)
+                    if twin is not None:
+                        # Поимённо, как просроченный долг по алерту: это
+                        # единственный след того, почему подписчик новости не
+                        # увидел, и на его вопрос отвечать придётся по нему.
+                        log.info(f"Duplicate for {sub.user_id}: news={item.id} "
+                                 f"repeats news={twin[1]}")
+                        duplicates.append((sub.id, item.id, twin[1]))
+                        continue
+                    # Сравниваем и внутри пачки тоже: шесть копий события могут
+                    # приехать одним прогоном.
+                    seen.append((bag, item.id))
                 work.append((sub.id, sub.user_id, {
                     "id": item.id, "source": item.source, "title": item.title,
                     "url": item.url, "dt_pub_utc": item.dt_pub_utc,
                 }))
-    return work
+    return work, duplicates
+
+
+async def _already_seen(session, sub_id: int, now: float):
+    """
+    Что подписчик уже ВИДЕЛ: (мешок лемм, id новости) за окно доставки.
+
+    Только состояние "sent", и это осознанно. Сравнивать с подавленными
+    дублями значило бы позволить цепочке расползаться: B похоже на A, C похоже
+    на B, но не на A — и C пропало бы, хотя событие другое. Опорой служит
+    только то, что человек действительно получил.
+
+    Окно то же, что у права на доставку: позже него новость всё равно не
+    отправят, и держать её здесь незачем.
+    """
+    stmt = (select(NewsItem.id, NewsItem.title)
+            .join(Delivery, Delivery.news_id == NewsItem.id)
+            .where(Delivery.subscriber_id == sub_id,
+                   Delivery.state == "sent",
+                   NewsItem.dt_detect_utc > now - settings.DELIVERY_WINDOW_HOURS * 3600))
+    rows = (await session.execute(stmt)).all()
+    return [(dedup.tokens(title), news_id) for news_id, title in rows]
+
+
+async def _record_duplicates(duplicates):
+    """
+    Записать подавленные дубли отдельной короткой сессией.
+
+    Отдельной — потому что _collect читает, а смешивать в одной сессии обход
+    всех подписчиков с записью значит держать единственного писателя SQLite
+    занятым дольше, чем нужно.
+    """
+    async with async_session() as session:
+        for sub_id, news_id, twin_id in duplicates:
+            session.add(Delivery(news_id=news_id, subscriber_id=sub_id,
+                                 state=DUPLICATE, attempts=0,
+                                 error=f"duplicate of news={twin_id}"))
+        await _commit_quietly(session, f"{len(duplicates)} duplicate(s)")
 
 
 def post_keyboard(news_id: int) -> InlineKeyboardMarkup:
