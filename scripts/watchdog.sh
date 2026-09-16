@@ -21,14 +21,27 @@
 # может не быть часами, и короткий порог давал бы ложные тревоги. Сторож, на
 # чью ругань перестали смотреть, хуже отсутствующего.
 #
+# Поставщик не зашит. Сторожу нужен ОДИН адрес, на который он делает GET, пока
+# всё хорошо; какой сервис за ним стоит — его дело. Так и написано: PING_URL.
+#
+# Зашитый hc-ping.com однажды уже стал проблемой: регистрация на
+# healthchecks.io упирается в письмо, а письмо не приходило, и сторожа нельзя
+# было завести вовсе. Привязка к одному поставщику — это способ остаться без
+# страховки по причине, к боту отношения не имеющей.
+#
+# Проверено, что подходят как минимум:
+#   healthchecks.io  https://hc-ping.com/<uuid>            вход только по почте
+#   cronitor.io      https://cronitor.link/p/<key>/<name>  вход через GitHub
+#   Better Stack     свой адрес heartbeat                  вход только по почте
+#
 # Установка:
-#   1. Завести проверку на https://healthchecks.io (бесплатно), period 15 min,
-#      grace 10 min. Скопировать её UUID.
-#   2. Положить UUID в ~/.watchdog.env (chmod 600) строкой HC_UUID=<uuid>.
-#      Отдельным файлом, а не в строке крона: URL пинга — это право сказать
-#      «я жив» за наш сервер, а строка крона видна в `crontab -l`.
+#   1. Завести heartbeat-проверку: период 15 минут, допуск 10.
+#   2. Положить её адрес в ~/.watchdog.env (chmod 600) строкой
+#      PING_URL=<адрес>. Отдельным файлом, а не в строке крона: адрес пинга —
+#      это право сказать «я жив» за наш сервер, а строка крона видна в
+#      `crontab -l`.
 #   3. crontab -e:
-#        */10 * * * * . $HOME/.watchdog.env 2>/dev/null; HC_UUID="$HC_UUID" \
+#        */10 * * * * . $HOME/.watchdog.env 2>/dev/null; PING_URL="$PING_URL" \
 #          $HOME/dozor/scripts/watchdog.sh >> $HOME/watchdog.log 2>&1
 #
 # Проверить сторожа можно ровно одним способом: остановить бота и дождаться
@@ -38,12 +51,18 @@ set -eu
 
 DATA="${DATA:-/home/bot/dozor/data}"
 ALIVE="$DATA/alive.json"
+# HC_UUID остаётся рабочим: у кого сторож уже заведён, у того ничего не
+# ломается от переименования. Новый адрес имеет приоритет.
 HC_UUID="${HC_UUID:-}"
+PING_URL="${PING_URL:-}"
+if [ -z "$PING_URL" ] && [ -n "$HC_UUID" ]; then
+    PING_URL="https://hc-ping.com/$HC_UUID"
+fi
 
 POLL_MAX_SEC="${POLL_MAX_SEC:-900}"        # 15 минут
 COMMIT_MAX_SEC="${COMMIT_MAX_SEC:-43200}"  # 12 часов
 
-[ -n "$HC_UUID" ] || { echo "HC_UUID не задан — сторож бесполезен" >&2; exit 1; }
+[ -n "$PING_URL" ] || { echo "PING_URL не задан — сторож бесполезен" >&2; exit 1; }
 [ -f "$ALIVE" ] || { echo "нет $ALIVE: бот ни разу не отметился" >&2; exit 0; }
 
 now=$(date +%s)
@@ -82,4 +101,4 @@ if [ "$commit_age" -gt "$COMMIT_MAX_SEC" ]; then
     exit 0
 fi
 
-curl -fsS -m 10 --retry 3 "https://hc-ping.com/$HC_UUID" > /dev/null
+curl -fsS -m 10 --retry 3 "$PING_URL" > /dev/null
