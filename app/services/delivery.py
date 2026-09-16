@@ -79,20 +79,34 @@ async def deliver_pending() -> int:
 
     alerts = AlertService()
     work, duplicates = await _collect(time.time())
-    if duplicates:
-        await _record_duplicates(duplicates)
     delivered = 0
+    sent_now = set()
 
     for sub_id, user_id, item in work:
         try:
             if await _deliver_one(sub_id, user_id, item, alerts):
                 delivered += 1
+                sent_now.add(item["id"])
         except Exception as e:
             # Последняя линия: что бы ни случилось с одним адресатом,
             # остальные обязаны получить своё.
             log.error(f"Delivery of news={item['id']} to {user_id} raised: "
                       f"{type(e).__name__}: {e}", exc_info=True)
         await asyncio.sleep(SEND_PAUSE)
+
+    # Подавление списывается ПОСЛЕ отправки и только за тем близнецом, который
+    # у подписчика действительно есть. Раньше оно коммитилось до цикла, и если
+    # близнец потом не доходил и списывался по числу попыток, у подписчика не
+    # оставалось НИЧЕГО — при том что вполне доставляемая копия из другого
+    # источника была. Тот же класс, что инвариант «ничего не помечать
+    # отправленным, пока отправка не удалась», только для подавления.
+    confirmed = [d for d in duplicates if d[3] or d[2] in sent_now]
+    if confirmed:
+        await _record_duplicates(confirmed)
+    deferred = len(duplicates) - len(confirmed)
+    if deferred:
+        log.info(f"{deferred} duplicate(s) left pending: their twin has not reached "
+                 f"the subscriber yet")
 
     if delivered:
         log.info(f"Delivered {delivered} items to subscribers")
@@ -164,11 +178,12 @@ async def _collect(now: float):
                         # увидел, и на его вопрос отвечать придётся по нему.
                         log.info(f"Duplicate for {sub.user_id}: news={item.id} "
                                  f"repeats news={twin[1]}")
-                        duplicates.append((sub.id, item.id, twin[1]))
+                        duplicates.append((sub.id, item.id, twin[1], twin[2]))
                         continue
                     # Сравниваем и внутри пачки тоже: шесть копий события могут
-                    # приехать одним прогоном.
-                    seen.append((bag, item.id))
+                    # приехать одним прогоном. Близнец из пачки помечается как
+                    # ЕЩЁ НЕ отправленный: списывать копию за него рано.
+                    seen.append((bag, item.id, False))
                 work.append((sub.id, sub.user_id, {
                     "id": item.id, "source": item.source, "title": item.title,
                     "url": item.url, "dt_pub_utc": item.dt_pub_utc,
@@ -194,7 +209,9 @@ async def _already_seen(session, sub_id: int, now: float):
                    Delivery.state == "sent",
                    NewsItem.dt_detect_utc > now - settings.DELIVERY_WINDOW_HOURS * 3600))
     rows = (await session.execute(stmt)).all()
-    return [(dedup.tokens(title), news_id) for news_id, title in rows]
+    # True — «подписчик это уже видел»: за таким близнецом копию можно
+    # списывать сразу, доказательство доставки уже в базе.
+    return [(dedup.tokens(title), news_id, True) for news_id, title in rows]
 
 
 async def _record_duplicates(duplicates):
@@ -206,10 +223,22 @@ async def _record_duplicates(duplicates):
     занятым дольше, чем нужно.
     """
     async with async_session() as session:
-        for sub_id, news_id, twin_id in duplicates:
-            session.add(Delivery(news_id=news_id, subscriber_id=sub_id,
-                                 state=DUPLICATE, attempts=0,
-                                 error=f"duplicate of news={twin_id}"))
+        for sub_id, news_id, twin_id, _ in duplicates:
+            # Строка по паре может УЖЕ существовать: сорвавшаяся отправка
+            # оставляет "failed", и такая новость остаётся кандидатом — так и
+            # задумано, её надо повторить. Но пара уникальна в базе, и вставка
+            # второй строки упиралась в это ограничение. Коммит здесь один на
+            # весь список, поэтому одна отравленная пара откатывала и здоровые:
+            # запись дублей выключалась разом для ВСЕХ подписчиков, и каждый
+            # прогон писал ошибку в лог.
+            row = (await session.execute(
+                select(Delivery).where(Delivery.news_id == news_id,
+                                       Delivery.subscriber_id == sub_id))).scalar_one_or_none()
+            if row is None:
+                row = Delivery(news_id=news_id, subscriber_id=sub_id, attempts=0)
+                session.add(row)
+            row.state = DUPLICATE
+            row.error = f"duplicate of news={twin_id}"
         await _commit_quietly(session, f"{len(duplicates)} duplicate(s)")
 
 

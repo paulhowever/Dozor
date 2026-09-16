@@ -1025,10 +1025,13 @@ def _history(session, count=140):
     """
     now = time.time()
     for n in range(count):
+        # Заведомо ЗА окном доставки: этот фон нужен только весам IDF и не
+        # должен сам занимать места в пачке подписчика, иначе проверка мерила
+        # бы предел пачки вместо того, ради чего написана.
         session.add(NewsItem(
             url=f"https://hist.test/{n}", source="Championat",
             title=f"Обзор тура номер {n}: разбор эпизодов и таблица",
-            dt_pub_utc=now - 10 * HOUR, dt_detect_utc=now - 10 * HOUR,
+            dt_pub_utc=now - 30 * HOUR, dt_detect_utc=now - 30 * HOUR,
             importance_level=0))
 
 
@@ -1227,3 +1230,281 @@ def test_a_duplicate_arriving_a_run_later_is_still_suppressed(run_with_db, monke
     assert len(bot.sent) == 1, (
         "копия, приехавшая следующим прогоном, не схлопнулась: "
         f"{[t[:60] for _, t in bot.sent]}")
+
+
+def test_a_previously_failed_pair_can_still_be_marked_duplicate(run_with_db, monkeypatch, caplog):
+    """
+    Сорвавшаяся отправка не должна мешать признать новость дублем.
+
+    Пара «новость × подписчик» уникальна в базе. Строка со state="failed"
+    кандидатом остаётся — так и задумано, её надо повторить. Но если к
+    следующему прогону новость оказалась дублем, вставка ВТОРОЙ строки по той
+    же паре упирается в уникальность.
+
+    Коммит у подавленных один на весь список, поэтому отравленная пара
+    откатывала и здоровые: одна такая пара выключала запись дублей для ВСЕХ
+    подписчиков, и каждый прогон писал ошибку в лог.
+    """
+    import logging
+    from app.core.config import settings as cfg
+    monkeypatch.setattr(cfg, "ENABLE_SUBSCRIPTIONS", True)
+
+    bot = _Recorder()
+
+    async def scenario(maker):
+        async with maker() as session:
+            _history(session)
+            _add_sub(session, 1001, min_level=0)
+            # Сначала приходит ТОЛЬКО B — близнеца ещё нет, подавлять нечем.
+            _titled_news(session, "Главный тренер «Зенита» Семак: Головин пригодился бы в любой команде РПЛ",
+                         "https://a.test/two", source="Sportsdaily", ago=4 * 60)
+            await session.commit()
+        delivery_module.bot = _Recorder(fail_for={1001})
+        await delivery_module.deliver_pending()      # B срывается: строка failed
+
+        # Позже появляется A — то же событие другими словами, и он старше,
+        # значит в отборе идёт первым и станет представителем.
+        async with maker() as session:
+            _titled_news(session, "Семак о Головине: «Пригодился бы в любой команде РПЛ»",
+                         "https://a.test/one", source="SportsRu", ago=9 * 60)
+            await session.commit()
+        delivery_module.bot = bot
+        await delivery_module.deliver_pending()
+        async with maker() as session:
+            rows = (await session.execute(select(Delivery))).scalars().all()
+            return sorted((r.news_id, r.state) for r in rows)
+
+    with caplog.at_level(logging.ERROR):
+        rows = run_with_db(scenario)
+    assert "Failed to record" not in caplog.text, (
+        f"запись дубля упёрлась в уникальность пары: {caplog.text[:300]}")
+    states = [st for _, st in rows]
+    assert states.count("duplicate") == 1, f"дубль не помечен: {rows}"
+
+
+def test_a_duplicate_is_not_written_off_while_its_twin_is_undelivered(run_with_db, monkeypatch):
+    """
+    Нельзя списывать копию раньше, чем доставлен оригинал.
+
+    Подавление коммитилось ДО цикла отправки. Если близнец, ради которого
+    копию подавили, потом не доходил и списывался по числу попыток, у
+    подписчика не оставалось НИЧЕГО — при том что вполне доставляемая копия из
+    другого источника была.
+
+    Тот же класс, что инвариант «ничего не помечать отправленным, пока
+    отправка не удалась», только для подавления.
+    """
+    from app.core.config import settings as cfg
+    monkeypatch.setattr(cfg, "ENABLE_SUBSCRIPTIONS", True)
+    monkeypatch.setattr(delivery_module, "bot", _Recorder(fail_for={1001}))
+
+    async def scenario(maker):
+        async with maker() as session:
+            _history(session)
+            _add_sub(session, 1001, min_level=0)
+            _titled_news(session, "Семак о Головине: «Пригодился бы в любой команде РПЛ»",
+                         "https://a.test/one", source="SportsRu")
+            _titled_news(session, "Главный тренер «Зенита» Семак: Головин пригодился бы в любой команде РПЛ",
+                         "https://a.test/two", source="Sportsdaily")
+            await session.commit()
+        await delivery_module.deliver_pending()
+        async with maker() as session:
+            rows = (await session.execute(select(Delivery))).scalars().all()
+            return sorted((r.news_id, r.state) for r in rows)
+
+    rows = run_with_db(scenario)
+    marked = [st for _, st in rows if st == "duplicate"]
+    assert not marked, (
+        f"копия списана как дубль, хотя оригинал не доставлен: {rows}")
+
+
+def test_one_subscriber_does_not_suppress_news_for_another(run_with_db, monkeypatch):
+    """
+    История сверки принадлежит подписчику, а не боту.
+
+    Мутация: убрать `Delivery.subscriber_id == sub_id` из `_already_seen` —
+    весь набор оставался зелёным. В бою дедупликация личной ленты начала бы
+    опираться на ЧУЖИЕ доставки: второй подписчик не получает новость, потому
+    что её получил первый. Для платящего это выглядит как «бот молчит», а в
+    базе лежит строка duplicate с чужим twin-id. Отказ тихий и растёт с числом
+    подписчиков — то есть тем заметнее, чем больше клиентов.
+    """
+    from app.core.config import settings as cfg
+    monkeypatch.setattr(cfg, "ENABLE_SUBSCRIPTIONS", True)
+    bot = _Recorder()
+    monkeypatch.setattr(delivery_module, "bot", bot)
+
+    async def scenario(maker):
+        async with maker() as session:
+            _history(session)
+            _add_sub(session, 1001, min_level=0)
+            _titled_news(session, "Семак о Головине: «Пригодился бы в любой команде РПЛ»",
+                         "https://a.test/one", source="SportsRu")
+            await session.commit()
+        await delivery_module.deliver_pending()          # получил только первый
+
+        async with maker() as session:
+            _add_sub(session, 2002, min_level=0, created_at=time.time() - 2 * HOUR)
+            await session.commit()
+        await delivery_module.deliver_pending()
+
+    run_with_db(scenario)
+    got = {chat for chat, _ in bot.sent}
+    assert 2002 in got, (
+        f"второму подписчику не досталось того, что уже получил первый: {bot.sent}")
+
+
+def test_two_different_events_are_not_collapsed_by_a_loose_threshold(run_with_db, monkeypatch):
+    """
+    Схлопывать надо дубли, а не всё подряд.
+
+    Мутация: порог схожести 0.55 -> 0.2 — зелено. Набор проверял «дубли
+    схлопываются», но не «разное НЕ схлопывается», а занижение порога тихо
+    съедает у платящего подписчика разные новости об одном клубе. Съеденное не
+    возвращается: строка duplicate исключает новость из отбора навсегда.
+    """
+    from app.core.config import settings as cfg
+    monkeypatch.setattr(cfg, "ENABLE_SUBSCRIPTIONS", True)
+    bot = _Recorder()
+    monkeypatch.setattr(delivery_module, "bot", bot)
+
+    async def scenario(maker):
+        async with maker() as session:
+            _history(session)
+            _add_sub(session, 1001, min_level=0)
+            # Пара подобрана ЗАМЕРОМ, а не на глаз: сходство 0.43 — ниже
+            # рабочего порога 0.55, но выше заниженного. События заведомо
+            # разные (травма и дубль), общего у них только редкое имя.
+            _titled_news(session, "Кассьерра получил травму на тренировке «Зенита»",
+                         "https://a.test/injury", ago=9 * 60)
+            _titled_news(session, "Кассьерра оформил дубль в матче «Зенита» с «Ростовом»",
+                         "https://a.test/brace", ago=8 * 60)
+            await session.commit()
+        await delivery_module.deliver_pending()
+
+    run_with_db(scenario)
+    assert len(bot.sent) == 2, (
+        f"разные события схлопнулись: дошло {len(bot.sent)} из двух — "
+        f"{[t[:46] for _, t in bot.sent]}")
+
+
+def test_the_chain_of_duplicates_does_not_creep(run_with_db, monkeypatch):
+    """
+    Опорой служит только то, что подписчик ВИДЕЛ.
+
+    Проверяет, что третья, другая по событию новость доходит.
+
+    Честная оговорка о границах проверки. Мутационный аудит нашёл, что
+    расширение сверки с "sent" до ("sent", duplicate) не краснеет, и ЭТОТ тест
+    её тоже не ловит. Подобрать тройку A–B–C, где B служит мостиком (похоже на
+    A и на C, а A и C непохожи), на реальных заголовках не удалось: сходство
+    считается по редким токенам, и такой транзитивный разрыв метрика почти не
+    даёт — пятнадцать замеренных пар подходящей тройки не образовали.
+
+    Писать ради красной мутации искусственный заголовок значило бы закрепить
+    выдумку вместо свойства. Правило «только sent» остаётся обоснованным
+    докстрингом `_already_seen` и незакрытой дырой в наборе — записано здесь,
+    чтобы это не выглядело проверенным.
+    """
+    from app.core.config import settings as cfg
+    monkeypatch.setattr(cfg, "ENABLE_SUBSCRIPTIONS", True)
+    bot = _Recorder()
+    monkeypatch.setattr(delivery_module, "bot", bot)
+
+    async def scenario(maker):
+        async with maker() as session:
+            _history(session)
+            _add_sub(session, 1001, min_level=0)
+            _titled_news(session, "Семак о Головине: «Пригодился бы в любой команде РПЛ»",
+                         "https://a.test/a", source="SportsRu", ago=9 * 60)
+            _titled_news(session, "Главный тренер «Зенита» Семак: Головин пригодился бы в любой команде РПЛ",
+                         "https://a.test/b", source="Sportsdaily", ago=8 * 60)
+            await session.commit()
+        await delivery_module.deliver_pending()
+
+        async with maker() as session:
+            _titled_news(session, "«Зенит» объявил о подписании защитника «Краснодара» Петрова",
+                         "https://a.test/c", source="Championat", ago=5 * 60)
+            await session.commit()
+        await delivery_module.deliver_pending()
+
+    run_with_db(scenario)
+    texts = "\n".join(t for _, t in bot.sent)
+    assert "a.test/c" in texts, (
+        f"третья, другая по событию новость подавлена цепочкой: {[t[:46] for _, t in bot.sent]}")
+
+
+def test_every_suppressed_duplicate_is_written_down(run_with_db, monkeypatch):
+    """
+    Поимённо — значит каждый, а не первый из пачки.
+
+    Мутация: записывать только `duplicates[:1]` — зелено, потому что все тесты
+    дубля работали с одной подавленной новостью. Незаписанные остаются
+    кандидатами и каждый прогон занимают места в пачке, вытесняя настоящие
+    новости, а следа, объясняющего подписчику пропажу, нет.
+    """
+    from app.core.config import settings as cfg
+    monkeypatch.setattr(cfg, "ENABLE_SUBSCRIPTIONS", True)
+    monkeypatch.setattr(delivery_module, "bot", _Recorder())
+
+    async def scenario(maker):
+        async with maker() as session:
+            _history(session)
+            _add_sub(session, 1001, min_level=0)
+            _titled_news(session, "Семак о Головине: «Пригодился бы в любой команде РПЛ»",
+                         "https://a.test/a", source="SportsRu", ago=9 * 60)
+            _titled_news(session, "Главный тренер «Зенита» Семак: Головин пригодился бы в любой команде РПЛ",
+                         "https://a.test/b", source="Sportsdaily", ago=8 * 60)
+            _titled_news(session, "Семак: Головин пригодился бы в любой команде РПЛ, но мы понимаем",
+                         "https://a.test/c", source="Championat", ago=7 * 60)
+            await session.commit()
+        await delivery_module.deliver_pending()
+        async with maker() as session:
+            rows = (await session.execute(select(Delivery))).scalars().all()
+            return sorted((r.state, r.error or "") for r in rows)
+
+    rows = run_with_db(scenario)
+    dups = [r for r in rows if r[0] == "duplicate"]
+    assert len(dups) == 2, f"записан не каждый подавленный дубль: {rows}"
+    assert all("news=" in err for _, err in dups), f"след без twin-id: {dups}"
+
+
+def test_an_old_delivery_does_not_suppress_a_fresh_event(run_with_db, monkeypatch):
+    """
+    Сверяемся только с окном доставки, а не со всей историей.
+
+    Мутация: снять `dt_detect_utc > now - DELIVERY_WINDOW_HOURS` из
+    `_already_seen` — зелено. В бою повторяющееся событие («Зенит объявил о
+    переходе» месяцем позже) подавлялось бы как дубль давно прочитанного, а
+    сам запрос линейно рос бы со временем.
+    """
+    from app.core.config import settings as cfg
+    monkeypatch.setattr(cfg, "ENABLE_SUBSCRIPTIONS", True)
+    bot = _Recorder()
+    monkeypatch.setattr(delivery_module, "bot", bot)
+
+    async def scenario(maker):
+        async with maker() as session:
+            _history(session)
+            _add_sub(session, 1001, min_level=0, created_at=time.time() - 40 * 24 * HOUR)
+            # Доставлено давно — за пределами окна.
+            _titled_news(session, "Семак о Головине: «Пригодился бы в любой команде РПЛ»",
+                         "https://a.test/ancient", source="SportsRu", ago=30 * 24 * HOUR)
+            await session.commit()
+        async with maker() as session:
+            old = (await session.execute(select(NewsItem).where(
+                NewsItem.url == "https://a.test/ancient"))).scalar_one()
+            session.add(Delivery(news_id=old.id, subscriber_id=1, state="sent",
+                                 attempts=1, sent_at=time.time() - 30 * 24 * HOUR))
+            await session.commit()
+
+        async with maker() as session:
+            _titled_news(session, "Главный тренер «Зенита» Семак: Головин пригодился бы в любой команде РПЛ",
+                         "https://a.test/fresh", source="Sportsdaily", ago=5 * 60)
+            await session.commit()
+        await delivery_module.deliver_pending()
+
+    run_with_db(scenario)
+    texts = "\n".join(t for _, t in bot.sent)
+    assert "a.test/fresh" in texts, (
+        f"свежее событие подавлено доставкой месячной давности: {[t[:46] for _, t in bot.sent]}")

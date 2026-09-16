@@ -8,6 +8,10 @@ from app.core.config import settings
 from app.services.parser.base import BaseParser
 from app.services.parser import dates
 
+# Типы schema.org, у которых datePublished относится к самой статье.
+ARTICLE_TYPES = frozenset({"NewsArticle", "Article", "BlogPosting",
+                           "ReportageNewsArticle", "WebPage"})
+
 
 class SovsportParser(BaseParser):
     """
@@ -54,25 +58,54 @@ class SovsportParser(BaseParser):
         с часовым поясом. Разбор по регулярке рядом означал бы поверить в
         непроверенное и однажды взять чужое поле из соседнего скрипта.
 
+        Берётся дата ИМЕННО статьи, а не первого попавшегося блока: на странице
+        рядом лежат WebSite, BreadcrumbList и прочие, и у них бывает своя
+        datePublished — у хлебных крошек она может быть из позапрошлого года.
+        Сначала ищем блок с подходящим @type, и только если такого нет вовсе,
+        соглашаемся на любой — лучше приблизительная дата, чем фолбэк на now().
+
+        Обёртка @graph разворачивается: это самая частая форма schema.org, и
+        переход источника на неё выключил бы обогащение МОЛЧА — вернулся бы
+        None, сработал бы фолбэк, и ни строки в логе.
+
         Испорченный JSON проглатывается молча: разметку правит не тот, кто её
         читает, и у неё нет причин оставаться валидной.
         """
+        preferred, any_found = None, None
         for node in HTMLParser(html).css('script[type="application/ld+json"]'):
             try:
                 data = json.loads(node.text())
             except Exception:
                 continue
-            for obj in (data if isinstance(data, list) else [data]):
-                if not isinstance(obj, dict):
-                    continue
+            for obj in SovsportParser._walk(data):
                 raw = obj.get("datePublished")
                 if not raw:
                     continue
                 try:
-                    return datetime.fromisoformat(raw)
-                except ValueError:
+                    moment = datetime.fromisoformat(raw)
+                except (TypeError, ValueError):
                     continue
-        return None
+                kind = obj.get("@type")
+                kinds = kind if isinstance(kind, list) else [kind]
+                if any(k in ARTICLE_TYPES for k in kinds):
+                    return moment
+                if any_found is None:
+                    any_found = moment
+        return preferred or any_found
+
+    @staticmethod
+    def _walk(data):
+        """Все словари JSON-LD, включая вложенные в @graph и в списки."""
+        stack = [data]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, list):
+                stack.extend(node)
+            elif isinstance(node, dict):
+                yield node
+                graph = node.get("@graph")
+                if graph is not None:
+                    stack.append(graph)
 
     async def fetch_publication_date(self, url: str):
         """Открыть страницу статьи ради даты, которой не было в листинге."""
@@ -182,7 +215,7 @@ class SovsportParser(BaseParser):
                         
                 except Exception as e:
                     self.log.error(f"Error polling Sovsport ({url}): {type(e).__name__}: {e}",
-                                   exc_info=self.log.isEnabledFor(logging.DEBUG, exc_info=True))
+                                   exc_info=self.log.isEnabledFor(logging.DEBUG))
 
         # Компактные карточки даты не несут, поэтому жаловаться каждый цикл
         # бессмысленно — сообщаем при изменении картины. Счётчик в классе:
@@ -195,8 +228,8 @@ class SovsportParser(BaseParser):
         if undated and undated != type(self)._last_undated:
             type(self)._last_undated = undated
             self.log.info(
-                f"Sovsport: {undated} of {len(unique)} items without a parsable date, "
-                f"fell back to now()")
+                f"Sovsport: {undated} of {len(unique)} items without a parsable date; "
+                f"the date is looked up on the article page for those that pass the filter")
 
         # Узел заголовка есть не у всех карточек — у компактных его и не бывает.
         # Тревожно другое: если он исчез у ВСЕХ, значит сломался селектор.

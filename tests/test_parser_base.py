@@ -247,3 +247,153 @@ def test_the_number_of_fetches_per_batch_is_capped(run_with_db):
     run_with_db(scenario)
     assert len(parser.asked) == BaseParser.MAX_DATE_FETCHES_PER_BATCH, (
         f"предел на пачку не соблюдён: запрошено {len(parser.asked)}")
+
+
+def test_a_source_failure_is_logged_and_does_not_escape_poll():
+    """
+    Обработчик ошибки источника не должен падать сам.
+
+    В двух HTML-парсерах стояло `isEnabledFor(logging.DEBUG, exc_info=True)`,
+    а `Logger.isEnabledFor` принимает один аргумент. Строка логирования внутри
+    `except` бросала TypeError, он улетал из `poll()` целиком: вторая ссылка
+    листинга не опрашивалась, `save_items` не вызывался, а в логе оставался
+    трейсбек про logging вместо настоящей причины.
+
+    Отказ выходил дважды невидимым: до счётчика пустых опросов дело не
+    доходило, пульс за этот источник не ставился, а остальные пять парсеров
+    продолжали его ставить — сторож молчал. Источник мог лежать сутками.
+
+    Правильная форма всё это время стояла рядом, в `rss_base.py`. Ровно тот
+    класс, про который правило «починил класс — проверь все экземпляры».
+    """
+    import asyncio
+    import httpx
+    import pytest as _pytest
+
+    from app.services.parser.sovsport import SovsportParser
+    from app.services.parser.sportsdaily import SportsdailyParser
+
+    async def boom(*a, **kw):
+        raise httpx.ConnectTimeout("источник не отвечает")
+
+    for cls in (SovsportParser, SportsdailyParser):
+        original = httpx.AsyncClient.get
+        httpx.AsyncClient.get = boom
+        try:
+            items = asyncio.run(cls().poll())
+        except Exception as e:
+            _pytest.fail(f"{cls.__name__}.poll() упал наружу вместо записи в лог: "
+                         f"{type(e).__name__}: {e}")
+        finally:
+            httpx.AsyncClient.get = original
+        assert items == [], f"{cls.__name__} вернул что-то при недоступном источнике: {items}"
+
+
+def test_a_date_from_the_future_is_not_trusted(run_with_db):
+    """
+    Дата из будущего — признак ошибки разбора, а не сенсации.
+
+    Наивный московский timestamp, проштампованный как UTC, уезжает на три часа
+    вперёд. Проверка «не слишком ли старая» такую новость пропускает — верхней
+    границы у неё нет, — и новость встаёт первой в сортировке дайджеста,
+    обгоняя настоящие. Отказ тихий: время в сообщении просто неправильное.
+
+    Доверять нечему, поэтому берём прежний фолбэк.
+    """
+    from datetime import datetime, timedelta, timezone
+    ahead = datetime.now(timezone.utc) + timedelta(hours=5)
+    parser = _Enriching(answer=ahead)
+
+    async def scenario(maker):
+        # Уникальное имя источника: первая пачка источника считается холодным
+        # стартом и алертов не шлёт, а двойник бота здесь не нужен.
+        await parser.save_items("SovsportFutureCase", [
+            ("https://a.test/future", "«Зенит» объявил о переходе игрока", None)])
+        async with maker() as session:
+            rows = (await session.execute(select(NewsItem))).scalars().all()
+            return [r.dt_pub_utc for r in rows]
+
+    stamps = run_with_db(scenario)
+    assert len(stamps) == 1, "новость потеряна"
+    assert stamps[0] <= datetime.now(timezone.utc).timestamp() + 60, (
+        "сохранена дата из будущего — новость обгонит настоящие в дайджесте")
+
+
+class _Counting(BaseParser):
+    """Парсер, считающий походы за датой; исход задаётся в конструкторе."""
+    BASE_URL = "https://example.com"
+
+    def __init__(self, mode="none"):
+        super().__init__()
+        self.mode = mode
+        self.asked = []
+
+    async def poll(self):
+        return []
+
+    async def fetch_publication_date(self, url):
+        self.asked.append(url)
+        if self.mode == "raise":
+            raise RuntimeError("сеть недоступна")
+        return None          # страница даты не отдала
+
+
+@pytest.mark.parametrize("mode, note", [
+    ("none", "страница даты не отдала"),
+    ("raise", "сеть недоступна"),
+])
+def test_the_limit_holds_when_the_lookup_yields_nothing(run_with_db, mode, note):
+    """
+    Предел считает ПОПЫТКИ, а не удачи.
+
+    Мутационный аудит нашёл: тест предела использовал парсер, который дату
+    ОТДАЁТ, то есть проверял единственную ветку, где мутация не видна. Если бы
+    пустой ответ или исключение не тратили лимит, сценарий, ради которого
+    предел и написан — «разметка изменилась, даты пропали у всех» — обходил бы
+    его целиком: именно там `fetch_publication_date` возвращает None, и пачка
+    из полусотни карточек тянула бы полсотни страниц каждую минуту.
+
+    Два экземпляра одного класса, поэтому проверяются оба.
+    """
+    parser = _Counting(mode=mode)
+    items = [(f"https://a.test/x{i}", f"«Зенит» объявил о переходе игрока номер {i}", None)
+             for i in range(BaseParser.MAX_DATE_FETCHES_PER_BATCH + 5)]
+
+    async def scenario(maker):
+        await parser.save_items(f"LimitCase{mode}", items)
+
+    run_with_db(scenario)
+    assert len(parser.asked) == BaseParser.MAX_DATE_FETCHES_PER_BATCH, (
+        f"{note}: предел не соблюдён, запрошено {len(parser.asked)}")
+
+
+def test_a_card_already_in_the_database_is_not_fetched(run_with_db):
+    """
+    За страницей уже сохранённой новости ходить незачем.
+
+    Мутационный аудит: перенос обогащения перед проверкой на дубль не краснел.
+    В бою листинг каждую минуту отдаёт те же полсотни карточек, почти все уже
+    в базе — и за каждой мы полезли бы на страницу статьи. Те же гигабайты в
+    сутки, ради которых порядок и выстроен.
+    """
+    from datetime import datetime, timezone
+    parser = _Enriching(answer=datetime.now(timezone.utc))
+    item = ("https://a.test/known", "«Зенит» объявил о переходе игрока", None)
+
+    async def scenario(maker):
+        await parser.save_items("KnownCase", [item])      # первый раз — сохранили
+        asked_after_first = len(parser.asked)
+        # Память разобранных дат очищается намеренно: это состояние перезапуска
+        # процесса. Иначе проверка мерила бы кэш, а не обращение к базе, — и
+        # мутация «не исключать уже сохранённое» осталась бы незамеченной.
+        # На бою это и есть худший случай: после деплоя кэш пуст, а весь
+        # листинг лежит в базе.
+        from app.services.parser import base as base_module
+        base_module._resolved_dates.clear()
+        await parser.save_items("KnownCase", [item])      # второй раз — уже в базе
+        return asked_after_first, len(parser.asked)
+
+    first, second = run_with_db(scenario)
+    assert first == 1, f"первая встреча не породила запрос: {first}"
+    assert second == 1, (
+        f"за уже сохранённой новостью сходили повторно: всего запросов {second}")

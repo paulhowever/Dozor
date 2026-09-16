@@ -132,7 +132,7 @@ class SportsdailyParser(BaseParser):
 
                 except Exception as e:
                     self.log.error(f"Error polling Sportsdaily ({url}): {type(e).__name__}: {e}",
-                                   exc_info=self.log.isEnabledFor(logging.DEBUG, exc_info=True))
+                                   exc_info=self.log.isEnabledFor(logging.DEBUG))
 
         # Компактные карточки даты не несут никогда, поэтому жаловаться каждый
         # цикл бессмысленно — сообщаем один раз за запуск, если картина

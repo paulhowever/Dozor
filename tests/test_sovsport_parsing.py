@@ -267,3 +267,123 @@ def test_an_undated_card_reports_no_date_instead_of_now(parser):
     html = '<div class="card"><a href="/football/news/x">«Зенит» объявил о переходе игрока</a></div>'
     anchor = _anchor(html)
     assert parser._find_published(anchor) is None
+
+
+GRAPH_HTML = """
+<script type="application/ld+json">
+{"@context":"https://schema.org","@graph":[
+  {"@type":"WebSite","name":"Советский спорт"},
+  {"@type":"NewsArticle","datePublished":"2026-09-15T17:30:00+03:00"}]}
+</script>
+"""
+
+FOREIGN_HTML = """
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"BreadcrumbList",
+ "datePublished":"2019-01-01T00:00:00+03:00"}
+</script>
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"NewsArticle",
+ "datePublished":"2026-09-15T17:30:00+03:00"}
+</script>
+"""
+
+
+def test_the_date_is_found_inside_a_graph(parser):
+    """
+    Обёртка @graph — самая частая форма schema.org, и её надо разворачивать.
+
+    Без этого переход Sovsport на @graph выключил бы обогащение МОЛЧА: вернулся
+    бы None, сработал бы фолбэк now(), и ни строки в логе. Тихий отказ ровно
+    того рода, от которого защищается остальной код.
+    """
+    from datetime import timezone
+    got = parser.parse_published(GRAPH_HTML)
+    assert got is not None, "дата внутри @graph не найдена"
+    assert got.astimezone(timezone.utc).isoformat() == "2026-09-15T14:30:00+00:00"
+
+
+def test_a_foreign_block_does_not_supply_the_date(parser):
+    """
+    Дата берётся из статьи, а не из первого попавшегося блока.
+
+    Докстринг обещал, что «не возьмёт чужое поле из соседнего скрипта», а код
+    брал datePublished из любого словаря верхнего уровня — включая
+    BreadcrumbList. Обещание в докстринге — такое же обязательство, как код.
+    """
+    from datetime import timezone
+    got = parser.parse_published(FOREIGN_HTML)
+    assert got is not None
+    assert got.astimezone(timezone.utc).year == 2026, (
+        f"взята дата из чужого блока: {got}")
+
+
+def test_a_failed_article_page_is_not_read_as_missing_date(parser, monkeypatch):
+    """
+    404 или 503 на странице статьи — это сбой, а не «даты нет».
+
+    Мутационный аудит: снять `raise_for_status()` — весь набор зелёный. В бою
+    страница-заглушка или отказ разбирались бы в None, дата тихо уезжала на
+    `now()`, и частично возвращался бы баг, ради которого патч и писался.
+    Исключение здесь нужное: вызывающий его штатно ловит, пишет в лог и
+    пробует снова следующим опросом.
+    """
+    import asyncio
+    import httpx
+    import pytest as _pytest
+
+    class _Resp:
+        status_code = 503
+        text = "<html>Service Unavailable</html>"
+        def raise_for_status(self):
+            raise httpx.HTTPStatusError("503", request=None, response=None)
+
+    async def fake_get(self, url, **kw):
+        return _Resp()
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+    with _pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(parser.fetch_publication_date("https://www.sovsport.ru/football/news/x"))
+
+
+def test_an_undated_card_leaves_poll_with_no_date(parser, monkeypatch):
+    """
+    Из poll() недатированная карточка выходит с None, а не со временем «сейчас».
+
+    Мутационный аудит: вернуть в poll() фолбэк `published = now()` — зелено.
+    Разбор узла даты покрыт, а СБОРКА кортежа — нет, и обогащение в base.py
+    проверялось только через фальшивый парсер. Между тем именно этот фолбэк и
+    был багом: двухмесячная таблица трансферов снова стала бы сегодняшней
+    новостью.
+    """
+    import asyncio
+    import httpx
+
+    listing = """
+    <div class="card">
+      <span class="time">21:38 · 09.09.2026</span>
+      <a href="/football/news/dated"><div class="truncate_three">«Зенит» обыграл «Спартак» в матче чемпионата</div></a>
+    </div>
+    <div class="card">
+      <a href="/football/news/undated"><div class="truncate_three">«Зенит» продлил контракт с защитником команды</div></a>
+    </div>
+    """
+
+    class _Resp:
+        status_code = 200
+        text = listing
+        def raise_for_status(self):
+            return None
+
+    async def fake_get(self, url, **kw):
+        return _Resp()
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+    monkeypatch.setattr(SovsportParser, "URLS", ["https://www.sovsport.ru/football"])
+    items = asyncio.run(parser.poll())
+    by_url = {u: d for u, _, d in items}
+    undated = [u for u, d in by_url.items() if d is None]
+    assert any("undated" in u for u in undated), (
+        f"карточка без даты вышла из poll() не с None: {by_url}")
+    assert all(d is not None for u, d in by_url.items() if "/dated" in u), (
+        "датированная карточка потеряла дату")

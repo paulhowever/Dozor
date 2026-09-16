@@ -54,6 +54,26 @@ def _reset_parser_state():
 
 
 @pytest.fixture(autouse=True)
+def _reset_resolved_dates():
+    """
+    Память разобранных дат живёт в модуле и переживает тест.
+
+    Без сброса результат зависит от порядка запуска: тест, уже спросивший дату
+    для какого-то адреса, оставляет её следующему, и тот считает, что запрос
+    не понадобился. Именно так и поймали — проверка предела запросов показала
+    пять походов вместо десяти, потому что половину адресов закэшировал
+    предыдущий параметр.
+
+    Тот же класс, что уже был с `_undeliverable` в рассылке.
+    """
+    from app.services.parser import base
+
+    base._resolved_dates.clear()
+    yield
+    base._resolved_dates.clear()
+
+
+@pytest.fixture(autouse=True)
 def _reset_relevance_caches():
     """Словари ключевиков кэшируются в модуле — сбрасываем между тестами."""
     from app.services import relevance
