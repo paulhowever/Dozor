@@ -4,7 +4,14 @@ version = "2.0.0"
 description = "Telegram bot for Zenit FC news monitoring"
 requires-python = ">=3.11"
 dependencies = [
-    "aiogram==3.10.0",
+    # ЕДИНСТВЕННЫЙ источник правды по прямым зависимостям. requirements.txt
+    # обязан совпадать строка в строку: по нему собирается образ и ставится
+    # окружение в CI. Согласованность проверяется tests/test_dependencies.py —
+    # расхождение уже однажды числилось закрытым и вернулось незаметно.
+    #
+    # aiohttp здесь намеренно НЕТ: его тянет aiogram, прямой зависимостью он
+    # не является, и в requirements.txt его тоже нет.
+    "aiogram==3.31.0",
     "pydantic-settings==2.2.1",
     # extra asyncio тянет greenlet — без него async-движок падает в init_db()
     "SQLAlchemy[asyncio]==2.0.30",
@@ -15,7 +22,6 @@ dependencies = [
     "apscheduler==3.10.4",
     "pymorphy3==2.0.4",
     "pytz==2024.1",
-    "aiohttp==3.9.5",
 ]
 
 [project.optional-dependencies]
