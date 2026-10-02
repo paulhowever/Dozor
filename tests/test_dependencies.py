@@ -20,9 +20,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def _strip_extras(name: str) -> str:
-    """`SQLAlchemy[asyncio]` и `SQLAlchemy` — один пакет."""
-    return re.sub(r"\[.*?\]", "", name).strip().lower()
+def _split(name: str) -> tuple:
+    """
+    `SQLAlchemy[asyncio]` -> ("sqlalchemy", "asyncio").
+
+    Extras сравниваются наравне с версией, а не отбрасываются. `[asyncio]`
+    тянет greenlet, без которого async-движок падает в `init_db()` — это
+    записано в самом pyproject.toml. Прежняя версия выбрасывала скобки, и
+    потеря extras в одном из файлов проходила незамеченной. Проверено.
+    """
+    extras = re.search(r"\[(.*?)\]", name)
+    bare = re.sub(r"\[.*?\]", "", name).strip().lower()
+    return bare, ",".join(sorted(e.strip() for e in extras.group(1).split(","))) if extras else ""
 
 
 def _from_requirements() -> dict:
@@ -32,7 +41,8 @@ def _from_requirements() -> dict:
         if not line:
             continue
         name, _, version = line.partition("==")
-        out[_strip_extras(name)] = version.strip()
+        bare, extras = _split(name)
+        out[bare] = (version.strip(), extras)
     return out
 
 
@@ -44,7 +54,8 @@ def _from_pyproject() -> dict:
         if not item:
             continue
         name, _, version = item.partition("==")
-        out[_strip_extras(name)] = version.strip()
+        bare, extras = _split(name)
+        out[bare] = (version.strip(), extras)
     return out
 
 
@@ -67,7 +78,8 @@ def test_both_dependency_lists_pin_the_same_versions():
     mismatched = {name: (req[name], pyp[name])
                   for name in set(req) & set(pyp) if req[name] != pyp[name]}
     assert not mismatched, (
-        "версии разошлись (requirements.txt, pyproject.toml): " + repr(mismatched))
+        "разошлись версия или extras (requirements.txt, pyproject.toml): "
+        + repr(mismatched))
 
 
 def test_every_dependency_is_pinned_exactly():
@@ -77,5 +89,5 @@ def test_every_dependency_is_pinned_exactly():
     Файла блокировки у нас нет, поэтому `==` — единственное, что удерживает
     прямые зависимости. Транзитивные всё равно плавают: это известная дыра.
     """
-    loose = [n for n, v in _from_requirements().items() if not v]
+    loose = [n for n, (v, _) in _from_requirements().items() if not v]
     assert not loose, f"без точной версии: {loose}"

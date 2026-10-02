@@ -324,12 +324,26 @@ def test_a_male_surname_in_an_oblique_case_is_not_a_zenit_player(title):
     assert relevance.is_zenit_relevant(title) is False
 
 
-def test_the_womens_roster_still_counts_beside_a_zenit_marker():
+@pytest.mark.parametrize("surname", ["хохлова", "сорокина", "трофимова", "селихова"])
+def test_the_collided_surnames_are_conditioned_not_deleted(surname):
     """
-    Обратная сторона: имя не выброшено, а обусловлено.
+    Имя не выброшено из ростера, а обусловлено клубным маркером.
 
-    Без этой проверки правку можно было бы «починить», просто удалив фамилии из
-    ростера, и женская команда исчезла бы из ленты целиком.
+    Прежняя версия этой проверки была пустой: она звала is_zenit_relevant на
+    заголовках со словом «Зенит», а клубного маркера достаточно самого по себе.
+    Проверено — тест оставался зелёным и с откаченной правкой, и с полностью
+    опустошённым players_women.txt.
+
+    Поэтому утверждение структурное: фамилия обязана быть В РОСТЕРЕ и В СПИСКЕ
+    неоднозначных одновременно. Удали её из ростера «чтобы не мешала» — и
+    женская команда исчезнет из ленты целиком, а этот тест покраснеет.
     """
+    assert surname in relevance.get_player_names(), "фамилию удалили из ростера"
+    assert surname in relevance.get_ambiguous_players(), "фамилия снова безусловная"
+    assert surname not in relevance.get_strong_player_names()
+
+
+def test_the_womens_roster_still_counts_beside_a_zenit_marker():
+    """Обусловленная фамилия рядом с клубом по-прежнему проходит."""
     assert relevance.is_zenit_relevant("Хохлова забила за «Зенит»") is True
     assert relevance.is_zenit_relevant("Сорокина — о победе «Зенита» в дерби") is True
