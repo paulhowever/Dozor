@@ -347,3 +347,29 @@ def test_the_womens_roster_still_counts_beside_a_zenit_marker():
     """Обусловленная фамилия рядом с клубом по-прежнему проходит."""
     assert relevance.is_zenit_relevant("Хохлова забила за «Зенит»") is True
     assert relevance.is_zenit_relevant("Сорокина — о победе «Зенита» в дерби") is True
+
+
+def test_every_roster_surname_of_the_colliding_shape_is_ambiguous():
+    """
+    Класс закрыт целиком, а не десятью экземплярами.
+
+    Фамилия на -ова/-ева/-ина/-ына совпадает с родительным падежом мужской
+    (Сорокин -> Сорокина), и такая в «сильных» ловит посторонних людей. Сегодня
+    таких в ростере одиннадцать, и все переведены в неоднозначные — но ростер
+    живой документ, и игрок, добавленный через полгода, вернул бы дефект молча.
+
+    Проверено: тест, перечисляющий имена поимённо, оставался зелёным, когда из
+    списка неоднозначных убирали семь из десяти.
+    """
+    import re
+
+    colliding = re.compile(r"(ова|ева|ина|ына)$", re.I)
+    roster = {n for n in relevance.get_player_names() if re.fullmatch(r"[а-яё\-]+", n, re.I)}
+    risky = {n for n in roster if colliding.search(n)}
+    assert risky, "в ростере не нашлось ни одной фамилии этой формы — проверка смотрит не туда"
+
+    strong = relevance.get_strong_player_names()
+    leaked = sorted(n for n in risky if n in strong)
+    assert not leaked, (
+        "фамилии совпадают с родительным падежом мужских, но засчитываются "
+        f"без клубного маркера: {leaked}. Добавить в data/players_ambiguous.txt")
