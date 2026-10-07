@@ -128,6 +128,40 @@ def test_the_threshold_comes_with_its_price(panel, monkeypatch):
     assert "строже 4" in text and "мягче 2" in text
 
 
+def test_the_price_is_read_from_the_measurement_in_config(panel, monkeypatch):
+    """
+    Цена порога — замер, и живёт он в одном месте, рядом с таблицей замера в
+    config.py. Панель держала ручную копию: перемерь порог, поправь config — и
+    панель продолжала бы печатать старые числа.
+    """
+    from app.core.config import Settings
+
+    monkeypatch.setattr(settings, "ENABLE_INSTANT_ALERTS", True)
+    monkeypatch.setattr(settings, "ALERT_MIN_LEVEL", 3)
+    monkeypatch.setattr(Settings, "ALERT_FALSE_POSITIVES_PER_DAY",
+                        {4: 1.2, 3: 6.4, 2: 11.0, 1: 40.0}, raising=False)
+    text = panel(rows=[_news("https://a.test/1")])
+    assert "по замеру ~6 ложных в сутки; строже 4 (~1), мягче 2 (~11)" in text
+
+
+@pytest.mark.parametrize("level, consequence", [
+    (0, "на каждую новость"),
+    (5, "не уйдут никогда"),
+])
+def test_a_threshold_outside_one_to_four_is_called_out(panel, monkeypatch, level, consequence):
+    """
+    Шкала порога — 1..4 явно. В IMPORTANCE_SCALE есть уровень 0 («не про
+    нас»), и проверка «есть ли такой уровень на шкале важности» пропустила бы
+    порог 0 как допустимый. А последствия у двух краёв противоположные: выше
+    четвёртого не уйдёт ничего, ниже первого — всё подряд.
+    """
+    monkeypatch.setattr(settings, "ENABLE_INSTANT_ALERTS", True)
+    monkeypatch.setattr(settings, "ALERT_MIN_LEVEL", level)
+    text = panel(rows=[_news("https://a.test/1")])
+    assert "вне шкалы 1–4" in text
+    assert consequence in text
+
+
 def test_night_mode_says_what_actually_goes_silent(panel, monkeypatch):
     """
     «🌙 Ночной режим» читалось как «бот спит», и владелец решал, что жать
