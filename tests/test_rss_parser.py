@@ -136,3 +136,140 @@ def test_an_empty_feed_without_a_parse_error_does_not_crash_the_handler(monkeypa
     assert items == [], "пустая лента обязана давать пустой список, а не исключение"
     assert "example.test" in caplog.text, "о пустой ленте нигде не сказано"
     assert "AttributeError" not in caplog.text, "обработчик упал сам"
+
+
+# ---------- переходный сбой сети против настоящего отказа ----------
+
+def _parser_that_raises(monkeypatch, exc):
+    """Парсер, у которого загрузка ленты всегда падает заданным исключением."""
+    import httpx
+
+    from app.services.parser import rss_base
+
+    async def boom(self, url, **kw):
+        raise exc
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", boom)
+
+    class _Parser(rss_base.RssParser):
+        FEED_URLS = ["https://example.test/rss"]
+
+    return _Parser()
+
+
+def test_a_single_network_blip_is_a_warning_not_an_error(monkeypatch, caplog):
+    """
+    Один таймаут ничего не доказывает, а 87 ложных ERROR прячут настоящие.
+
+    7 октября 2026 в логе было 102 строки ERROR за сутки, 87 из них — таймауты
+    SportExpress, который при этом исправно писал новости. Чтобы понять это,
+    пришлось руками разбирать лог. Шум, который приходится разбирать руками,
+    это не бесплатно.
+    """
+    import asyncio
+    import httpx
+
+    from app.services.parser import rss_base
+
+    rss_base.reset_fail_streaks()
+    parser = _parser_that_raises(monkeypatch, httpx.ConnectTimeout("сеть моргнула"))
+
+    with caplog.at_level(logging.DEBUG):
+        asyncio.run(parser.poll())
+
+    levels = [r.levelname for r in caplog.records]
+    assert "ERROR" not in levels, f"одиночный таймаут поднял тревогу: {levels}"
+    assert "WARNING" in levels, "о сбое не сказано вовсе — это другая крайность"
+    rss_base.reset_fail_streaks()
+
+
+def test_a_source_that_keeps_failing_becomes_an_error(monkeypatch, caplog):
+    """
+    Три подряд — это уже не дрожь сети, а отказ, и молчать о нём нельзя.
+
+    Порог не на глаз: при наблюдаемых 6% отказов три подряд случаются раз в
+    три дня, а по-настоящему отвалившийся источник кричит через три минуты.
+    """
+    import asyncio
+    import httpx
+
+    from app.services.parser import rss_base
+
+    rss_base.reset_fail_streaks()
+    parser = _parser_that_raises(monkeypatch, httpx.ConnectTimeout("сеть моргнула"))
+
+    # Крутить range(CONSECUTIVE_FAILURES_BEFORE_ERROR) нельзя: тест подстроился
+    # бы под любое значение, включая 99, и порог можно было бы поднять до
+    # бесконечности незамеченным. Проверено мутацией — именно так и вышло.
+    for _ in range(3):
+        with caplog.at_level(logging.DEBUG):
+            asyncio.run(parser.poll())
+
+    assert "ERROR" in [r.levelname for r in caplog.records], (
+        "источник молчит три опроса подряд, а в логе ни одной ошибки")
+    assert rss_base.CONSECUTIVE_FAILURES_BEFORE_ERROR <= 3, (
+        "порог выше трёх: отвалившийся источник будет молчать дольше трёх минут")
+    rss_base.reset_fail_streaks()
+
+
+def test_a_failure_that_is_not_a_network_blip_is_an_error_at_once(monkeypatch, caplog):
+    """
+    Снисхождение — только к сети. Разбор, 500-е и наши собственные исключения
+    ошибочны с первого раза: они не рассасываются сами через минуту.
+    """
+    import asyncio
+
+    from app.services.parser import rss_base
+
+    rss_base.reset_fail_streaks()
+    parser = _parser_that_raises(monkeypatch, ValueError("это не сеть"))
+
+    with caplog.at_level(logging.DEBUG):
+        asyncio.run(parser.poll())
+
+    assert "ERROR" in [r.levelname for r in caplog.records], (
+        "несетевой отказ понижен до предупреждения")
+    rss_base.reset_fail_streaks()
+
+
+def test_a_success_forgets_the_streak(monkeypatch, caplog):
+    """
+    Два отказа за неделю не должны складываться в тревогу.
+
+    Без обнуления счётчик копил бы отказы месяцами, и третий таймаут за год
+    поднял бы ERROR — тревога, которой никто не поверит.
+    """
+    import asyncio
+    import feedparser
+    import httpx
+
+    from app.services.parser import rss_base
+
+    rss_base.reset_fail_streaks()
+    rss_base._fail_streak["https://example.test/rss"] = 2
+
+    class _Feed:
+        bozo = False
+        entries = [{"title": "что-то", "link": "https://example.test/a", "published": ""}]
+
+    monkeypatch.setattr(feedparser, "parse", lambda *a, **kw: _Feed())
+
+    class _Resp:
+        status_code = 200
+        text = "<rss/>"
+
+        def raise_for_status(self):
+            return None
+
+    async def fake_get(self, url, **kw):
+        return _Resp()
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
+
+    class _Parser(rss_base.RssParser):
+        FEED_URLS = ["https://example.test/rss"]
+
+    asyncio.run(_Parser().poll())
+    assert "https://example.test/rss" not in rss_base._fail_streak, (
+        "удачный опрос не обнулил счётчик отказов")
+    rss_base.reset_fail_streaks()

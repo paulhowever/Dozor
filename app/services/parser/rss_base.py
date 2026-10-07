@@ -48,6 +48,44 @@ def clean_author(raw) -> str:
     return raw
 
 
+# Сколько опросов подряд должны провалиться, прежде чем это станет ошибкой.
+#
+# Зачем вообще. 7 октября 2026 в логе было 102 строки ERROR за сутки, и 87 из
+# них — таймауты SportExpress, при котором источник исправно писал новости.
+# Сетевой путь сервера до sport-express.ru просто подрагивает: с машины
+# разработчика лента отвечает 10 раз из 10 с медианой 0.55 с. Новости при этом
+# не теряются — следующий опрос через минуту подбирает их из той же ленты.
+#
+# Цена не в потерянных новостях, а в том, что 87 ложных ERROR прячут настоящие.
+# Разбирая эти «102 ошибки», пришлось руками выяснять, что там почти всё одно
+# и то же.
+#
+# Почему три. При наблюдаемых 6% отказов три подряд дают 0.06^3 = 0.0002, то
+# есть примерно один ложный ERROR в три дня вместо 87 в сутки. А по-настоящему
+# отвалившийся источник закричит через три минуты.
+CONSECUTIVE_FAILURES_BEFORE_ERROR = 3
+
+# Отказы сети, которые сами по себе ничего не доказывают: источник живой, а
+# путь до него моргнул. Всё остальное (разбор, HTTP 4xx/5xx, наши собственные
+# исключения) остаётся ошибкой с первого раза.
+TRANSIENT = (
+    httpx.TimeoutException,
+    httpx.ConnectError,
+    httpx.ReadError,
+    httpx.RemoteProtocolError,
+)
+
+# Счётчик живёт в модуле, а не в экземпляре: планировщик создаёт парсер заново
+# на каждый опрос (`parser = parser_cls()` в scheduler._poll_and_save), и
+# состояние в экземпляре не пережило бы ни одного цикла.
+_fail_streak: dict = {}
+
+
+def reset_fail_streaks():
+    """Сброс для тестов: иначе состояние течёт между ними."""
+    _fail_streak.clear()
+
+
 class RssParser(BaseParser):
     # One or more feeds to read.
     FEED_URLS: list[str] = []
@@ -84,11 +122,16 @@ class RssParser(BaseParser):
                         continue
 
                     items.extend(self._entries_to_items(feed.entries))
+                    _fail_streak.pop(feed_url, None)
 
                 except Exception as e:
-                    self.log.error(
-                        f"Error polling {self.__class__.__name__} ({feed_url}): "
-                        f"{type(e).__name__}: {e}",
+                    streak = _fail_streak.get(feed_url, 0) + 1
+                    _fail_streak[feed_url] = streak
+                    transient = isinstance(e, TRANSIENT) and streak < CONSECUTIVE_FAILURES_BEFORE_ERROR
+                    say = self.log.warning if transient else self.log.error
+                    say(
+                        f"Error polling {self.__class__.__name__} ({feed_url}), "
+                        f"подряд {streak}: {type(e).__name__}: {e}",
                         exc_info=self.log.isEnabledFor(logging.DEBUG))
 
         return self._dedupe(items)
