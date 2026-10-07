@@ -72,7 +72,15 @@ class RssParser(BaseParser):
                     if not feed.entries:
                         # bozo alone is not a failure: most real feeds trip it on
                         # minor schema slips while still parsing fine.
-                        self.log.warning(f"No entries in {feed_url}: {feed.bozo_exception}")
+                        #
+                        # getattr, а не обращение напрямую: feedparser ставит
+                        # bozo_exception ТОЛЬКО когда разбор споткнулся. Лента,
+                        # корректно отдавшая ноль записей, этого атрибута не
+                        # имеет, и обращение к нему роняло сам обработчик —
+                        # 3 октября 2026 опрос Sport24 унесла строка, написанная
+                        # для сообщения о проблеме.
+                        why = getattr(feed, "bozo_exception", None) or "лента пуста, разбор прошёл без ошибок"
+                        self.log.warning(f"No entries in {feed_url}: {why}")
                         continue
 
                     items.extend(self._entries_to_items(feed.entries))
