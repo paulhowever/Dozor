@@ -13,7 +13,6 @@
 """
 import json
 import os
-import pathlib
 import time
 
 from app.services import heartbeat
