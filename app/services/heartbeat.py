@@ -23,6 +23,8 @@
 из-за него парсер, мы поменяли бы тихий отказ на громкий, но настоящий.
 """
 import json
+import tempfile
+import os
 import logging
 import time
 from pathlib import Path
@@ -81,8 +83,24 @@ def _touch(field: str) -> None:
         PATH.parent.mkdir(parents=True, exist_ok=True)
         # Через временный файл: прерванная запись не должна оставить огрызок,
         # по которому сторож решит, что отметок нет, и поднимет ложную тревогу.
-        tmp = PATH.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data), encoding="utf-8")
-        tmp.replace(PATH)
+        #
+        # Имя УНИКАЛЬНОЕ, а не PATH.with_suffix(".tmp"). Отметки ставятся из
+        # разных мест — polled() после опроса, committed() после сохранения, —
+        # и в одну секунду это бывает. При общем имени вторая запись затирала
+        # незавершённую первую, а replace переносил огрызок на место настоящего
+        # файла. Сторож такой файл не разбирает, получает age() = inf и поднимает
+        # ЛОЖНУЮ тревогу: ломается ровно тот инструмент, ради которого заведён.
+        # Так же сделано в daily_review._save.
+        fd, tmp = tempfile.mkstemp(dir=str(PATH.parent), suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(json.dumps(data))
+            os.replace(tmp, PATH)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
     except Exception as e:
         log.warning(f"Failed to update heartbeat {field}: {type(e).__name__}: {e}")

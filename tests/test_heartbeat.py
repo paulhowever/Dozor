@@ -12,6 +12,7 @@
 отметка протухала бы без всякой аварии.
 """
 import json
+import os
 import pathlib
 import time
 
@@ -80,9 +81,15 @@ def test_an_unwritable_path_does_not_raise(tmp_path, monkeypatch):
     def _refuse(*args, **kwargs):
         raise OSError("диск переполнен")
 
-    monkeypatch.setattr(pathlib.Path, "write_text", _refuse)
+    # Ломаем ПОДСТАНОВКУ файла на место, а не write_text: запись идёт через
+    # mkstemp и os.fdopen, и прежняя подмена Path.write_text перестала что-либо
+    # ломать — тест зеленел, ничего не проверяя. Это уже второй раз с этим
+    # тестом, и причина та же: он цеплялся за способ записи, а не за её исход.
+    monkeypatch.setattr(os, "replace", _refuse)
     heartbeat.polled()  # не должно бросить
     assert not path.exists(), "файл появился, значит запись не ломалась"
+    leftovers = list(path.parent.glob("*.tmp"))
+    assert not leftovers, f"временный файл остался после сбоя: {leftovers}"
 
 
 def test_the_heartbeat_reports_its_own_age(tmp_path, monkeypatch):
@@ -262,3 +269,36 @@ def test_an_empty_commit_is_not_proof_that_the_disk_works(run_with_db, tmp_path,
     assert heartbeat.age()["committed"] == float("inf"), (
         "пустой коммит заявил, что диск исправен — сторож не увидит "
         "ни readonly-базу, ни полный диск")
+
+
+def test_two_writes_never_share_one_temporary_file(tmp_path, monkeypatch):
+    """
+    Имя временного файла обязано быть уникальным на каждую запись.
+
+    Две отметки ставятся из разных мест: `polled()` после опроса и
+    `committed()` после сохранения, и в одну секунду это бывает. При общем
+    имени `alive.tmp` вторая запись перезатирает незавершённую первую, а
+    `replace` переносит огрызок на место настоящего файла.
+
+    Цена огрызка несоразмерна: сторож читает `alive.json`, не может разобрать
+    JSON, получает `age() = inf` и поднимает ЛОЖНУЮ тревогу — то есть ломается
+    ровно тот инструмент, ради которого всё и заводилось. Рядом,
+    в `daily_review._save`, это сделано через `mkstemp`.
+    """
+    monkeypatch.setattr(heartbeat, "PATH", tmp_path / "alive.json")
+    used = []
+
+    real_replace = __import__("os").replace
+
+    def spy(src, dst):
+        used.append(str(src))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(__import__("os"), "replace", spy)
+    heartbeat.polled()
+    heartbeat.committed()
+
+    assert len(used) == 2, f"ожидались две записи, было {used}"
+    assert used[0] != used[1], (
+        f"обе записи шли через один временный файл {used[0]} — "
+        "параллельные отметки затрут друг друга")

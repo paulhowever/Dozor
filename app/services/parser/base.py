@@ -302,11 +302,16 @@ class BaseParser(ABC):
         # otherwise every restart on a fresh DB floods the channel with alerts.
         seeding = False
         if source not in _seeded_sources:
-            _seeded_sources.add(source)
             async with async_session() as probe:
                 known = await probe.scalar(
                     select(func.count(NewsItem.id)).where(NewsItem.source == source)
                 )
+            # Пометка СТРОГО после удачной пробы. Стояла до неё, и любой сбой
+            # запроса — блокировка, перезапуск базы — оставлял источник
+            # «засеянным», не прочитав ни строки. На следующем опросе seeding
+            # становился False на пустой базе, и весь листинг уезжал в канал
+            # алертами: замерено 5 штук.
+            _seeded_sources.add(source)
             seeding = not known
             if seeding:
                 self.log.info(f"Cold start for {source}: storing backlog without alerts")

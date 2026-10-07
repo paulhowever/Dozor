@@ -665,3 +665,26 @@ def test_the_empty_day_warning_carries_no_rating_buttons(run_with_db, monkeypatc
     run_with_db(scenario)
     assert sent[0].get("reply_markup") is None, (
         "под предупреждением о пустых сутках стоят кнопки оценки")
+
+
+def test_a_broken_line_in_the_journal_does_not_take_down_the_panel(tmp_path, monkeypatch):
+    """
+    Одна битая строка журнала не имеет права гасить админ-панель целиком.
+
+    `stats()` зовёт `_load()`, тот зовёт `json.loads` без защиты, а панель
+    зовёт `stats()` на `admin.py:105`. Любой огрызок в `daily-review.jsonl` —
+    от прерванной записи, например — рушит ВСЮ панель, включая строки о
+    здоровье источников. То есть инструмент разбора поломки ломается именно
+    тогда, когда он нужен.
+
+    Три соседние функции модуля уже обёрнуты try/except; эта была пропущена.
+    """
+    monkeypatch.setattr(daily_review, "REVIEW_PATH", tmp_path / "daily-review.jsonl")
+    (tmp_path / "daily-review.jsonl").write_text(
+        '{"date": "2026-10-06", "score": 8}\n{ это не json\n',
+        encoding="utf-8")
+
+    out = daily_review.stats()
+    assert isinstance(out, dict), "stats обязана вернуть сводку, а не упасть"
+    assert out.get("total") == 1, (
+        f"целая строка обязана дойти до сводки, пришло: {out}")

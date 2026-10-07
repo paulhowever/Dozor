@@ -2477,3 +2477,52 @@ def test_the_window_predicates_are_exact_complements(run_with_db):
         f"{unsent - (waiting | stale)}")
     assert not ({"https://a.test/done", "https://a.test/done-old"} & (waiting | stale)), (
         "уже отправленная новость снова считается ждущей или протухшей")
+
+
+def test_a_failed_probe_does_not_mark_the_source_as_seeded(run_with_db, monkeypatch):
+    """
+    Упавшая проба не имеет права выключить защиту холодного старта.
+
+    `_seeded_sources.add(source)` стоял ДО запроса к базе. Любой сбой пробы —
+    блокировка, перезапуск базы, что угодно — оставлял источник помеченным как
+    засеянный, и на следующем опросе `seeding` становился False на пустой базе.
+    Дальше весь листинг уезжал в канал алертами.
+
+    Замер до правки: второй опрос давал 5 алертов.
+    """
+    from app.services import importance
+    assert importance.should_alert("Зенит официально подписал контракт с нападающим"), \
+        "заголовок обязан быть алертным, иначе тест не проверяет подавление"
+
+    recorder = _AlertRecorder()
+    monkeypatch.setattr(base_module, "alert_service", recorder)
+
+    async def scenario(maker):
+        real = base_module.async_session
+        calls = {"n": 0}
+
+        def flaky():
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("database is locked")
+            return real()
+
+        monkeypatch.setattr(base_module, "async_session", flaky)
+        with pytest.raises(RuntimeError):
+            await _Parser().save_items("Championat", [
+                _item("https://a.test/1", "Зенит официально подписал контракт с нападающим"),
+            ])
+        assert "Championat" not in base_module._seeded_sources, (
+            "источник помечен засеянным, хотя проба упала и база не читалась")
+
+        monkeypatch.setattr(base_module, "async_session", real)
+        await _Parser().save_items("Championat", [
+            _item("https://a.test/1", "Зенит официально подписал контракт с нападающим"),
+            _item("https://a.test/2", "Зенит объявил о травме Вендела"),
+        ])
+        return await _titles(maker)
+
+    titles = run_with_db(scenario)
+    assert len(titles) == 2, "новости обязаны сохраниться"
+    assert recorder.sent == [], (
+        f"после упавшей пробы защита холодного старта не сработала: {recorder.sent}")

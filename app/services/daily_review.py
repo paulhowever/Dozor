@@ -171,12 +171,27 @@ def keyboard(date: str) -> InlineKeyboardMarkup:
 # посреди записи оставило бы обрезанный журнал вместо накопленного.
 
 def _load() -> list[dict]:
+    """
+    Журнал оценок. Битая строка пропускается, а не роняет чтение.
+
+    Строка читается тремя путями, и один из них — админ-панель
+    (`admin.py:105` зовёт `stats()`). Прерванная запись оставляет огрызок, и
+    без этой защиты он гасил ВСЮ панель, включая строки о здоровье
+    источников, — то есть инструмент разбора поломки ломался именно тогда,
+    когда нужен. Пропуск одной строки теряет одну оценку; падение теряет
+    панель целиком.
+    """
     if not REVIEW_PATH.exists():
         return []
     rows = []
-    for line in REVIEW_PATH.read_text(encoding="utf-8").splitlines():
-        if line.strip():
+    for number, line in enumerate(
+            REVIEW_PATH.read_text(encoding="utf-8").splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
             rows.append(json.loads(line))
+        except ValueError as e:
+            log.warning(f"Строка {number} журнала оценок не разобрана, пропущена: {e}")
     return rows
 
 
