@@ -432,7 +432,13 @@ class DigestService:
                 # вторая не уйдёт, первая всё равно в канале — помечать надо ровно
                 # то, что дошло, иначе следующий выпуск повторит уже показанное.
                 sent_items = []
-                for n, (text, items, keyboard) in enumerate(parts, 1):
+                # part_items, а не items: снаружи цикла этим именем уже назван
+                # весь релевантный улов (строка выше), и после цикла оно
+                # означало бы «новости последней части» — рядом с sent_items,
+                # на различении которых держится инвариант «помечаем ровно то,
+                # что дошло». Сегодня безвредно, но следующая правка вида
+                # «пометить items» прочлась бы верно и была бы неверной.
+                for n, (text, part_items, keyboard) in enumerate(parts, 1):
                     try:
                         await bot.send_message(
                             chat_id=settings.TELEGRAM_CHANNEL,
@@ -446,7 +452,7 @@ class DigestService:
                             f"{type(e).__name__}: {e}"
                         )
                         break
-                    sent_items += items
+                    sent_items += part_items
 
                 if not sent_items:
                     # Ничего не помечено, следующий запуск повторит эти новости.

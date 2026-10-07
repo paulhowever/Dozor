@@ -66,6 +66,15 @@ DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 engine = create_async_engine(
     f"sqlite+aiosqlite:///{DB_PATH.as_posix()}",
     echo=False,
+    # Сколько ждать занятую базу, прежде чем сдаться с «database is locked».
+    # Задано ЯВНО и здесь, а не PRAGMA в init_db: busy_timeout живёт на
+    # соединении, пул у нас NullPool, и каждая сессия берёт новое — PRAGMA из
+    # init_db до них не доходит вовсе.
+    #
+    # Замер 7 октября 2026: свежая сессия и так показывала 5000, но не из-за
+    # PRAGMA, а потому что это умолчание sqlite3.connect. То есть защита
+    # держалась на чужом умолчании, а комментарий приписывал её нам.
+    connect_args={"timeout": 5.0},
 )
 async_session = async_sessionmaker(engine, expire_on_commit=False)
 
@@ -267,11 +276,14 @@ async def init_db():
     async with engine.begin() as conn:
         # Шесть парсеров опрашивают источники раз в минуту и коммитят в одну
         # базу, а рядом идут повтор алертов, списание протухшего и дайджест. В
-        # журнальном режиме по умолчанию писатель блокирует читателей, и
-        # таймаут aiosqlite — пять секунд: на медленном диске это
-        # «database is locked» посреди работы. WAL разводит читателей с
-        # писателем, busy_timeout даёт им дождаться вместо падения.
+        # журнальном режиме по умолчанию писатель блокирует читателей: на
+        # медленном диске это «database is locked» посреди работы. WAL разводит
+        # читателей с писателем.
+        #
+        # journal_mode остаётся ЗДЕСЬ намеренно: это свойство файла базы, оно
+        # записывается один раз и действует для всех соединений. А вот
+        # busy_timeout — свойство СОЕДИНЕНИЯ, и отсюда он не доходил никуда,
+        # кроме этого одного; он задан в connect_args движка.
         await conn.execute(text("PRAGMA journal_mode=WAL"))
-        await conn.execute(text("PRAGMA busy_timeout=5000"))
         await conn.run_sync(Base.metadata.create_all)
         await _add_missing_columns(conn)
