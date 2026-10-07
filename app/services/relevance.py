@@ -204,10 +204,16 @@ _ambiguous_players_cache = None
 
 def reset_caches():
     """
-    Drop every cached keyword set, including the derived lemma phrases.
+    Сбросить все кэши словарей, включая производные фразы из лемм.
 
-    Resetting the string caches alone is not enough: _phrase_sets is built from
-    them and would keep serving the previous vocabulary.
+    Существует ради тестов: из app/ её не зовёт никто. Горячей перезагрузки
+    словарей нет — работающий бот читает их один раз, и правка файла в data/
+    вступает в силу только с перезапуском процесса (`scripts/deploy.sh`).
+    Имя не должно читаться как обещание обратного.
+
+    Сбросить одни строковые кэши мало: _phrase_sets строится из них и
+    продолжал бы отдавать прежний словарь. Полноту сброса проверяет обход
+    модуля в test_morphology.py.
     """
     global _player_names_cache, _importance_keywords_cache
     global _blocklist_cache, _club_markers_cache, _rival_clubs_cache
