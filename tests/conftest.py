@@ -219,6 +219,32 @@ def _no_real_db(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_importance_model(tmp_path, monkeypatch):
+    """
+    Набор не читает обученную модель важности с диска владельца.
+
+    `data/models/importance.json` лежит в .gitignore: у владельца он может быть
+    после обучения, в CI его нет никогда. Модель применяется в `score()`, то
+    есть результат набора зависел от содержимого чужого диска.
+
+    Проверено: с перекошенными весами падают три теста в test_persistence,
+    без файла набор зелёный. Это худшая форма зависимости — локально красно,
+    в CI зелено, и наоборот: локально зелено, а в CI сломанная модель не
+    ловится вовсе.
+
+    Тесту, которому модель НУЖНА, достаточно подменить MODEL_PATH своим файлом
+    поверх этой фикстуры.
+    """
+    from app.services import importance
+
+    monkeypatch.setattr(importance, "MODEL_PATH",
+                        str(tmp_path / "no-such-model.json"), raising=False)
+    importance.reset_model_cache()
+    yield
+    importance.reset_model_cache()
+
+
+@pytest.fixture(autouse=True)
 def _no_writes_to_real_data(tmp_path, monkeypatch):
     """
     Ни один тест не пишет в боевые data/corpus и data/*.

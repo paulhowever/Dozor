@@ -2526,3 +2526,25 @@ def test_a_failed_probe_does_not_mark_the_source_as_seeded(run_with_db, monkeypa
     assert len(titles) == 2, "новости обязаны сохраниться"
     assert recorder.sent == [], (
         f"после упавшей пробы защита холодного старта не сработала: {recorder.sent}")
+
+
+def test_the_suite_never_reads_a_model_from_the_owners_disk():
+    """
+    Модель важности не должна приходить из рабочего каталога.
+
+    `data/models/importance.json` в .gitignore: у владельца он может быть после
+    обучения, в CI его нет никогда. Модель участвует в `score()`, и без защиты
+    исход набора зависел от содержимого чужого диска — проверено: с
+    перекошенными весами падали ровно три теста ЭТОГО файла.
+
+    Защита живёт автофикстурой в conftest. Проверка намеренно стоит ЗДЕСЬ, а не
+    в test_importance.py: там своя автофикстура уже подменяет MODEL_PATH, и
+    проверка внутри того файла оставалась зелёной даже со снятой защитой в
+    conftest — то есть не проверяла ничего. Поймано мутацией.
+    """
+    from app.services import importance
+
+    assert not importance.MODEL_PATH.endswith("data/models/importance.json"), (
+        f"набор смотрит в боевой путь модели: {importance.MODEL_PATH}")
+    assert importance._load_model() is None, (
+        "модель подхватилась с диска — результат набора зависит от машины")
