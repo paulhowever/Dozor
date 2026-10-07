@@ -297,24 +297,7 @@ class BaseParser(ABC):
         # Проверено мутацией: с отключённым набором тесты остаются зелёными.
         seen_in_batch = set()
 
-        # Cold start: on the very first batch from a source we have never stored
-        # anything for, the whole listing page looks new. Store it silently —
-        # otherwise every restart on a fresh DB floods the channel with alerts.
-        seeding = False
-        if source not in _seeded_sources:
-            async with async_session() as probe:
-                known = await probe.scalar(
-                    select(func.count(NewsItem.id)).where(NewsItem.source == source)
-                )
-            # Пометка СТРОГО после удачной пробы. Стояла до неё, и любой сбой
-            # запроса — блокировка, перезапуск базы — оставлял источник
-            # «засеянным», не прочитав ни строки. На следующем опросе seeding
-            # становился False на пустой базе, и весь листинг уезжал в канал
-            # алертами: замерено 5 штук.
-            _seeded_sources.add(source)
-            seeding = not known
-            if seeding:
-                self.log.info(f"Cold start for {source}: storing backlog without alerts")
+        seeding = await self._cold_start(source)
 
         async with async_session() as session:
             # Автор необязателен: половина лент его не отдаёт, и требовать
@@ -407,16 +390,49 @@ class BaseParser(ABC):
             if saved_count:
                 heartbeat.committed()
 
-        # Идентификатор нужен кнопкам «важно / не важно»: по нему обработчик
-        # находит новость, чтобы записать оценку владельца. expire_on_commit
-        # выключен, поэтому после коммита id читается без похода в базу.
-        # Долг снимается сразу после каждой подтверждённой отправки, а не одним
-        # запросом в конце. Пачкой было нельзя: отсрочка у джобы повтора
-        # отсчитывается от обнаружения новости, то есть от коммита, и стоит
-        # рассылке затянуться дольше отсрочки — повтор увидит уже доставленные
-        # строки непогашенными и вышлет их вторым экземпляром. Затянуться
-        # несложно: таймаут одного запроса к Telegram в aiogram — 60 секунд.
-        # Та же дыра открывалась при остановке процесса посреди рассылки.
+        await self._dispatch_alerts(source, pending_alerts)
+        self._log_batch(source, saved_count, skipped_old, skipped_irrelevant,
+                        skipped_duplicate)
+
+    async def _cold_start(self, source: str) -> bool:
+        """
+        Первая ли это пачка от источника, о котором в базе нет ни строки.
+
+        На холодном старте весь листинг выглядит новым. Его сохраняют молча —
+        иначе каждый перезапуск на свежей базе заливал бы канал алертами.
+        """
+        if source in _seeded_sources:
+            return False
+        async with async_session() as probe:
+            known = await probe.scalar(
+                select(func.count(NewsItem.id)).where(NewsItem.source == source)
+            )
+        # Пометка СТРОГО после удачной пробы. Стояла до неё, и любой сбой
+        # запроса — блокировка, перезапуск базы — оставлял источник
+        # «засеянным», не прочитав ни строки. На следующем опросе seeding
+        # становился False на пустой базе, и весь листинг уезжал в канал
+        # алертами: замерено 5 штук.
+        _seeded_sources.add(source)
+        if not known:
+            self.log.info(f"Cold start for {source}: storing backlog without alerts")
+        return not known
+
+    async def _dispatch_alerts(self, source: str, pending_alerts: list) -> None:
+        """
+        Разослать алерты по уже закоммиченной пачке.
+
+        Идентификатор нужен кнопкам «важно / не важно»: по нему обработчик
+        находит новость, чтобы записать оценку владельца. expire_on_commit
+        выключен, поэтому после коммита id читается без похода в базу.
+
+        Долг снимается сразу после каждой подтверждённой отправки, а не одним
+        запросом в конце. Пачкой было нельзя: отсрочка у джобы повтора
+        отсчитывается от обнаружения новости, то есть от коммита, и стоит
+        рассылке затянуться дольше отсрочки — повтор увидит уже доставленные
+        строки непогашенными и вышлет их вторым экземпляром. Затянуться
+        несложно: таймаут одного запроса к Telegram в aiogram — 60 секунд.
+        Та же дыра открывалась при остановке процесса посреди рассылки.
+        """
         delivered = 0
         for item, title, url in pending_alerts:
             if not await alert_service.send_alert(source, title, url, news_id=item.id,
@@ -439,8 +455,12 @@ class BaseParser(ABC):
                 f"Parser {source}: {undelivered} alert(s) not delivered, "
                 f"they stay queued for retry")
 
-        # Итог цикла интересен, только когда что-то изменилось. «saved=0» шесть
-        # раз в минуту — это 8600 строк в сутки, в которых тонет всё остальное.
+    def _log_batch(self, source: str, saved_count: int, skipped_old: int,
+                   skipped_irrelevant: int, skipped_duplicate: int) -> None:
+        """
+        Итог цикла интересен, только когда что-то изменилось. «saved=0» шесть
+        раз в минуту — это 8600 строк в сутки, в которых тонет всё остальное.
+        """
         summary = (f"Parser {source}: saved={saved_count}, old={skipped_old}, "
                    f"irrelevant={skipped_irrelevant}, duplicates={skipped_duplicate}")
         if saved_count:

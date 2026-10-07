@@ -7,6 +7,7 @@
 отправки и пропадали навсегда. Тесты гоняются на временной базе; сеть и
 Telegram подменены заглушками.
 """
+import logging
 import asyncio
 from datetime import datetime, timedelta, timezone
 
@@ -958,6 +959,67 @@ def test_a_delivered_alert_clears_the_debt(run_with_db, monkeypatch):
     rows = run_with_db(scenario)
     assert rows[0].is_strict is True
     assert rows[0].alert_pending is False, "успешная отправка обязана снять долг"
+
+
+def test_a_failed_alert_stops_the_rest_of_the_batch(run_with_db, monkeypatch):
+    """
+    Первая отправка сорвалась — вторую не пробуем: Telegram, скорее всего,
+    недоступен целиком, и каждая попытка — до шестидесяти секунд таймаута
+    aiogram внутри опроса. Долг остаётся у обеих, повтор заберёт.
+    """
+    recorder = _AlertRecorder(fail=True)
+    attempts = []
+    original = recorder.send_alert
+
+    async def counting(*args, **kwargs):
+        attempts.append(args[2])
+        return await original(*args, **kwargs)
+
+    recorder.send_alert = counting
+    monkeypatch.setattr(base_module, "alert_service", recorder)
+
+    async def scenario(maker):
+        await _seed_and_save(maker, [
+            ("https://a.test/strict-1", "Зенит официально подписал контракт с нападающим",
+             datetime.now(timezone.utc)),
+            ("https://a.test/strict-2", "Зенит официально подписал контракт с защитником",
+             datetime.now(timezone.utc)),
+        ])
+        async with maker() as session:
+            return (await session.execute(
+                select(NewsItem).where(NewsItem.url.like("https://a.test/strict-%")))).scalars().all()
+
+    rows = run_with_db(scenario)
+    assert len(rows) == 2 and all(r.is_strict for r in rows), "обе новости обязаны быть срочными"
+    assert len(attempts) == 1, f"после сорвавшейся отправки пробовали ещё: {attempts}"
+    assert all(r.alert_pending for r in rows)
+
+
+def test_batch_summary_is_info_only_when_something_was_saved(run_with_db, caplog):
+    """
+    «saved=0» шесть раз в минуту — 8600 строк в сутки, в которых тонет всё
+    остальное. Пустой итог уходит в DEBUG, непустой остаётся в INFO.
+    """
+    batch = [_item("https://a.test/1", "Зенит подписал контракт с нападающим")]
+
+    async def scenario(maker):
+        await _Parser().save_items("Championat", batch)
+        caplog.clear()
+        with caplog.at_level(logging.INFO):
+            await _Parser().save_items("Championat", batch)
+        empty = [r for r in caplog.records if "saved=" in r.getMessage()
+                 and r.levelno >= logging.INFO]
+        caplog.clear()
+        with caplog.at_level(logging.INFO):
+            await _Parser().save_items("Championat", [
+                _item("https://a.test/2", "Зенит подписал контракт с защитником")])
+        full = [r for r in caplog.records if "saved=1" in r.getMessage()
+                and r.levelno == logging.INFO]
+        return empty, full
+
+    empty, full = run_with_db(scenario)
+    assert empty == [], "пустой итог не должен попадать в INFO"
+    assert len(full) == 1
 
 
 def test_a_cold_start_owes_no_alerts(run_with_db, monkeypatch):
