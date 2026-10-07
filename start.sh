@@ -33,39 +33,24 @@ if [ ! -f "$STAMP" ] || [ "$(cat "$STAMP")" != "$CURRENT" ]; then
 fi
 
 # --- настройки ---------------------------------------------------------------
-if [ ! -f .env ]; then
+# Тот же выбор файла, что в app/core/config.py: ENV_FILE=.env.dev ./start.sh
+# поднимает тестового бота. Экспорт — чтобы приложение прочло тот же файл,
+# который здесь проверен.
+ENV_FILE="${ENV_FILE:-.env}"
+export ENV_FILE
+
+if [ ! -f "$ENV_FILE" ]; then
+    [ "$ENV_FILE" = .env ] || die "Нет файла настроек $ENV_FILE."
     cp .env.example .env
     die "Создал .env из примера. Впишите BOT_TOKEN и TELEGRAM_CHANNEL и запустите снова."
 fi
 
-# Разбираем .env тем же кодом, что и приложение. Ручной grep обходился
-# кавычками (TELEGRAM_CHANNEL="https://t.me/x" не ловился как ссылка) и
-# спотыкался о пробелы вокруг «=».
-env_check="$("$PYTHON" - <<'PY'
-from dotenv import dotenv_values
-
-values = dotenv_values(".env")
-problems, warnings = [], []
-
-for key in ("BOT_TOKEN", "TELEGRAM_CHANNEL"):
-    if not (values.get(key) or "").strip():
-        problems.append(f"В .env не заполнено: {key}")
-
-channel = (values.get("TELEGRAM_CHANNEL") or "").strip()
-if channel.startswith(("http://", "https://", "t.me/")):
-    problems.append(
-        "TELEGRAM_CHANNEL должен быть вида @channel или числовой chat_id, а не ссылка."
-    )
-
-if not (values.get("ADMIN_IDS") or "").strip():
-    warnings.append("ADMIN_IDS пуст — команда /admin работать не будет.")
-
-for line in warnings:
-    print(f"WARN {line}")
-for line in problems:
-    print(f"FAIL {line}")
-PY
-)"
+# Разбираем файл тем же кодом, что и приложение (dotenv), — ручной grep
+# обходился кавычками. Там же отказ стартовать с токеном боевого бота: он
+# работает на сервере, и второй экземпляр отсюда дублировал бы канал.
+# `|| true`: код возврата не нужен, отказ читается из строк FAIL ниже, а без
+# этого set -e убил бы скрипт раньше, чем он покажет причину.
+env_check="$("$PYTHON" scripts/check_env.py "$ENV_FILE" || true)"
 
 # `|| true` обязателен: без совпадений grep возвращает 1, а set -e тогда молча
 # убивает скрипт — причём ровно до того, как будет напечатана сама ошибка.

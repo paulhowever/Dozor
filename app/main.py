@@ -1,7 +1,10 @@
 import asyncio
 import logging
 import os
+import sys
 from logging.handlers import RotatingFileHandler
+from pathlib import Path
+from app.core import instance_lock
 from app.core.config import settings
 from app.core.loader import bot, dp
 from app.core.database import init_db, engine
@@ -138,6 +141,12 @@ def register_handlers(dispatcher):
 
 async def main():
     setup_logging()
+    # До всего, что трогает базу и канал: второй экземпляр успел бы отправить.
+    try:
+        instance_lock.acquire(Path(settings.DATA_DIR) / "bot.lock")
+    except instance_lock.AlreadyRunning as e:
+        logging.error(f"{e}. Второй экземпляр продублировал бы алерты и выпуски — выхожу.")
+        raise
     register_handlers(dp)
 
     try:
@@ -171,6 +180,9 @@ async def main():
 if __name__ == "__main__":
     try:
         asyncio.run(main())
+    except instance_lock.AlreadyRunning:
+        # Код ошибки, а не тишина ниже: start.sh и docker должны видеть отказ.
+        sys.exit(1)
     except (KeyboardInterrupt, SystemExit):
         # aiogram гасит polling сам, здесь только глушим трейсбек.
         pass

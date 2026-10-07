@@ -9,6 +9,8 @@
 
 # Состояние среды выполнения: у контейнера своё
 data/zenit.db
+data/bot.lock
+data/alive.json
 data/corpus/
 logs/
 
