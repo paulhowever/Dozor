@@ -131,6 +131,49 @@ def test_reset_caches_clears_derived_phrases():
     assert relevance._blocklist_cache is None
 
 
+def test_reset_caches_returns_every_module_cache_to_its_start():
+    """
+    Полнота сброса — обходом модуля, а не по списку имён.
+
+    Тест по списку проверяет список: добавь седьмой кэш, забудь вписать его в
+    reset_caches() — и в тест тоже забудешь, оба останутся зелёными, а между
+    тестами поедет чужой словарь. Здесь кэшем считается любое модульное
+    состояние, начинающееся с None или пустого контейнера, а прогрев идёт
+    через все публичные get_* — их тоже находит обход.
+
+    Исключение одно и названо: _morph — анализатор pymorphy, а не словарь.
+    От правки словарей он не зависит, а грузится секунду.
+    """
+    import types
+
+    not_vocabulary = {"_morph"}
+
+    def caches():
+        return {name: value for name, value in vars(relevance).items()
+                if name.startswith("_") and name not in not_vocabulary
+                and not isinstance(value, (types.ModuleType, types.FunctionType, type))
+                and (value is None or (isinstance(value, (dict, set, list)) and not value))}
+
+    relevance.reset_caches()
+    empty = set(caches())
+    assert empty, "обход не нашёл ни одного кэша — сломан сам тест"
+
+    for name, func in vars(relevance).items():
+        if name.startswith("get_") and callable(func):
+            func()
+    for title in ("Зенит подписал контракт с нападающим",
+                  "Вендел получил травму на тренировке «Зенита»"):
+        relevance.is_zenit_relevant(title)
+        relevance.calculate_importance(title)
+
+    cold = empty & set(caches())
+    assert not cold, f"прогрев не дошёл до {sorted(cold)} — тест их не проверяет"
+
+    relevance.reset_caches()
+    assert set(caches()) == empty, \
+        f"reset_caches() не сбросил {sorted(empty - set(caches()))}"
+
+
 # ---------- омонимия фамилий ----------
 
 def test_player_surname_with_rival_club_is_rejected():
