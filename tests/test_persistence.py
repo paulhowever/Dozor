@@ -731,6 +731,56 @@ def test_panel_counts_the_queue_by_the_digest_window(run_with_db, monkeypatch):
     assert "Протухло вне окна: 3" in text, "протухшие показываются отдельно"
 
 
+def test_panel_and_evening_card_agree_on_the_day(run_with_db, monkeypatch):
+    """
+    Панель и вечерняя карточка показывают одни и те же три числа за сутки.
+
+    Считали их порознь: своё «алерт ушёл», своё начало суток. Панель брала
+    строго «после полуночи», карточка — «с полуночи», и новость, найденная в
+    00:00:00, была в карточке и не была в панели. Владелец сравнивает эти
+    числа между собой — расхождение читается как ошибка счёта, и оно ею было.
+    """
+    import re
+
+    from app.bot.handlers import admin as admin_module
+    from app.services import daily_review
+
+    monkeypatch.setattr(admin_module, "async_session", None, raising=False)
+
+    async def scenario(maker):
+        monkeypatch.setattr(admin_module, "async_session", maker)
+        _, start, end = daily_review.day_bounds()
+        rows = [
+            # Ровно на границе суток: важная, алерт ушёл.
+            dict(url="https://a.test/midnight", dt=start, strict=True, pending=False, digest=False),
+            # Важная, долг не снят — срочной не считается.
+            dict(url="https://a.test/owed", dt=start + 60, strict=True, pending=True, digest=False),
+            dict(url="https://a.test/digested", dt=start + 120, strict=False, pending=False, digest=True),
+            # Вчерашняя — не в счёт ни там, ни там.
+            dict(url="https://a.test/yesterday", dt=start - 60, strict=True, pending=False, digest=True),
+        ]
+        async with maker() as session:
+            for r in rows:
+                session.add(NewsItem(url=r["url"], source="Championat",
+                                     title="Зенит подписал контракт с нападающим",
+                                     dt_pub_utc=r["dt"], dt_detect_utc=r["dt"],
+                                     is_strict=r["strict"], alert_pending=r["pending"],
+                                     in_digest=r["digest"]))
+            await session.commit()
+        panel = (await admin_module.build_admin_panel())[0]
+        card = await daily_review.counters(start, end)
+        return panel, card
+
+    panel, card = run_with_db(scenario)
+
+    def number(label):
+        return int(re.search(label + r":\s*(\d+)", panel).group(1))
+
+    assert card == {**card, "found": 3, "alerts": 1, "digested": 1}, card
+    assert (number("Найдено о «Зените»"), number("Ушло срочными"), number("В дайджестах")) \
+        == (card["found"], card["alerts"], card["digested"])
+
+
 def test_panel_renders_times_in_the_configured_timezone(run_with_db, monkeypatch):
     """
     «Новостей сегодня» и «Последний дайджест» считались по часам хоста. На
@@ -753,21 +803,17 @@ def test_panel_renders_times_in_the_configured_timezone(run_with_db, monkeypatch
     # тест не заметил бы возврата к часам хоста.
     # Час берём фиксированный, а не «сейчас». С реальными часами тест падал в
     # окне 00:00–03:00 по Москве — двенадцать процентов суток, без единой
-    # правки кода: «сегодня» у панели считается от datetime.now(TZ), а образец
-    # строился от того же now и уезжал во вчера.
+    # правки кода: «сегодня» у панели считается от текущего момента, а образец
+    # строился от того же момента и уезжал во вчера.
     msk = pytz.timezone("Europe/Moscow")
     frozen = msk.localize(datetime(2026, 9, 11, 14, 0))
 
     class _Clock:
         @staticmethod
-        def now(tz=None):
-            return frozen.astimezone(tz) if tz else frozen
+        def time():
+            return frozen.timestamp()
 
-        @staticmethod
-        def fromtimestamp(ts, tz=None):
-            return datetime.fromtimestamp(ts, tz)
-
-    monkeypatch.setattr(admin_module, "datetime", _Clock)
+    monkeypatch.setattr(admin_module, "time", _Clock)
     only_in_moscow = (frozen.replace(hour=0, minute=30)).timestamp()
 
     async def scenario(maker):
@@ -780,9 +826,14 @@ def test_panel_renders_times_in_the_configured_timezone(run_with_db, monkeypatch
                                  dt_detect_utc=only_in_moscow))
             await session.commit()
 
+        # Два места зависят от пояса: время выпуска рисует панель (её TZ),
+        # «сегодня» считает вечерняя карточка (settings.TZ) — панель берёт
+        # числа у неё. Переключаем оба, иначе тест проверял бы половину.
         monkeypatch.setattr(admin_module, "TZ", pytz.timezone("Europe/Moscow"))
+        monkeypatch.setattr(settings, "TZ", "Europe/Moscow")
         moscow = (await admin_module.build_admin_panel())[0]
         monkeypatch.setattr(admin_module, "TZ", pytz.utc)
+        monkeypatch.setattr(settings, "TZ", "UTC")
         utc = (await admin_module.build_admin_panel())[0]
         return moscow, utc
 

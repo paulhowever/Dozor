@@ -60,24 +60,14 @@ async def build_admin_panel() -> tuple[str, InlineKeyboardMarkup]:
     выглядят при здоровой работе и при поломке. Их здесь больше нет.
     """
     now = time.time()
-    # Сутки — по настроенному часовому поясу, а не по часам хоста. На сервере
-    # хост почти наверняка в UTC, и «сегодня» уехало бы на три часа.
-    today_start = datetime.now(TZ).replace(
-        hour=0, minute=0, second=0, microsecond=0).timestamp()
+    # Числа за сутки — у вечерней карточки, а не свои. Считали порознь: своё
+    # «алерт ушёл», своё начало суток, и панель брала строго «после полуночи»,
+    # а карточка «с полуночи» — новость в 00:00:00 была в одной и не было в
+    # другой. Сутки там же по настроенному поясу, а не по часам хоста.
+    _, today_start, today_end = daily_review.day_bounds(now)
+    day = await daily_review.counters(today_start, today_end)
 
     async with async_session() as session:
-        found_today = await session.scalar(
-            select(func.count(NewsItem.id)).where(NewsItem.dt_detect_utc > today_start))
-        # Алерт ушёл, если новость важная и долга по ней не осталось.
-        alerts_today = await session.scalar(
-            select(func.count(NewsItem.id)).where(
-                NewsItem.is_strict == True,  # noqa: E712 — SQL, не Python
-                NewsItem.alert_pending == False,  # noqa: E712
-                NewsItem.dt_detect_utc > today_start))
-        digested_today = await session.scalar(
-            select(func.count(NewsItem.id)).where(
-                NewsItem.in_digest == True,  # noqa: E712
-                NewsItem.dt_detect_utc > today_start))
         last_digest_row = await session.scalar(
             select(DigestHistory).order_by(DigestHistory.dt_created.desc()).limit(1))
 
@@ -100,7 +90,7 @@ async def build_admin_panel() -> tuple[str, InlineKeyboardMarkup]:
     dropped_by_rules = sum(
         1 for item in pending_items if not relevance.is_zenit_relevant(item.title))
 
-    marks_today = feedback.count_between(today_start, now + 1)
+    marks_today = {"total": day["labeled"], "important": day["labeled_important"]}
     marks = feedback.stats()
     day_scores = daily_review.stats()
 
@@ -108,9 +98,9 @@ async def build_admin_panel() -> tuple[str, InlineKeyboardMarkup]:
         "🔧 <b>Панель администратора</b>",
         "",
         "📊 <b>Сегодня</b>",
-        f"• Найдено о «Зените»: {found_today}",
-        f"• 🔥 Ушло срочными: {alerts_today}",
-        f"• 📰 В дайджестах: {digested_today}",
+        f"• Найдено о «Зените»: {day['found']}",
+        f"• 🔥 Ушло срочными: {day['alerts']}",
+        f"• 📰 В дайджестах: {day['digested']}",
     ]
     if marks_today["total"]:
         junk = marks_today["total"] - marks_today["important"]
