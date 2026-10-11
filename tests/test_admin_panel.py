@@ -470,3 +470,23 @@ def test_the_panel_and_the_digest_see_the_same_queue(run_with_db, monkeypatch):
         f"панель показывает {by_panel}, а дайджест возьмёт {by_digest}")
     assert by_button == by_digest, (
         f"кнопка обещает {by_button}, а дайджест возьмёт {by_digest}")
+
+
+def test_an_unreadable_blind_journal_costs_one_line_not_the_panel(panel):
+    """
+    Журнал разметки не читается — в панели одна строка об этом, а не отказ.
+
+    Журнал по замыслу бросает на нечитаемом файле: пустой ответ выдал бы уже
+    оценённое заново. Но панель — это ещё и здоровье источников, очередь и
+    кнопки дайджеста и чистки; терять их из-за журнала разметки несоразмерно.
+    Каталог с именем журнала glob находит, а прочитать его нельзя.
+    """
+    from app.services import feedback
+
+    (feedback.FEEDBACK_DIR / "survey-2026-10-05.jsonl").mkdir(parents=True)
+    text = panel(rows=[_news("https://a.test/1")])
+
+    assert "Найдено о «Зените»" in text, f"панель не собралась:\n{text}"
+    blind = [line for line in text.split("\n") if "Вслепую" in line]
+    assert len(blind) == 1 and "не читается" in blind[0], text
+    assert any("Под алертами" in line for line in text.split("\n")), text

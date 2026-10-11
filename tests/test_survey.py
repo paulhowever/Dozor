@@ -317,3 +317,54 @@ def test_an_unreadable_journal_stops_issue_and_write(run_with_db, monkeypatch, t
     occupied.write_text("не каталог", encoding="utf-8")
     monkeypatch.setattr(feedback, "FEEDBACK_DIR", occupied)
     assert survey.record_once(_card("https://a.test/unwritable"), "important") == "failed"
+
+
+def test_a_tail_torn_inside_a_letter_does_not_lock_the_journal():
+    """
+    Огрызок, оборванный посреди буквы, а не между символами.
+
+    Заголовки почти целиком из двухбайтовой кириллицы, так что обрыв записи
+    (кончился диск, зависла машина, как 29 сентября) скорее всего придётся
+    внутрь буквы. Строгое чтение файла целиком падало тогда на всём файле, и
+    разметка вставала насовсем: каждое нажатие «не записано», /admin без
+    панели — до ручной правки файла на сервере. Битой обязана считаться одна
+    строка, как у огрызка по ASCII.
+    """
+    directory = feedback.FEEDBACK_DIR
+    directory.mkdir(parents=True, exist_ok=True)
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    whole = json.dumps({"source": "Championat", "url": "https://a.test/whole",
+                        "title": "Зенит провёл тренировку", "important": True,
+                        "verdict": "important", "origin": "survey"}, ensure_ascii=False) + "\n"
+    torn = '{"source": "Championat", "url": "https://a.test/torn", "title": "Зенит'.encode()[:-1]
+    with pytest.raises(UnicodeDecodeError):
+        torn.decode("utf-8")  # предусловие: обрыв действительно внутри буквы
+    (directory / f"survey-{today}.jsonl").write_bytes(whole.encode("utf-8") + torn)
+    card = _card("https://a.test/after-torn-letter")
+
+    assert survey.record_once(card, "important") == "written", "журнал заперт огрызком"
+    done = survey.answered()
+    assert "https://a.test/whole" in done, "целая строка до огрызка пропала"
+    assert card.url in done
+    assert survey.stats()["rated"] == 2
+
+
+def test_stats_counts_each_verdict_and_what_the_rules_missed(monkeypatch):
+    """
+    Счётчики панели, и главный из них — важные ниже порога алерта.
+
+    Это и есть ответ P-39: сколько важного правила пропускают. Важные стоят
+    на уровнях 1, 2 и 4, чтобы перепутанное сравнение с порогом давало другое
+    число, а не случайно то же.
+    """
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "ALERT_MIN_LEVEL", 3)
+    entries = [("important", 1), ("important", 2), ("important", 4),
+               ("not_important", 2), ("not_zenit", 1), ("skip", 1)]
+    for i, (verdict, level) in enumerate(entries):
+        card = _card(f"https://a.test/stats-{i}", level=level, news_id=i + 1)
+        assert survey.record_once(card, verdict) == "written"
+
+    assert survey.stats() == {"rated": 5, "important": 3, "important_low": 2,
+                              "not_zenit": 1, "skipped": 1}

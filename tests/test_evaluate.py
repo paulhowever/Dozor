@@ -133,3 +133,31 @@ def test_evaluate_warns_on_mixed_origins(tmp_path, monkeypatch, capsys):
     evaluate.main()
     pure = capsys.readouterr().out
     assert "смесь схем" not in pure, "одни слепые строки — не смесь"
+
+
+def test_the_blind_line_does_not_report_an_undefined_metric_as_zero(tmp_path, monkeypatch, capsys):
+    """
+    Первые дни слепой разметки почти наверняка без единого «важно» на уровнях
+    1–2. Строка по слепым обязана сказать «не определены», как report(), а не
+    «F1 0.000»: ноль читается как «правила всё пропускают», а мерить ещё нечего.
+    """
+    import json
+
+    def put(name, rows):
+        path = tmp_path / name
+        path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows),
+                        encoding="utf-8")
+        return str(path)
+
+    blind = put("survey-2026-10-05.jsonl", [
+        {"url": "https://a.test/b1", "title": "Зенит провёл открытую тренировку",
+         "important": False, "relevant": True, "origin": "survey"},
+    ])
+    buttons = put("feedback-2026-10-05.jsonl", [
+        {"url": "https://a.test/f1", "title": OURS, "important": True, "origin": "alert"},
+    ])
+    monkeypatch.setattr(sys, "argv", ["evaluate.py", buttons, blind])
+    evaluate.main()
+    line = [s for s in capsys.readouterr().out.split("\n") if "только слепые" in s]
+    assert len(line) == 1
+    assert "не определены" in line[0] and "0.000" not in line[0], line[0]

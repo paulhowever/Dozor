@@ -94,7 +94,13 @@ async def build_admin_panel() -> tuple[str, InlineKeyboardMarkup]:
 
     marks_today = {"total": day["labeled"], "important": day["labeled_important"]}
     marks = feedback.stats()
-    blind = survey.stats()
+    # Журнал разметки бросает на нечитаемом файле — так задумано для выдачи и
+    # записи. Панели это стоит одной строки, а не здоровья источников и кнопок.
+    try:
+        blind = survey.stats()
+    except Exception as e:
+        logging.error(f"Survey journal unreadable: {type(e).__name__}: {e}", exc_info=True)
+        blind = None
     day_scores = daily_review.stats()
 
     lines = [
@@ -212,19 +218,26 @@ def _alerts_line() -> str:
             f"в сутки; строже 4 ({cost[4]}), мягче 2 ({cost[2]})")
 
 
-def _labels_lines(blind: dict, marks: dict) -> list[str]:
+def _labels_lines(blind: dict | None, marks: dict) -> list[str]:
     """
     Слепые оценки — прогресс к обучению, кнопочные — отдельно и без ворот.
 
     Ворота P-17 считаются только по слепым строкам. Кнопки стоят лишь под тем,
     что правила уже назвали важным: их «важно» приближали порог, а на уровнях
     1–2, где модель и работает, оценок под кнопками нет по построению.
+
+    `blind` равен None, когда журнал разметки не прочитался: это одна строка
+    панели, а не вся панель.
     """
+    if blind is None:
+        gate = "🎯 <b>Вслепую:</b> журнал не читается — подробности в логе"
+    else:
+        gate = (f"🎯 <b>Вслепую:</b> {blind['rated']}/{MIN_EXAMPLES}, "
+                f"важных {blind['important']}/{MIN_POSITIVES} "
+                f"(ниже порога алерта — {blind['important_low']}) · "
+                f"не про «Зенит» {blind['not_zenit']} · не знаю {blind['skipped']}")
     return [
-        (f"🎯 <b>Вслепую:</b> {blind['rated']}/{MIN_EXAMPLES}, "
-         f"важных {blind['important']}/{MIN_POSITIVES} "
-         f"(ниже порога алерта — {blind['important_low']}) · "
-         f"не про «Зенит» {blind['not_zenit']} · не знаю {blind['skipped']}"),
+        gate,
         (f"🏷 Под алертами и в «Главном»: {marks['total']} (важных {marks['important']}) "
          f"— с подсказкой правил, в ворота не входят"),
     ]

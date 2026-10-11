@@ -173,9 +173,16 @@ def main():
     if mixed:
         blind = score([r for r in rows if r.get("origin") == BLIND_ORIGIN],
                       "important", alerts_as_the_bot_sends_them)
-        print(f"\n  важность, только слепые ({BLIND_ORIGIN}): размечено {blind['labeled']}, "
-              f"положительных {blind['positives']:.0f}, precision {blind['precision']:.3f}  "
-              f"recall {blind['recall']:.3f}  F1 {blind['f1']:.3f}")
+        head = (f"\n  важность, только слепые ({BLIND_ORIGIN}): размечено {blind['labeled']}, "
+                f"положительных {blind['positives']:.0f}, ")
+        # То же правило, что в report(): без положительных метрика не
+        # определена, а не равна нулю. В первые дни слепой разметки это
+        # обычный случай, и «F1 0.000» читалось бы как приговор правилам.
+        if not blind["positives"]:
+            print(head + "precision/recall/F1 не определены")
+        else:
+            print(head + f"precision {blind['precision']:.3f}  "
+                  f"recall {blind['recall']:.3f}  F1 {blind['f1']:.3f}")
 
     print("\nЭто бейзлайн правил. Любая модель должна сравниваться с ним,")
     print("а не с ощущением «стало лучше».")

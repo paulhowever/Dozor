@@ -126,15 +126,21 @@ def answered() -> dict[str, dict]:
     Битая строка пропускается с одним предупреждением на файл. А ошибка
     чтения самого файла бросается: пустой ответ заставил бы снова выдать уже
     оценённое и записать по нему вторую строку.
+
+    Файл читается байтами и декодируется построчно. Обрыв записи почти
+    наверняка придётся внутрь двухбайтовой кириллицы, и строгое декодирование
+    всего файла сразу падало бы на нём целиком — разметка вставала бы до
+    ручной правки. Битой должна оказаться одна строка, а не весь журнал.
     """
     done = {}
     for path in _paths():
         broken = 0
-        for line in path.read_text(encoding="utf-8").splitlines():
+        for line in path.read_bytes().split(b"\n"):
             if not line.strip():
                 continue
             try:
-                row = json.loads(line)
+                # UnicodeDecodeError — подкласс ValueError и ловится ниже.
+                row = json.loads(line.decode("utf-8"))
                 key = row.get("url") or row.get("skipped_url")
             except (ValueError, AttributeError):
                 broken += 1

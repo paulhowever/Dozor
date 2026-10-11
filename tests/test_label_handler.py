@@ -425,3 +425,40 @@ def test_every_press_is_answered(branch, run_with_db, monkeypatch, tmp_path):
 
     cb = run_with_db(scenario)
     assert len(cb.answers) == 1, f"ветка {branch}: ответов {len(cb.answers)}: {cb.answers}"
+
+
+def test_every_card_button_records_what_it_says(run_with_db):
+    """
+    Надпись на кнопке → буква → вердикт → метка в журнале.
+
+    Остальные тесты собирают нажатие руками, и перепутанные буквы у «✅ Важно»
+    и «❌ Не важно» переворачивали бы каждую слепую метку, не задев ни одного
+    из них, — яд для P-17. Здесь жмётся ровно то, что выпускает card_keyboard,
+    а ожидание задано надписью, которую видит владелец.
+    """
+    expected = {
+        "✅ Важно": ("important", True, True),
+        "❌ Не важно": ("not_important", False, True),
+        "🚫 Не про «Зенит»": ("not_zenit", False, False),
+        "🤷 Не знаю": ("skip", None, None),
+    }
+
+    async def scenario(maker):
+        cards = await _seed(maker, n=len(expected), prefix="button")
+        pressed = {}
+        for card, text in zip(cards, expected):
+            buttons = [b for row in survey.card_keyboard(card).inline_keyboard for b in row]
+            assert sorted(b.text for b in buttons) == sorted(expected), "у карточки другие кнопки"
+            button = next(b for b in buttons if b.text == text)
+            await label.cb_label(_Callback(button.callback_data))
+            pressed[card.url] = text
+        return pressed
+
+    pressed = run_with_db(scenario)
+    rows = {row.get("url") or row.get("skipped_url"): row for row in _journal()}
+    assert set(rows) == set(pressed)
+    for url, text in pressed.items():
+        verdict, important, relevant = expected[text]
+        row = rows[url]
+        assert row["verdict"] == verdict, f"«{text}» записала {row['verdict']}"
+        assert (row.get("important"), row.get("relevant")) == (important, relevant), (text, row)
