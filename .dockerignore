@@ -11,6 +11,8 @@
 data/zenit.db
 data/bot.lock
 data/alive.json
+data/source_watch.json
+data/source_watch.jsonl
 data/corpus/
 logs/
 
