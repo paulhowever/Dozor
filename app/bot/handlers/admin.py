@@ -270,6 +270,23 @@ async def cmd_admin(message: Message):
     await message.answer(text, reply_markup=kb)
 
 
+@router.message(Command("chatid"))
+async def cmd_chatid(message: Message):
+    """
+    ID беседы, где написана команда, — значение для ALERT_CHAT_ID.
+
+    У обычной группы ссылок на сообщения нет, а ссылка-приглашение номера
+    не содержит: узнать ID иначе можно только сторонним ботом. Постороннему
+    не отвечаем ничего, как и на /admin.
+    """
+    if not message.from_user or not is_admin(message.from_user.id):
+        return
+    await message.answer(
+        f"ID этой беседы: {message.chat.id}\n"
+        f"Чтобы тревоги о молчащих источниках шли сюда, в .env: "
+        f"ALERT_CHAT_ID={message.chat.id}")
+
+
 @router.callback_query(F.data == "admin_refresh")
 async def cb_refresh(callback: CallbackQuery):
     if await deny_if_not_admin(callback):

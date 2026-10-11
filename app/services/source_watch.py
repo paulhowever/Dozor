@@ -15,8 +15,9 @@ SILENCE_HOURS у класса парсера; цифры, метод и огов
 раздел «Молчащий источник».
 
 На одну аварию — одна тревога со звуком и один беззвучный «вернулся», без
-напоминаний. Пишем каждому из ADMIN_IDS; пустой список выключает функцию
-целиком: ни состояния, ни отправок.
+напоминаний. Пишем в служебную беседу ALERT_CHAT_ID, а если она не задана —
+каждому из ADMIN_IDS в личку; без адресатов функция выключена целиком: ни
+состояния, ни отправок.
 
 Наружу отсюда не бросает ничего: сторож существует ради наблюдаемости, и уронив
 из-за него опрос, мы поменяли бы тихий отказ на громкий, но настоящий. Тот же
@@ -110,7 +111,7 @@ def alarmed() -> set[str]:
     прийти не может — и тревога висела бы вечно: ⚠️ в панели и «Молчат и» во
     всех будущих тревогах.
     """
-    if not settings.ADMIN_IDS:
+    if not _recipients():
         return set()
     state = _ensure_loaded(time.time())
     return {source for source, entry in state.items()
@@ -126,7 +127,7 @@ def watch(source: str, silence_hours) -> None:
     рубильником сюда не попадает, а снятый с охраны стирается. Никогда не
     бросает.
     """
-    if not settings.ADMIN_IDS:
+    if not _recipients():
         return
     try:
         if silence_hours is None:
@@ -160,7 +161,7 @@ async def observe(source: str, items, silence_hours, now: float | None = None) -
     silence_hours=None — источник не охраняется, и о нём ничего не хранится:
     если он охранялся раньше, его запись удаляется вместе с тревогой.
     """
-    if not settings.ADMIN_IDS:
+    if not _recipients():
         return
     try:
         moment = time.time() if now is None else now
@@ -320,6 +321,16 @@ def _iso(moment: float) -> str:
     return datetime.fromtimestamp(moment, ZoneInfo(settings.TZ)).isoformat(timespec="seconds")
 
 
+def _recipients() -> list[int]:
+    """
+    Беседа ALERT_CHAT_ID, если задана, иначе каждый из ADMIN_IDS. Пустой
+    список выключает сторожа целиком: ни состояния, ни отправок.
+    """
+    if settings.ALERT_CHAT_ID:
+        return [settings.ALERT_CHAT_ID]
+    return list(settings.ADMIN_IDS)
+
+
 async def _notify(text: str, silent: bool) -> bool:
     """
     Написать каждому админу. Удача — дошло хотя бы до одного.
@@ -334,7 +345,7 @@ async def _notify(text: str, silent: bool) -> bool:
     prefix = settings.NOTICE_PREFIX.strip()
     body = f"{prefix} {text}" if prefix else text
     delivered = False
-    for admin in settings.ADMIN_IDS:
+    for admin in _recipients():
         try:
             await bot.send_message(
                 admin, body,

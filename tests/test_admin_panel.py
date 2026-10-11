@@ -518,3 +518,35 @@ def test_an_unreadable_blind_journal_costs_one_line_not_the_panel(panel):
     blind = [line for line in text.split("\n") if "Вслепую" in line]
     assert len(blind) == 1 and "не читается" in blind[0], text
     assert any("Под алертами" in line for line in text.split("\n")), text
+
+
+def test_chatid_tells_an_admin_where_alerts_can_go(monkeypatch):
+    """
+    ID обычной группы не узнать ни из ссылки-приглашения, ни из меню
+    сообщения: ссылок на сообщения у неё нет. Команда отвечает админу ID той
+    беседы, где её написали, — значение для ALERT_CHAT_ID. Постороннему —
+    ничего, как и /admin.
+    """
+    import asyncio
+
+    class _Chat:
+        id = -4012345678
+
+    class _User:
+        def __init__(self, user_id):
+            self.id = user_id
+
+    class _Msg:
+        def __init__(self, user_id):
+            self.from_user = _User(user_id)
+            self.chat = _Chat()
+            self.sent = []
+
+        async def answer(self, text, **kwargs):
+            self.sent.append(text)
+
+    own, stranger = _Msg(1), _Msg(999)
+    asyncio.run(admin_module.cmd_chatid(own))
+    asyncio.run(admin_module.cmd_chatid(stranger))
+    assert len(own.sent) == 1 and "ALERT_CHAT_ID=-4012345678" in own.sent[0], own.sent
+    assert stranger.sent == []

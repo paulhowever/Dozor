@@ -761,3 +761,29 @@ def test_the_state_file_is_not_rewritten_on_every_poll(bot, monkeypatch):
     monkeypatch.setattr(source_watch, "_save", lambda now: (writes.append(now), real(now)))
     play(bot, [("SportsRu", [a], hours, t) for t in ticks(at(12, 8, 1), at(12, 8, 50), 1)])
     assert writes == [], f"неизменившееся состояние переписано {len(writes)} раз"
+
+
+# ---------- беседа вместо лички ----------
+
+def test_alerts_go_to_the_group_once_when_it_is_set(bot, monkeypatch):
+    """
+    Тревога уходит в служебную беседу одним сообщением, а не каждому админу в
+    личку: в беседе все свои, а писать первым в личку бот может не всем —
+    второму админу Telegram ответил Forbidden.
+    """
+    monkeypatch.setattr(settings, "ADMIN_IDS_STR", "42,43")
+    monkeypatch.setattr(settings, "ALERT_CHAT_ID", -4012345678, raising=False)
+    hours = SportsRuParser.SILENCE_HOURS
+    play(bot, [("SportsRu", [card(SR.format(1), at(11, 1, 59))], hours, at(11, 1, 59)),
+               ("SportsRu", [], hours, at(11, 10, 0))])
+    assert [(m.chat_id, m.kind) for m in bot.sent] == [(-4012345678, "alarm")]
+
+
+def test_the_group_alone_switches_the_watch_on(bot, monkeypatch):
+    """Беседа задана, админов нет — сторож работает: адресат есть."""
+    monkeypatch.setattr(settings, "ADMIN_IDS_STR", "")
+    monkeypatch.setattr(settings, "ALERT_CHAT_ID", -4012345678, raising=False)
+    hours = SportsRuParser.SILENCE_HOURS
+    play(bot, [("SportsRu", [card(SR.format(1), at(11, 1, 59))], hours, at(11, 1, 59)),
+               ("SportsRu", [], hours, at(11, 10, 0))])
+    assert [m.chat_id for m in bot.sent] == [-4012345678]
