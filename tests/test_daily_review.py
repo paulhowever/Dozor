@@ -688,3 +688,38 @@ def test_a_broken_line_in_the_journal_does_not_take_down_the_panel(tmp_path, mon
     assert isinstance(out, dict), "stats обязана вернуть сводку, а не упасть"
     assert out.get("total") == 1, (
         f"целая строка обязана дойти до сводки, пришло: {out}")
+
+
+def test_the_empty_day_warning_names_frozen_sources_too(run_with_db, monkeypatch):
+    """
+    Замёрзшая лента пустых опросов не даёт, и карточка пустого дня говорила
+    «Источники отвечают — значит дело не в них» ровно тогда, когда дело в них:
+    11 октября так лежал Sportsdaily. «Болен ли источник» — один ответ на весь
+    бот, sick_sources(), как в /admin и report_sources.
+    """
+    from app.services import scheduler as scheduler_module
+    from app.services import source_watch
+
+    sent = []
+
+    class _Message:
+        message_id = 555
+        chat = type("C", (), {"id": -100})()
+
+    class _Bot:
+        async def send_message(self, **kwargs):
+            sent.append(kwargs)
+            return _Message()
+
+    monkeypatch.setattr(daily_review, "bot", _Bot())
+    monkeypatch.setattr(scheduler_module, "_empty_polls",
+                        __import__("collections").defaultdict(int))
+    monkeypatch.setattr(source_watch, "alarmed", lambda: {"Sportsdaily"})
+
+    async def scenario(maker):
+        return await daily_review.ask(for_date="2026-09-12", now=_at(23, 0))
+
+    run_with_db(scenario)
+    text = sent[0]["text"]
+    assert "Sportsdaily" in text, f"замёрзший источник не назван: {text[:250]}"
+    assert "Источники отвечают" not in text, text[:250]

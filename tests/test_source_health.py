@@ -97,6 +97,7 @@ def test_no_sources_ping_while_alarmed(monkeypatch):
         "last_new_at": now - 6 * 3600, "alarmed": now - 6 * 3600, "seen": {}}}),
         encoding="utf-8")
     source_watch.reset()
+    source_watch.watch("Sportsdaily", 5)   # как при старте, из setup_scheduler
     _run(scheduler.report_sources())
     assert len(reports) == 1, "источник в тревоге, а отчёт «все отвечают» ушёл"
 
@@ -337,3 +338,46 @@ def test_interval_jobs_start_at_once_after_a_restart(monkeypatch):
         assert isinstance(start, datetime), (
             f"джоба {job_id} без next_run_time: после перезапуска она впервые "
             f"проснётся только через свой интервал, и окно пропадёт молча")
+
+
+def test_setup_registers_only_the_watched_sources(monkeypatch):
+    """
+    Сторож узнаёт охраняемые источники при старте, из того же вызова, что
+    заводит опрос. Выключенный рубильником источник не регистрируется — его
+    старая тревога не висит в панели; источник без порога (Sport24) снимается
+    с охраны вместе с записью в файле.
+    """
+    import json
+    import time
+
+    from app.core.config import settings
+    from app.services import source_watch
+
+    monkeypatch.setattr(settings, "ADMIN_IDS_STR", "42")
+    for flag in ("ENABLE_CHAMPIONAT", "ENABLE_SPORTEXPRESS", "ENABLE_SOVSPORT",
+                 "ENABLE_SPORTSRU", "ENABLE_SPORT24"):
+        monkeypatch.setattr(settings, flag, True)
+    monkeypatch.setattr(settings, "ENABLE_SPORTSDAILY", False)
+    now = time.time()
+    source_watch.PATH.write_text(json.dumps({
+        name: {"last_new_at": now - 9 * 3600, "alarmed": now - 9 * 3600, "seen": {}}
+        for name in ("Sportsdaily", "SportsRu", "Sport24")}), encoding="utf-8")
+    source_watch.reset()
+
+    class _Collector:
+        def add_job(self, *args, **kwargs):
+            pass
+
+        def start(self):
+            pass
+
+    original, scheduler.scheduler = scheduler.scheduler, _Collector()
+    try:
+        scheduler.setup_scheduler()
+    finally:
+        scheduler.scheduler = original
+
+    assert source_watch.alarmed() == {"SportsRu"}, (
+        "тревоги — только у включённых охраняемых источников")
+    on_disk = json.loads(source_watch.PATH.read_text(encoding="utf-8"))
+    assert "Sport24" not in on_disk, "источник без порога остался в файле"

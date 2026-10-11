@@ -562,3 +562,202 @@ def test_watch_never_breaks_the_poll(monkeypatch, tmp_path, caplog):
     assert saved == ["Probe"]
     assert any(r.name == "SourceWatch" and r.levelno >= logging.ERROR
                for r in caplog.records), "сломанный сторож промолчал"
+
+
+# ---------- правки по ревью ----------
+
+def test_an_empty_first_poll_after_restart_does_not_count_the_downtime(bot):
+    """
+    Бот стоял пять часов, и первый опрос после старта пришёлся на разовый 502.
+
+    Тишина считалась от последнего нового адреса вместе с простоем, и сразу
+    после выкатки уходила тревога со звуком: «нового нет 5 ч». Простой — это
+    не наблюдение. Пока после старта не было ни одного непустого опроса,
+    отсчёт идёт от старта; дальше пустые опросы копят тишину как обычно.
+    """
+    a = SR.format(1)
+    source_watch.PATH.write_text(json.dumps({"SportsRu": {
+        "last_new_at": at(11, 12, 0), "alarmed": None, "seen": {a: at(11, 12, 0)}}}),
+        encoding="utf-8")
+    source_watch.reset()
+    hours = SportsRuParser.SILENCE_HOURS
+    play(bot, [("SportsRu", [], hours, t) for t in ticks(at(11, 17, 0), at(11, 19, 55))])
+    assert bot.sent == [], "простой бота засчитан в тишину источника"
+    play(bot, [("SportsRu", [], hours, at(11, 20, 0))])
+    assert [(m.kind, m.at) for m in bot.sent] == [("alarm", at(11, 20, 0))], (
+        "после старта три дневных часа пустых опросов — это уже авария")
+
+
+def test_a_frozen_listing_after_restart_still_counts_from_the_last_new(bot):
+    """
+    Обратная сторона правки: непустой ответ после старта, в котором всё уже
+    виденное, — это наблюдение, что нового не было и за простой. Отсчёт —
+    от последнего нового, как и было.
+    """
+    a = SD.format("a")
+    source_watch.PATH.write_text(json.dumps({"Sportsdaily": {
+        "last_new_at": at(11, 12, 0), "alarmed": None, "seen": {a: at(11, 12, 0)}}}),
+        encoding="utf-8")
+    source_watch.reset()
+    play(bot, [("Sportsdaily", [card(a, at(11, 12, 0))], SportsdailyParser.SILENCE_HOURS,
+                at(11, 17, 0))])
+    assert [m.kind for m in bot.sent] == ["alarm"]
+
+
+def test_an_alarm_on_an_unwatched_source_does_not_hang_forever(bot):
+    """
+    Тревога доставлена, а источник потом выключили рубильником или сняли с
+    охраны. «Вернулся» прийти не может — источник больше не наблюдается, и
+    тревога висела вечно: ⚠️ в панели и «Молчат и» во всех будущих тревогах.
+    Тревогой считается только то, за чем этот процесс действительно следит.
+    """
+    hours = SportsdailyParser.SILENCE_HOURS
+    play(bot, [("Sportsdaily", [card(SD.format("a"), at(11, 8, 0))], hours, at(11, 8, 0)),
+               ("Sportsdaily", [], hours, at(11, 13, 0))])
+    assert [m.kind for m in bot.sent] == ["alarm"]
+    assert source_watch.alarmed() == {"Sportsdaily"}
+
+    source_watch.reset()   # рестарт: Sportsdaily выключен и больше не опрашивается
+    sr = SportsRuParser.SILENCE_HOURS
+    play(bot, [("SportsRu", [card(SR.format(1), at(11, 14, 0))], sr, at(11, 14, 0))])
+    assert source_watch.alarmed() == set(), "тревога выключенного источника висит"
+    play(bot, [("SportsRu", [], sr, at(11, 17, 0))])
+    assert "Молчат и" not in bot.sent[-1].text, bot.sent[-1].text
+
+    play(bot, [("Sportsdaily", [], None, at(11, 18, 0))])
+    assert "Sportsdaily" not in state(), "снятый с охраны источник остался в файле"
+
+
+def test_seen_addresses_are_forgotten_after_two_days(bot):
+    """
+    Адрес забывается через FORGET_AFTER после последнего появления. Без
+    забывания файл растёт без предела (около 600 новых адресов в сутки), а
+    после простоя дольше двух суток та же карточка уже не новая — хотя
+    за это время она законно могла вернуться в выдачу.
+    """
+    hours = SportsRuParser.SILENCE_HOURS
+    a, b, c = SR.format("a"), SR.format("b"), SR.format("c")
+    t0 = at(9, 12, 0)
+    play(bot, [("SportsRu", [card(a, t0)], hours, t0)])
+    later = t0 + source_watch.FORGET_AFTER + 3600
+    play(bot, [("SportsRu", [card(b, later)], hours, later)])
+    assert a not in state()["SportsRu"]["seen"], "давно не виденный адрес не забыт"
+    assert b in state()["SportsRu"]["seen"]
+    back = later + 3600
+    play(bot, [("SportsRu", [card(a, back), card(c, back - 7200)], hours, back)])
+    assert state()["SportsRu"]["last_new_at"] == back
+
+
+# Пороги из замера, docs/BASELINE.md «Молчащий источник». Литералами, а не
+# с класса: ожидание, взятое из того же числа, которое проверяется, не
+# покраснело бы ни на какой правке порога.
+MEASURED_THRESHOLDS = [(ChampionatParser, 3), (SportsRuParser, 3), (SportExpressParser, 4),
+                       (SportsdailyParser, 5), (SovsportParser, 6)]
+
+
+@pytest.mark.parametrize("parser, expected_hours", MEASURED_THRESHOLDS)
+def test_each_threshold_fires_exactly_on_time(bot, parser, expected_hours):
+    """
+    Пороги — замер: тест краснеет, если порог сдвинуть в ЛЮБУЮ сторону.
+
+    Худшие паузы держат порог только снизу; поднять его они не мешают, и
+    Sovsport с порогом 12 молча прислал бы тревогу к вечеру вместо обеда.
+    Днём, без ночи посередине: последний новый в 08:00, дальше пусто каждую
+    минуту — тревога ровно через SILENCE_HOURS.
+    """
+    source = parser.__name__.removesuffix("Parser")
+    hours = parser.SILENCE_HOURS
+    start = at(12, 8, 0)
+    polls = [(source, [card(f"https://{source}.test/one", start)], hours, start)]
+    polls += [(source, [], hours, t) for t in ticks(start + 60, start + 8 * 3600, 1)]
+    play(bot, polls)
+    due = start + expected_hours * 3600
+    assert [m.at for m in bot.sent] == [due], (
+        f"{source}: по замеру порог {expected_hours} ч — тревога ждалась в "
+        f"{datetime.fromtimestamp(due, MSK):%H:%M}, у класса стоит {hours}")
+
+
+@pytest.mark.parametrize("raw", ["[ТЕСТ]", "[ТЕСТ] ", "[ТЕСТ]   "])
+def test_the_prefix_is_separated_by_exactly_one_space(bot, monkeypatch, raw):
+    """
+    python-dotenv срезает хвостовой пробел у значения без кавычек, и
+    «NOTICE_PREFIX=[ТЕСТ] » из .env.dev приходит как «[ТЕСТ]». Склейка
+    «[ТЕСТ]SportsRu молчит» — то, что видел бы владелец. Разделитель ставит
+    код, а не память о кавычках.
+    """
+    monkeypatch.setattr(settings, "NOTICE_PREFIX", raw)
+    hours = SportsRuParser.SILENCE_HOURS
+    play(bot, [("SportsRu", [card(SR.format(1), at(11, 1, 59))], hours, at(11, 1, 59)),
+               ("SportsRu", [], hours, at(11, 10, 0))])
+    assert bot.sent[0].text.startswith("[ТЕСТ] SportsRu молчит"), bot.sent[0].text
+
+
+def test_one_admin_reached_is_a_delivery(bot, monkeypatch):
+    """
+    Удача — дошло хотя бы до одного админа. Второй админ не нажимал /start
+    (Forbidden), и тревога не должна повторяться каждые 15 минут из-за него.
+    """
+    monkeypatch.setattr(settings, "ADMIN_IDS_STR", "42,43")
+
+    @dataclass
+    class _Picky(_Bot):
+        async def send_message(self, chat_id, text, **kwargs):
+            self.attempts += 1
+            if chat_id == 43:
+                raise RuntimeError("Forbidden: bot can't initiate conversation")
+            self.sent.append(Sent(chat_id, text, kwargs, self.clock))
+
+    picky = _Picky()
+    monkeypatch.setattr(source_watch, "bot", picky)
+    hours = SportsRuParser.SILENCE_HOURS
+    polls = [("SportsRu", [card(SR.format(1), at(11, 1, 59))], hours, at(11, 1, 59))]
+    polls += [("SportsRu", [], hours, t) for t in ticks(at(11, 10, 0), at(11, 11, 0))]
+    play(picky, polls)
+    assert [(m.chat_id, m.kind) for m in picky.sent] == [(42, "alarm")]
+    assert state()["SportsRu"]["alarmed"] is not None
+
+
+def test_a_naive_publication_time_is_utc(bot):
+    """
+    Наивный dt — UTC, как в is_news_too_old. Материал, вышедший 23 часа назад
+    по UTC, свежий; прочитанный как московский, он постарел бы на три часа,
+    вышел за сутки и не сбросил бы тишину.
+    """
+    hours = SportsRuParser.SILENCE_HOURS
+    now = at(12, 10, 0)
+    naive = (datetime.fromtimestamp(now - 23 * 3600, timezone.utc)).replace(tzinfo=None)
+    play(bot, [("SportsRu", [card(SR.format(1), at(12, 8, 0))], hours, at(12, 8, 0)),
+               ("SportsRu", [(SR.format(2), "Заголовок карточки", naive)], hours, now)])
+    assert state()["SportsRu"]["last_new_at"] == now
+
+
+def test_a_failed_back_message_is_retried_without_new_news(bot):
+    """
+    «Вернулся» сорвался — повтор через RETRY_AFTER, даже если нового больше
+    нет: иначе он ждал бы следующего нового адреса и мог потеряться.
+    """
+    hours = SportsRuParser.SILENCE_HOURS
+    play(bot, [("SportsRu", [card(SR.format(1), at(11, 1, 59))], hours, at(11, 1, 59)),
+               ("SportsRu", [], hours, at(11, 10, 0))])
+    assert [m.kind for m in bot.sent] == ["alarm"]
+    bot.failures = 1
+    play(bot, [("SportsRu", [card(SR.format(2), at(11, 11, 0))], hours, at(11, 11, 0)),
+               ("SportsRu", [card(SR.format(2), at(11, 11, 0))], hours, at(11, 11, 5)),
+               ("SportsRu", [card(SR.format(2), at(11, 11, 0))], hours, at(11, 11, 15))])
+    assert [(m.kind, m.at) for m in bot.sent] == [("alarm", at(11, 10, 0)),
+                                                  ("back", at(11, 11, 15))]
+
+
+def test_the_state_file_is_not_rewritten_on_every_poll(bot, monkeypatch):
+    """
+    Шесть источников раз в минуту: запись на каждом опросе — 8600 перезаписей
+    файла в сутки ни о чём. Пишется при изменении и раз в FLUSH_EVERY.
+    """
+    hours = SportsRuParser.SILENCE_HOURS
+    a = card(SR.format(1), at(12, 8, 0))
+    play(bot, [("SportsRu", [a], hours, at(12, 8, 0))])
+    writes = []
+    real = source_watch._save
+    monkeypatch.setattr(source_watch, "_save", lambda now: (writes.append(now), real(now)))
+    play(bot, [("SportsRu", [a], hours, t) for t in ticks(at(12, 8, 1), at(12, 8, 50), 1)])
+    assert writes == [], f"неизменившееся состояние переписано {len(writes)} раз"

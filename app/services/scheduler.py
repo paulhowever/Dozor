@@ -180,11 +180,9 @@ async def report_sources():
     """
     Отчитаться, ПОКА все источники отвечают.
 
-    Молчащий источник сегодня виден только в логе и в панели, которую надо
-    открыть самому. Вечерняя карточка «за сутки ни одной новости» не помогает:
-    она срабатывает, лишь когда пустыми оказались ВСЕ сутки, а при пяти живых
-    источниках из шести день пустым не будет — и умерший источник останется
-    незамеченным на неделю.
+    Пинг ждёт приёмник по PING_SOURCES_URL, которого пока нет. Самому владельцу о тишине источника пишет source_watch, в
+    личку; вечерняя карточка «за сутки ни одной новости» тут не помогает —
+    при пяти живых источниках из шести день пустым не будет.
 
     Схема та же, что у шелл-сторожа: молчим, когда плохо, и тревогу поднимает
     сторона, которая не умрёт вместе с ботом.
@@ -219,25 +217,40 @@ def _at_once():
     return datetime.now(ZoneInfo(settings.TZ))
 
 
+def _add_source(parser_cls, source_name: str, seconds: int) -> None:
+    """
+    Завести опрос источника и сразу сказать сторожу тишины, что за ним следим.
+
+    Одним вызовом, а не двумя списками: сторож заранее знает охраняемые
+    источники, и панель видит их тревоги из файла ещё до первого опроса после
+    рестарта. Выключенный рубильником источник сюда не попадает — его старая
+    тревога не висит в панели вечно; снятый с охраны (порог None) стирается из
+    состояния вместе с тревогой.
+    """
+    scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(ZoneInfo(settings.TZ)),
+                      seconds=seconds, args=[parser_cls, source_name])
+    source_watch.watch(source_name, getattr(parser_cls, "SILENCE_HOURS", None))
+
+
 def setup_scheduler():
     # Parsers (interval-based)
     if settings.ENABLE_CHAMPIONAT:
-        scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(ZoneInfo(settings.TZ)), seconds=settings.CHAMPIONAT_INTERVAL, args=[ChampionatParser, "Championat"])
+        _add_source(ChampionatParser, "Championat", settings.CHAMPIONAT_INTERVAL)
     
     if settings.ENABLE_SPORTEXPRESS:
-        scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(ZoneInfo(settings.TZ)), seconds=settings.SPORTEXPRESS_INTERVAL, args=[SportExpressParser, "SportExpress"])
+        _add_source(SportExpressParser, "SportExpress", settings.SPORTEXPRESS_INTERVAL)
     
     if settings.ENABLE_SPORTSDAILY:
-        scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(ZoneInfo(settings.TZ)), seconds=settings.SPORTSDAILY_INTERVAL, args=[SportsdailyParser, "Sportsdaily"])
+        _add_source(SportsdailyParser, "Sportsdaily", settings.SPORTSDAILY_INTERVAL)
     
     if settings.ENABLE_SOVSPORT:
-        scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(ZoneInfo(settings.TZ)), seconds=settings.SOVSPORT_INTERVAL, args=[SovsportParser, "Sovsport"])
+        _add_source(SovsportParser, "Sovsport", settings.SOVSPORT_INTERVAL)
         
     if settings.ENABLE_SPORTSRU:
-        scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(ZoneInfo(settings.TZ)), seconds=settings.SPORTSRU_INTERVAL, args=[SportsRuParser, "SportsRu"])
+        _add_source(SportsRuParser, "SportsRu", settings.SPORTSRU_INTERVAL)
 
     if settings.ENABLE_SPORT24:
-        scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(ZoneInfo(settings.TZ)), seconds=settings.SPORT24_INTERVAL, args=[Sport24Parser, "Sport24"])
+        _add_source(Sport24Parser, "Sport24", settings.SPORT24_INTERVAL)
 
 
     # Досылка сорвавшихся алертов. Отдельной джобой, а не внутри опроса:

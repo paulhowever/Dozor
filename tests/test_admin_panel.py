@@ -124,6 +124,9 @@ def test_alarmed_source_is_flagged_in_panel(panel, monkeypatch):
         "Championat": {"last_new_at": now - 5 * 3600, "alarmed": now - 5 * 3600, "seen": {}},
         "Sovsport": {"last_new_at": now - 600, "alarmed": None, "seen": {}},
     }), encoding="utf-8")
+    # Как при старте: setup_scheduler регистрирует охраняемые источники.
+    source_watch.watch("Championat", 3)
+    source_watch.watch("Sovsport", 6)
     text = panel(rows=[_news("https://a.test/1", source="Championat"),
                        _news("https://a.test/2", source="Sovsport")])
     assert "⚠️" in text.split("Championat:")[1].split("\n")[0]

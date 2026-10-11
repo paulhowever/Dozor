@@ -81,6 +81,12 @@ _state: dict | None = None
 _started_at: float | None = None   # первый observe этого процесса
 _saved_at: float | None = None
 _retry_at: dict[str, float] = {}
+# Источники, за которыми этот процесс действительно следит, и те из них, что
+# после старта хоть раз ответили непустой выдачей. Только память процесса:
+# тревога выключенного источника иначе висела бы вечно, а простой бота
+# засчитывался бы в тишину (см. _observe).
+_guarded: set[str] = set()
+_confirmed: set[str] = set()
 
 
 def reset() -> None:
@@ -90,19 +96,45 @@ def reset() -> None:
     _started_at = None
     _saved_at = None
     _retry_at.clear()
+    _guarded.clear()
+    _confirmed.clear()
 
 
 def alarmed() -> set[str]:
     """
     Источники, о чьей тишине владельцу ушла тревога, а «вернулся» — ещё нет.
 
-    Читает файл, если опросов в этом процессе ещё не было: панель могут
-    открыть раньше первого опроса после рестарта.
+    Только те, за кем этот процесс следит: их регистрирует setup_scheduler
+    через watch(), ещё до первого опроса. Источник, выключенный рубильником
+    или снятый с охраны после тревоги, больше не наблюдается, «вернулся» о нём
+    прийти не может — и тревога висела бы вечно: ⚠️ в панели и «Молчат и» во
+    всех будущих тревогах.
     """
     if not settings.ADMIN_IDS:
         return set()
     state = _ensure_loaded(time.time())
-    return {source for source, entry in state.items() if entry["alarmed"] is not None}
+    return {source for source, entry in state.items()
+            if entry["alarmed"] is not None and source in _guarded}
+
+
+def watch(source: str, silence_hours) -> None:
+    """
+    Зарегистрировать источник при старте — из setup_scheduler.
+
+    До первого опроса после рестарта панель уже должна видеть тревоги из
+    файла, но только тех источников, за которыми бот следит: выключенный
+    рубильником сюда не попадает, а снятый с охраны стирается. Никогда не
+    бросает.
+    """
+    if not settings.ADMIN_IDS:
+        return
+    try:
+        if silence_hours is None:
+            _unwatch(source, time.time())
+        else:
+            _guarded.add(source)
+    except Exception as e:
+        log.error(f"{source}: регистрация в стороже не удалась: {type(e).__name__}: {e}")
 
 
 def counted_hours(since: float, until: float) -> float:
@@ -125,12 +157,17 @@ async def observe(source: str, items, silence_hours, now: float | None = None) -
     """
     Учесть выдачу опроса и, если пора, написать владельцу. Никогда не бросает.
 
-    silence_hours=None — источник не охраняется, и о нём ничего не хранится.
+    silence_hours=None — источник не охраняется, и о нём ничего не хранится:
+    если он охранялся раньше, его запись удаляется вместе с тревогой.
     """
-    if silence_hours is None or not settings.ADMIN_IDS:
+    if not settings.ADMIN_IDS:
         return
     try:
-        await _observe(source, items, silence_hours, time.time() if now is None else now)
+        moment = time.time() if now is None else now
+        if silence_hours is None:
+            _unwatch(source, moment)
+            return
+        await _observe(source, items, silence_hours, moment)
     except Exception as e:
         log.error(f"{source}: сторож источника сломался, опрос идёт дальше: "
                   f"{type(e).__name__}: {e}")
@@ -141,6 +178,9 @@ async def _observe(source: str, items, silence_hours: float, now: float) -> None
     state = _ensure_loaded(now)
     if _started_at is None:
         _started_at = now
+    _guarded.add(source)
+    if items:
+        _confirmed.add(source)
 
     shown = {normalize_url(item[0]) for item in items}
     fresh = {normalize_url(item[0]) for item in items if _is_fresh(item[2], now)}
@@ -182,7 +222,13 @@ async def _observe(source: str, items, silence_hours: float, now: float) -> None
             _retry_at[source] = now + RETRY_AFTER
 
     since = entry["last_new_at"]
-    counted = counted_hours(since, now)
+    # Простой бота — не наблюдение. Пока после старта не было ни одного
+    # непустого ответа, отсчёт идёт от старта: иначе разовый 502 на первом
+    # опросе после выкатки засчитал бы весь простой в тишину и сразу поднял
+    # тревогу. Непустой ответ, где всё уже виденное, — наблюдение, что нового
+    # не было и за простой: тогда отсчёт от последнего нового, как обычно.
+    start = since if source in _confirmed else max(since, _started_at)
+    counted = counted_hours(start, now)
     if (entry["alarmed"] is None and counted >= silence_hours
             and now >= _retry_at.get(source, 0)):
         text = _alarm_text(source, since, counted, items, now, state)
@@ -236,7 +282,7 @@ def _alarm_text(source: str, since: float, counted: float, items, now: float,
                  "или сломанная вёрстка, подробности в docker compose logs. ")
     text += "Напишу, когда появится новое."
     others = [(name, entry["alarmed"]) for name, entry in sorted(state.items())
-              if name != source and entry["alarmed"] is not None]
+              if name != source and entry["alarmed"] is not None and name in _guarded]
     if others:
         named = ", ".join(f"{name} (с {_when(start, now)})" for name, start in others)
         text += (f"\nМолчат и: {named}. Если молчат почти все — вероятнее, дело в "
@@ -280,12 +326,18 @@ async def _notify(text: str, silent: bool) -> bool:
 
     parse_mode=None указан явно: у бота по умолчанию HTML (app/core/loader.py),
     и `<` или `&` в тексте превратили бы отправку в постоянную ошибку.
+
+    Приставку от текста отделяет код, а не настройка: python-dotenv срезает
+    хвостовой пробел у значения без кавычек, и «[ТЕСТ] » из .env.dev приходит
+    как «[ТЕСТ]».
     """
+    prefix = settings.NOTICE_PREFIX.strip()
+    body = f"{prefix} {text}" if prefix else text
     delivered = False
     for admin in settings.ADMIN_IDS:
         try:
             await bot.send_message(
-                admin, settings.NOTICE_PREFIX + text,
+                admin, body,
                 parse_mode=None,
                 disable_web_page_preview=True,
                 disable_notification=silent,
@@ -326,6 +378,15 @@ def _journal(row: dict) -> None:
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
     except Exception as e:
         log.warning(f"Журнал пауз не записан: {type(e).__name__}: {e}")
+
+
+def _unwatch(source: str, now: float) -> None:
+    """Снятый с охраны источник: стереть запись вместе с тревогой."""
+    _guarded.discard(source)
+    state = _ensure_loaded(now)
+    if source in state:
+        del state[source]
+        _save(now)
 
 
 def _ensure_loaded(now: float) -> dict:
