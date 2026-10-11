@@ -38,6 +38,8 @@ data/corpus/auto-*.jsonl
 # курируются, а не дописываются на ходу.
 data/corpus/feedback-*.jsonl
 data/corpus/daily-review.jsonl
+# Слепая разметка P-39 — тот же живой журнал, дописываемый ботом на сервере.
+data/corpus/survey-*.jsonl
 
 # App runtime
 logs/

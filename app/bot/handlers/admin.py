@@ -5,7 +5,7 @@ from app.core.config import settings
 from app.core.constants import SOURCE_SWITCHES, get_source_emoji
 from app.core.utils import human_ago
 from app.services.digest import DigestService, DigestOutcome, stale_outside_window
-from app.services import daily_review, feedback, maintenance, relevance
+from app.services import daily_review, feedback, maintenance, relevance, survey
 from app.services.importance import MIN_EXAMPLES, MIN_POSITIVES
 from app.services.scheduler import EMPTY_POLL_THRESHOLD, scheduler, source_health
 from app.core.database import async_session, NewsItem, DigestHistory
@@ -28,6 +28,8 @@ ADMIN_KB = InlineKeyboardMarkup(inline_keyboard=[
     [InlineKeyboardButton(text="📢 Отправить дайджест", callback_data="admin_force_digest")],
     [InlineKeyboardButton(text="🧹 Очистить нерелевантные", callback_data="admin_cleanup")],
     [InlineKeyboardButton(text="🔄 Обновить статистику", callback_data="admin_refresh")],
+    # Разметка вслепую (P-39): кнопку ловит label.cb_label по префиксу lbl:.
+    [InlineKeyboardButton(text="🎯 Разметка вслепую", callback_data="lbl:go")],
 ])
 
 
@@ -92,6 +94,7 @@ async def build_admin_panel() -> tuple[str, InlineKeyboardMarkup]:
 
     marks_today = {"total": day["labeled"], "important": day["labeled_important"]}
     marks = feedback.stats()
+    blind = survey.stats()
     day_scores = daily_review.stats()
 
     lines = [
@@ -117,7 +120,7 @@ async def build_admin_panel() -> tuple[str, InlineKeyboardMarkup]:
     lines += _source_lines(last_seen, now)
 
     lines += ["", _digest_line(last_digest_row, now), _next_digest_line(), _night_line()]
-    lines += ["", _alerts_line(), _labels_line(marks), _day_score_line(day_scores)]
+    lines += ["", _alerts_line(), *_labels_lines(blind, marks), _day_score_line(day_scores)]
     return "\n".join(line for line in lines if line is not None), ADMIN_KB
 
 
@@ -209,10 +212,22 @@ def _alerts_line() -> str:
             f"в сутки; строже 4 ({cost[4]}), мягче 2 ({cost[2]})")
 
 
-def _labels_line(marks: dict) -> str:
-    """Оценки как прогресс к обучению, а не как безразмерное число."""
-    return (f"🏷 <b>Оценок:</b> {marks['total']}/{MIN_EXAMPLES}, "
-            f"важных {marks['important']}/{MIN_POSITIVES} — до обучения модели")
+def _labels_lines(blind: dict, marks: dict) -> list[str]:
+    """
+    Слепые оценки — прогресс к обучению, кнопочные — отдельно и без ворот.
+
+    Ворота P-17 считаются только по слепым строкам. Кнопки стоят лишь под тем,
+    что правила уже назвали важным: их «важно» приближали порог, а на уровнях
+    1–2, где модель и работает, оценок под кнопками нет по построению.
+    """
+    return [
+        (f"🎯 <b>Вслепую:</b> {blind['rated']}/{MIN_EXAMPLES}, "
+         f"важных {blind['important']}/{MIN_POSITIVES} "
+         f"(ниже порога алерта — {blind['important_low']}) · "
+         f"не про «Зенит» {blind['not_zenit']} · не знаю {blind['skipped']}"),
+        (f"🏷 Под алертами и в «Главном»: {marks['total']} (важных {marks['important']}) "
+         f"— с подсказкой правил, в ворота не входят"),
+    ]
 
 
 def _day_score_line(day_scores: dict) -> str | None:

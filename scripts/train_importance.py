@@ -6,13 +6,28 @@
 Для нескольких сотен коротких заголовков этого достаточно, а бот остаётся
 лёгким — см. app/services/importance.py, там же объяснено, почему не BERT.
 
-Запуск:
-    .venv/bin/python scripts/train_importance.py data/corpus/*.jsonl
-    .venv/bin/python scripts/train_importance.py data/corpus/*.jsonl --force
+Что лежит в data/corpus:
+    survey-*.jsonl              слепая разметка P-39 (origin "survey"): новость
+                                выбрана по хешу ссылки, а не правилами
+    feedback-*.jsonl            кнопки под алертом и «Главным» (origin "alert" и
+                                "digest", прежние строки без origin): новость
+                                уже выбрали правила
+    feedback-recovered-*.jsonl  те же кнопочные оценки, возвращённые из канала
+    labeled-*.jsonl             разметка чтением, сентябрь, не редакционная
+    dedup-pairs-*.jsonl         пары для замера дедупликации, меток важности нет
+    auto-*.jsonl                сырой автокорпус, меток нет
+
+Запуск — с явным перечнем файлов; какие из них брать в обучение, решает P-17:
+    .venv/bin/python scripts/train_importance.py ФАЙЛ [ФАЙЛ ...] [--out ПУТЬ] [--force]
 
 Скрипт ОТКАЗЫВАЕТСЯ обучаться на малой выборке. Это не перестраховка: на
 десятке положительных примеров модель запоминает конкретные фамилии, показывает
 прекрасные метрики на своей же выборке и разваливается на живом потоке.
+
+Ворота считаются только по слепым строкам. Кнопочные оценки стоят лишь под
+тем, что правила уже назвали важным, и прогон по data/corpus/*.jsonl проходил
+ворота на этих перекошенных данных, записывая модель прямо в путь, который
+читает бот. Учится скрипт по-прежнему на всём, что ему передали.
 """
 import argparse
 import json
@@ -27,6 +42,7 @@ os.environ.setdefault("BOT_TOKEN", "123456789:AAEtrainImportancePlaceholderXXXX"
 os.environ.setdefault("TELEGRAM_CHANNEL", "@placeholder")
 
 from app.services import corpus, importance, relevance  # noqa: E402
+from app.services.survey import ORIGIN as BLIND_ORIGIN  # noqa: E402
 
 # Минимумы, ниже которых обучение бессмысленно. Определены в сервисе — панель
 # показывает по ним прогресс разметки, и двух источников правды быть не должно.
@@ -48,6 +64,20 @@ def load(patterns):
     """
     return [r for r in corpus.load_labelled(patterns)
             if isinstance(r.get("important"), bool)]
+
+
+def composition(rows) -> str:
+    """
+    Сколько меток какого происхождения. Без origin — прежние кнопочные
+    строки и разметка чтением.
+    """
+    counts = {}
+    for r in rows:
+        key = r.get("origin") or "—"
+        counts[key] = counts.get(key, 0) + 1
+    order = [BLIND_ORIGIN, "alert", "digest", "—"]
+    extra = sorted(k for k in counts if k not in order)
+    return ", ".join(f"{k} {counts.get(k, 0)}" for k in order + extra)
 
 
 def train(rows, seed=0):
@@ -89,25 +119,31 @@ def evaluate(rows, predict):
     return precision, recall, f1
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("corpus", nargs="+")
     ap.add_argument("--out", default=importance.MODEL_PATH)
     ap.add_argument("--force", action="store_true", help="обучить вопреки нехватке данных")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     rows = load(args.corpus)
     positives = sum(1 for r in rows if r["important"])
     print(f"Размечено примеров: {len(rows)}, из них важных: {positives}")
+    print(f"Состав по происхождению: {composition(rows)}")
 
-    if (positives < MIN_POSITIVES or len(rows) < MIN_EXAMPLES) and not args.force:
+    blind = [r for r in rows if r.get("origin") == BLIND_ORIGIN]
+    blind_positives = sum(1 for r in blind if r["important"])
+    print(f"В воротах (только слепые): {len(blind)}/{MIN_EXAMPLES}, "
+          f"важных {blind_positives}/{MIN_POSITIVES}")
+
+    if (blind_positives < MIN_POSITIVES or len(blind) < MIN_EXAMPLES) and not args.force:
         print(
-            f"\nОтказываюсь обучать: нужно минимум {MIN_EXAMPLES} примеров и "
-            f"{MIN_POSITIVES} положительных.\n"
+            f"\nОтказываюсь обучать: нужно минимум {MIN_EXAMPLES} слепых примеров и "
+            f"{MIN_POSITIVES} положительных среди них.\n"
             "На меньшем модель запоминает фамилии из выборки и разваливается\n"
-            "на живом потоке. Пополните корпус:\n"
-            "    .venv/bin/python scripts/collect_corpus.py\n"
-            "и разметьте новые строки. Обучить вопреки — флаг --force."
+            "на живом потоке. Кнопочные оценки в ворота не входят: кнопка стоит\n"
+            "только под тем, что правила уже сочли важным. Размечайте вслепую —\n"
+            "/label в личке с ботом. Обучить вопреки — флаг --force."
         )
         return 1
 

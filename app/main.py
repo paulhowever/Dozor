@@ -9,7 +9,7 @@ from app.core.config import settings
 from app.core.loader import bot, dp
 from app.core.database import init_db, engine
 from app.services.scheduler import setup_scheduler, scheduler, wait_for_polls
-from app.bot.handlers import admin, daily_review, feedback, start
+from app.bot.handlers import admin, daily_review, feedback, label, start
 
 
 def setup_logging():
@@ -123,13 +123,15 @@ def register_handlers(dispatcher):
 
     Отдельной функцией, а не строчками внутри main(): написанный, но не
     подключённый обработчик — это кнопка, которая молча крутится и ничего не
-    делает. Снаружи неотличимо от поломки, а в логе пусто: Telegram просто не
-    находит, кому отдать нажатие. Регистрация внутри main() была непроверяемой,
-    и это ровно та дыра, что нашлась у джоб планировщика.
+    делает. Снаружи неотличимо от поломки, а по логу её не найти: aiogram
+    пишет строку «Update id=… is not handled», но без callback_data, и какая
+    кнопка мертва, из неё не видно. Регистрация внутри main() была
+    непроверяемой, и это ровно та дыра, что нашлась у джоб планировщика.
     """
     dispatcher.include_router(start.router)
     dispatcher.include_router(admin.router)
     dispatcher.include_router(feedback.router)
+    dispatcher.include_router(label.router)
     dispatcher.include_router(daily_review.router)
     # Кнопка «сделать пост» — только когда подписка включена. Роутер, висящий
     # при выключенной функции, перехватывал бы нажатия и отвечал на них.

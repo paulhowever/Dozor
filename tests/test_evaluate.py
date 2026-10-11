@@ -94,3 +94,42 @@ def test_the_measurement_counts_one_vote_per_news(tmp_path):
     # поднял бы recall на ровном месте.
     result = evaluate.score(rows, "important", evaluate.alerts_as_the_bot_sends_them)
     assert result["tp"] == 1.0, f"важный заголовок обязан войти один раз, вошёл {result['tp']}"
+
+
+def test_evaluate_warns_on_mixed_origins(tmp_path, monkeypatch, capsys):
+    """
+    Слепые строки P-39 и кнопочные — две разные схемы отбора. Кнопки стоят
+    только под тем, что правила уже назвали важным, и общая цифра по смеси
+    меряет не правила, а то, где висели кнопки. Скрипт обязан сказать это вслух
+    и отдельно напечатать цифру по одним слепым строкам.
+    """
+    import json
+
+    def put(name, rows):
+        path = tmp_path / name
+        path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows),
+                        encoding="utf-8")
+        return str(path)
+
+    blind = put("survey-2026-10-05.jsonl", [
+        {"url": "https://a.test/b1", "title": OURS, "important": True, "relevant": True,
+         "origin": "survey"},
+        {"url": "https://a.test/b2", "title": "Зенит провёл открытую тренировку",
+         "important": False, "relevant": True, "origin": "survey"},
+    ])
+    buttons = put("feedback-2026-10-05.jsonl", [
+        {"url": "https://a.test/f1", "title": OURS, "important": True, "origin": "alert"},
+    ])
+
+    monkeypatch.setattr(sys, "argv", ["evaluate.py", buttons, blind])
+    evaluate.main()
+    mixed = capsys.readouterr().out
+    assert "смесь схем отбора, это не замер" in mixed, mixed
+    survey_lines = [line for line in mixed.split("\n") if "только слепые" in line]
+    assert len(survey_lines) == 1, f"нет отдельной строки по слепым:\n{mixed}"
+    assert "размечено 2" in survey_lines[0], survey_lines[0]
+
+    monkeypatch.setattr(sys, "argv", ["evaluate.py", blind])
+    evaluate.main()
+    pure = capsys.readouterr().out
+    assert "смесь схем" not in pure, "одни слепые строки — не смесь"

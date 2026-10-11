@@ -22,6 +22,7 @@ os.environ.setdefault("BOT_TOKEN", "123456789:AAEevaluatePlaceholderTokenXXXXXXX
 os.environ.setdefault("TELEGRAM_CHANNEL", "@placeholder")
 
 from app.services import corpus, relevance, importance  # noqa: E402
+from app.services.survey import ORIGIN as BLIND_ORIGIN  # noqa: E402
 
 
 def alerts_as_the_bot_sends_them(title: str) -> bool:
@@ -51,6 +52,19 @@ def load(paths):
     ровно важным.
     """
     return corpus.load_labelled(paths)
+
+
+def origins(rows) -> dict:
+    """
+    Сколько размеченных строк какого происхождения. Без origin — прежние
+    кнопочные строки и разметка чтением.
+    """
+    counts = {}
+    for r in rows:
+        if isinstance(r.get("important"), bool) or isinstance(r.get("relevant"), bool):
+            key = r.get("origin") or "—"
+            counts[key] = counts.get(key, 0) + 1
+    return counts
 
 
 def score(rows, label_key, predict):
@@ -134,6 +148,16 @@ def main():
     if unlabeled:
         print(f"Без метки relevant: {unlabeled}")
 
+    # Слепые строки P-39 выбраны по хешу ссылки, кнопочные — правилами: кнопка
+    # стоит только под тем, что правила уже сочли важным. Общая цифра по такой
+    # смеси меряет не правила, а то, где висели кнопки.
+    counts = origins(rows)
+    print("Состав по происхождению: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
+    mixed = BLIND_ORIGIN in counts and len(counts) > 1
+    if mixed:
+        print(f"⚠️  смесь схем отбора, это не замер: слепые строки ({BLIND_ORIGIN}) "
+              f"смешаны с метками другого происхождения")
+
     report("РЕЛЕВАНТНОСТЬ (про Зенит?)", score(rows, "relevant", relevance.is_zenit_relevant), args.errors)
     report("ВАЖНОСТЬ (слать алерт?)", score(rows, "important", alerts_as_the_bot_sends_them), args.errors)
 
@@ -145,6 +169,13 @@ def main():
           f"precision {isolated['precision']:.3f}  recall {isolated['recall']:.3f}  "
           f"F1 {isolated['f1']:.3f}")
     print("  (эта цифра ниже: в неё попадают заголовки, которые бот и так не сохраняет)")
+
+    if mixed:
+        blind = score([r for r in rows if r.get("origin") == BLIND_ORIGIN],
+                      "important", alerts_as_the_bot_sends_them)
+        print(f"\n  важность, только слепые ({BLIND_ORIGIN}): размечено {blind['labeled']}, "
+              f"положительных {blind['positives']:.0f}, precision {blind['precision']:.3f}  "
+              f"recall {blind['recall']:.3f}  F1 {blind['f1']:.3f}")
 
     print("\nЭто бейзлайн правил. Любая модель должна сравниваться с ним,")
     print("а не с ощущением «стало лучше».")

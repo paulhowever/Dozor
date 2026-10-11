@@ -173,12 +173,36 @@ def test_night_mode_says_what_actually_goes_silent(panel, monkeypatch):
     assert "принудительно" in text
 
 
-def test_labels_are_shown_as_progress_to_training(panel):
-    """«Ваших оценок: 37» само по себе не говорит, много это или мало."""
+def test_the_training_gate_counts_blind_marks_only(panel):
+    """
+    Ворота P-17 считаются только по слепым оценкам.
+
+    Кнопки стоят лишь под тем, что правила уже назвали важным, и их «важно»
+    приближали к порогу модель, которой на уровнях 1–2 учиться не на чем. 79
+    кнопочных «важно» и одна слепая — это «1/80», а не «80/80». Кнопочные
+    показываются отдельной строкой, без ворот.
+    """
+    from app.services import feedback, survey
     from app.services.importance import MIN_EXAMPLES, MIN_POSITIVES
 
+    for i in range(79):
+        assert feedback.record("Championat", f"https://a.test/button-{i}",
+                               "Зенит подписал контракт", True, origin="alert", level=4)
+    blind = survey.Card(id=1, url="https://a.test/blind", title="Зенит провёл тренировку",
+                        source="Championat", level=1, dt_pub_utc=time.time(),
+                        dt_detect_utc=time.time())
+    assert survey.record_once(blind, "important") == "written"
+
     text = panel(rows=[_news("https://a.test/1")])
-    assert f"/{MIN_EXAMPLES}" in text and f"/{MIN_POSITIVES}" in text
+    gate = [line for line in text.split("\n") if "Вслепую" in line]
+    buttons = [line for line in text.split("\n") if "Под алертами" in line]
+    assert len(gate) == 1, f"нет строки слепых ворот:\n{text}"
+    assert len(buttons) == 1, f"нет строки кнопочных оценок:\n{text}"
+    assert f"1/{MIN_EXAMPLES}" in gate[0] and f"1/{MIN_POSITIVES}" in gate[0], gate[0]
+    assert "79" in buttons[0], buttons[0]
+    assert f"/{MIN_EXAMPLES}" not in buttons[0] and f"/{MIN_POSITIVES}" not in buttons[0], (
+        f"кнопочные оценки снова показаны прогрессом к обучению: {buttons[0]}")
+    assert f"{MIN_POSITIVES}/{MIN_POSITIVES}" not in text
 
 
 def test_the_dictionary_drift_line_appears_only_when_it_matters(panel):
