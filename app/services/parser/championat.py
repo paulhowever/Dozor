@@ -11,3 +11,8 @@ class ChampionatParser(RssParser):
     """
     FEED_URLS = ["https://www.championat.com/rss/news/football/"]
     MAX_ENTRIES = 30
+
+    # Тревога о тишине. Худшая дневная пауза без нового адреса — 1.84 ч
+    # (сб 03.10 07:24 → 09:15), запас 1.6×. Подогнано на 12.3 суток корпуса,
+    # пересчитать ~11.11 по журналу пауз, docs/BASELINE.md.
+    SILENCE_HOURS = 3

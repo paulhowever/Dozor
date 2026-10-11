@@ -316,10 +316,12 @@ def _writing_paths():
     Список явный: путь, которого здесь нет, не проверяется. Новый модуль,
     пишущий в data/, обязан появиться и тут, и в `_no_writes_to_real_data`.
     """
-    from app.services import corpus, daily_review, feedback
+    from app.services import corpus, daily_review, feedback, source_watch
 
     return {
         "heartbeat.PATH": heartbeat.PATH,
+        "source_watch.PATH": source_watch.PATH,
+        "source_watch.JOURNAL": source_watch.JOURNAL,
         "corpus.CORPUS_DIR": corpus.CORPUS_DIR,
         "feedback.FEEDBACK_DIR": feedback.FEEDBACK_DIR,
         "daily_review.REVIEW_PATH": daily_review.REVIEW_PATH,

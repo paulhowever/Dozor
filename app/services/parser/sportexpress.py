@@ -13,3 +13,8 @@ class SportExpressParser(RssParser):
     """
     FEED_URLS = ["https://www.sport-express.ru/services/materials/news/se/"]
     SECTION = "/football/"
+
+    # Тревога о тишине. Худшая дневная пауза без нового адреса — 2.42 ч
+    # (вс 04.10 07:36 → 10:00), запас 1.65×. Подогнано на 12.3 суток корпуса,
+    # пересчитать ~11.11 по журналу пауз, docs/BASELINE.md.
+    SILENCE_HOURS = 4

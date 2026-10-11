@@ -13,7 +13,7 @@ from app.services.parser.sportsru import SportsRuParser
 from app.services.parser.sport24 import Sport24Parser
 from app.services.alerts import alert_service
 from app.services import daily_review
-from app.services import delivery, heartbeat, payments, ping
+from app.services import delivery, heartbeat, payments, ping, source_watch
 from app.services.digest import DigestOutcome, DigestService
 import logging
 
@@ -43,6 +43,19 @@ EMPTY_POLL_THRESHOLD = 5
 def source_health() -> dict:
     """Sources that returned nothing recently, as {source: consecutive empty polls}."""
     return {source: n for source, n in _empty_polls.items() if n}
+
+
+def sick_sources() -> set[str]:
+    """
+    Единственный ответ на вопрос «болен ли источник» — для /admin и report_sources.
+
+    Объединение двух разных сигналов. Пустые опросы от EMPTY_POLL_THRESHOLD
+    подряд — минуты, видны в логе. Тревога о тишине из source_watch — часы, ушла
+    владельцу в личку: замёрзшая лента пустых опросов не даёт вовсе. Панель не
+    должна говорить «здоров», когда личка говорит «молчит».
+    """
+    empty = {source for source, n in _empty_polls.items() if n >= EMPTY_POLL_THRESHOLD}
+    return empty | source_watch.alarmed()
 
 
 # Джобы, выполняющиеся прямо сейчас. Нужны при остановке: у AsyncIOScheduler
@@ -131,6 +144,14 @@ async def _poll_and_save(parser_cls, source_name):
                 f"the source is most likely broken (dead URL, 403 or changed markup)"
             )
 
+    # Сторож тишины — до save_items, а не после: здоровье источника не должно
+    # зависеть от базы. Стой он после, save_items, бросающий исключение,
+    # ослеплял бы сторожа на всё время сбоя базы, и источник, умерший в эти
+    # часы, не заметил бы никто. getattr — потому что тестовые парсеры
+    # BaseParser не наследуют.
+    await source_watch.observe(source_name, items,
+                               getattr(parser_cls, "SILENCE_HOURS", None))
+
     await parser.save_items(source_name, items)
 
 async def morning_digest():
@@ -168,16 +189,17 @@ async def report_sources():
     Схема та же, что у шелл-сторожа: молчим, когда плохо, и тревогу поднимает
     сторона, которая не умрёт вместе с ботом.
 
-    Порог берётся тот же, по которому парсер уже кричит в лог. Завести здесь
-    второй ответ на вопрос «молчит ли источник» значило бы получить два
-    определения, которые однажды разъедутся, — этот класс ошибки в проекте уже
-    случался.
+    Вопросов о здоровье источника два, и они разные. «Опрос ничего не вернул»
+    — минуты, счётчик пустых опросов, строка в логе. «Источник не дал нового»
+    — часы, source_watch, личка владельцу: замёрзшая лента отвечает исправно, и
+    первый вопрос её не видит. Ответ же на вопрос «болен ли источник» один —
+    sick_sources(), его же читает /admin. Два определения однажды разъехались
+    бы — этот класс ошибки в проекте уже случался.
     """
-    silent = {name: n for name, n in source_health().items()
-              if n >= EMPTY_POLL_THRESHOLD}
-    if silent:
-        log.warning(f"Not reporting healthy sources: {silent} silent for "
-                    f"{EMPTY_POLL_THRESHOLD}+ polls")
+    sick = sick_sources()
+    if sick:
+        log.warning(f"Not reporting healthy sources: {sorted(sick)} are sick "
+                    f"({EMPTY_POLL_THRESHOLD}+ empty polls or a silence alarm)")
         return False
     return await ping.report(settings.PING_SOURCES_URL, "опрос источников")
 

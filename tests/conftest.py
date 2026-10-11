@@ -260,8 +260,11 @@ def _no_writes_to_real_data(tmp_path, monkeypatch):
     run_parser зовёт heartbeat.polled(), и каждый прогон создавал
     data/alive.json в каталоге репозитория. Полнота списка проверяется
     test_suite_never_writes_owner_data.
+
+    Состояние сторожа источников вдобавок живёт в памяти процесса и читается
+    лениво: без reset() тест получил бы таймеры и память адресов предыдущего.
     """
-    from app.services import corpus, daily_review, feedback, heartbeat
+    from app.services import corpus, daily_review, feedback, heartbeat, source_watch
 
     sandbox = tmp_path / "data-guard"
     sandbox.mkdir(exist_ok=True)
@@ -270,3 +273,9 @@ def _no_writes_to_real_data(tmp_path, monkeypatch):
                         raising=False)
     monkeypatch.setattr(corpus, "CORPUS_DIR", str(sandbox), raising=False)
     monkeypatch.setattr(heartbeat, "PATH", sandbox / "alive.json", raising=False)
+    monkeypatch.setattr(source_watch, "PATH", sandbox / "source_watch.json", raising=False)
+    monkeypatch.setattr(source_watch, "JOURNAL", sandbox / "source_watch.jsonl",
+                        raising=False)
+    source_watch.reset()
+    yield
+    source_watch.reset()

@@ -7,7 +7,7 @@ from app.core.utils import human_ago
 from app.services.digest import DigestService, DigestOutcome, stale_outside_window
 from app.services import daily_review, feedback, maintenance, relevance, survey
 from app.services.importance import MIN_EXAMPLES, MIN_POSITIVES
-from app.services.scheduler import EMPTY_POLL_THRESHOLD, scheduler, source_health
+from app.services.scheduler import scheduler, sick_sources
 from app.core.database import async_session, NewsItem, DigestHistory
 from sqlalchemy import select, func
 import logging
@@ -139,7 +139,7 @@ def _source_lines(last_seen: dict, now: float) -> list[str]:
     счётчика пустых опросов в памяти процесса, и прямо разблокирует решение
     «идти смотреть, что сломалось».
     """
-    silent = source_health()
+    sick = sick_sources()
     out = []
     for source, switch in SOURCE_SWITCHES:
         emoji = get_source_emoji(source)
@@ -151,10 +151,11 @@ def _source_lines(last_seen: dict, now: float) -> list[str]:
             out.append(f"  {emoji} {source}: ни одной новости ⚠️")
             continue
         age = now - seen
-        # Порог тревоги тот же, при котором ругается лог. Раньше панель кричала
-        # с первого пустого опроса, а лог — с пятого: предупреждение,
-        # загорающееся от сетевой икоты, через неделю перестают читать.
-        alarm = " ⚠️" if silent.get(source, 0) >= EMPTY_POLL_THRESHOLD else ""
+        # Ответ тот же, что у report_sources: пустые опросы от порога, при
+        # котором ругается лог (раньше панель кричала с первого, и
+        # предупреждение от сетевой икоты через неделю перестали бы читать),
+        # либо тревога о тишине, уже ушедшая владельцу в личку.
+        alarm = " ⚠️" if source in sick else ""
         out.append(f"  {emoji} {source}: {human_ago(age)}{alarm}")
     return out
 

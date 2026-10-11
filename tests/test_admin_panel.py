@@ -105,6 +105,31 @@ def test_the_alarm_waits_for_the_same_threshold_as_the_log(panel, monkeypatch):
     assert "⚠️" in text.split("Championat:")[1].split("\n")[0]
 
 
+def test_alarmed_source_is_flagged_in_panel(panel, monkeypatch):
+    """
+    Источник, о чьей тишине владельцу уже ушла тревога в личку, помечен и в
+    панели — даже при нуле пустых опросов: замёрзшая лента отвечает исправно.
+    Панель не должна говорить «здоров», когда личка говорит «молчит».
+
+    Состояние читается из файла, как после рестарта: панель могут открыть
+    раньше первого опроса.
+    """
+    import json
+
+    from app.services import source_watch
+
+    monkeypatch.setattr(scheduler_module, "_empty_polls", type(scheduler_module._empty_polls)())
+    now = time.time()
+    source_watch.PATH.write_text(json.dumps({
+        "Championat": {"last_new_at": now - 5 * 3600, "alarmed": now - 5 * 3600, "seen": {}},
+        "Sovsport": {"last_new_at": now - 600, "alarmed": None, "seen": {}},
+    }), encoding="utf-8")
+    text = panel(rows=[_news("https://a.test/1", source="Championat"),
+                       _news("https://a.test/2", source="Sovsport")])
+    assert "⚠️" in text.split("Championat:")[1].split("\n")[0]
+    assert "⚠️" not in text.split("Sovsport:")[1].split("\n")[0]
+
+
 # ---------- честность ----------
 
 def test_the_panel_admits_when_alerts_are_switched_off(panel, monkeypatch):

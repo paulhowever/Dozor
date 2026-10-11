@@ -68,6 +68,39 @@ def test_sources_are_tracked_independently():
     assert scheduler.source_health() == {"Dead": 2}
 
 
+def test_no_sources_ping_while_alarmed(monkeypatch):
+    """
+    Пока владельцу висит тревога о молчащем источнике, отчёт «все источники
+    отвечают» не уходит. Замёрзшая лента пустых опросов не даёт, поэтому
+    счётчик её не видит — ответ на вопрос «болен ли источник» один, и это
+    sick_sources(), а не два правила, которые однажды разойдутся.
+    """
+    import json
+    import time
+
+    from app.core.config import settings
+    from app.services import ping, source_watch
+
+    monkeypatch.setattr(settings, "ADMIN_IDS_STR", "42")
+    reports = []
+
+    async def fake_report(url, what):
+        reports.append(what)
+        return True
+
+    monkeypatch.setattr(ping, "report", fake_report)
+    _run(scheduler.report_sources())
+    assert len(reports) == 1, "контроль: без тревоги отчёт уходит"
+
+    now = time.time()
+    source_watch.PATH.write_text(json.dumps({"Sportsdaily": {
+        "last_new_at": now - 6 * 3600, "alarmed": now - 6 * 3600, "seen": {}}}),
+        encoding="utf-8")
+    source_watch.reset()
+    _run(scheduler.report_sources())
+    assert len(reports) == 1, "источник в тревоге, а отчёт «все отвечают» ушёл"
+
+
 # ---------- ожидание опросов при остановке ----------
 
 class _Slow:

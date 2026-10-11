@@ -62,6 +62,14 @@ class BaseParser(ABC):
     # этого честную дату было бы вредно.
     FUTURE_TOLERANCE_MINUTES = 30
 
+    # Порог тишины в дневных часах; None — источник не охраняется.
+    #
+    # Тишина — время без НОВЫХ адресов за вычетом 00:00–07:00, по ней
+    # source_watch пишет владельцу в личку. Порог — свойство источника и замер,
+    # а не выбор, поэтому живёт здесь, рядом с адресами ленты, а не в .env.
+    # Цифры и оговорки — docs/BASELINE.md, «Молчащий источник».
+    SILENCE_HOURS: float | None = None
+
     # Origin used to expand site-relative hrefs; set by HTML parsers.
     BASE_URL: str = ""
 

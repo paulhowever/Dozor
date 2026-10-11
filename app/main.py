@@ -77,7 +77,8 @@ def check_tariffs():
 async def on_startup():
     logging.info("Starting Zenit Watcher v2...")
     if not settings.ADMIN_IDS:
-        logging.warning("ADMIN_IDS is empty — /admin will not work. Set ADMIN_IDS in .env (e.g. 123456789).")
+        logging.warning("ADMIN_IDS пуст — /admin не работает, и тревоги о молчащих "
+                        "источниках не придут. Задайте ADMIN_IDS в .env (например, 123456789).")
     check_tariffs()
     await init_db()
     setup_scheduler()
