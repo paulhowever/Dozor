@@ -22,14 +22,16 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 
-# Методы, за которыми стоит поход в Telegram, включая наши обёртки.
+# Методы, за которыми стоит поход в Telegram, включая наши обёртки. Обёртки
+# разметки (`_safe`, `_send_next`) зовутся по имени, а не через точку, —
+# поэтому прибор смотрит и на имя вызываемой функции.
 TELEGRAM = {
     "send_message", "send_photo", "send_document", "send_media_group",
     "send_invoice", "copy_message", "forward_message", "delete_message",
     "edit_message_text", "edit_message_reply_markup", "edit_text",
     "edit_reply_markup", "answer", "reply", "answer_callback_query",
     "answer_pre_checkout_query", "refund_star_payment", "pin_chat_message",
-    "send_alert",
+    "send_alert", "_safe", "_send_next",
 }
 
 # (файл, функция, вызов): сколько раз встречается — и почему это безопасно.
@@ -62,10 +64,28 @@ def _opens_session(node: ast.AsyncWith) -> bool:
     return False
 
 
+def _calls_telegram(call) -> bool:
+    """Вызов метода или имени из TELEGRAM: `x.answer(...)` и `_safe(...)`."""
+    if not isinstance(call, ast.Call):
+        return False
+    func = call.func
+    name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+    return name in TELEGRAM
+
+
 def _is_telegram(node) -> bool:
-    return (isinstance(node, ast.Await) and isinstance(node.value, ast.Call)
-            and isinstance(node.value.func, ast.Attribute)
-            and node.value.func.attr in TELEGRAM)
+    """
+    `await` похода в Telegram: напрямую, через обёртку по имени или с
+    Telegram-вызовом среди аргументов — `await asyncio.wait_for(bot.send_message(...))`
+    отправляет так же, как без обёртки.
+    """
+    if not (isinstance(node, ast.Await) and isinstance(node.value, ast.Call)):
+        return False
+    call = node.value
+    if _calls_telegram(call):
+        return True
+    args = list(call.args) + [kw.value for kw in call.keywords]
+    return any(_calls_telegram(arg) for arg in args)
 
 
 def telegram_awaits_in_sessions(source: str) -> list[tuple[str, str]]:
@@ -99,6 +119,26 @@ def test_scanner_sees_a_send_inside_a_session():
         "        await bot.send_message(chat_id=1, text='x')\n"
     )
     assert telegram_awaits_in_sessions(code) == [("handler", "bot.send_message")]
+
+
+def test_scanner_sees_a_send_through_a_helper():
+    """
+    Обёртка прятала отправку от прибора.
+
+    Прибор видел только `await x.метод(...)`. А `await _safe(msg.answer(...))`
+    — это вызов имени, и сам Telegram-вызов стоит среди его аргументов;
+    `await _send_next(msg)` отправляет внутри себя. Оба шли бы сквозь линт
+    зелёными, даже стоя внутри открытой сессии.
+    """
+    code = (
+        "async def handler(msg):\n"
+        "    async with async_session() as session:\n"
+        "        await _safe(msg.answer('x'))\n"
+        "        await _send_next(msg)\n"
+        "        await asyncio.wait_for(bot.send_message(chat_id=1, text='x'), 5)\n"
+    )
+    assert telegram_awaits_in_sessions(code) == [
+        ("handler", "_safe"), ("handler", "_send_next"), ("handler", "asyncio.wait_for")]
 
 
 def test_scanner_ignores_a_send_after_the_session():

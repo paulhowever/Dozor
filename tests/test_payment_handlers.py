@@ -510,8 +510,15 @@ def test_every_router_is_registered():
     прошла бы незаметно: кнопки оценки и вечерняя карточка просто перестали бы
     работать, а в логе было бы пусто. Ровно тот класс, который однажды пропустил
     morning_digest, потому что тест спрашивал про две джобы из четырёх.
+
+    Список модулей берётся обходом пакета, а не перечислением руками. Ручной
+    кортеж проверял только те роутеры, о которых автор теста помнил: новый
+    модуль с обработчиками, забытый в register_handlers, проходил его зелёным.
     """
-    from app.bot.handlers import admin, daily_review, feedback, post, start
+    import importlib
+    import pkgutil
+
+    import app.bot.handlers as handlers_package
     from app.core.config import settings as cfg
     import app.main as main_module
 
@@ -531,7 +538,13 @@ def test_every_router_is_registered():
     finally:
         cfg.ENABLE_SUBSCRIPTIONS = before
 
-    for module in (start, admin, feedback, daily_review, post, handler):
+    modules = [importlib.import_module(f"{handlers_package.__name__}.{info.name}")
+               for info in pkgutil.iter_modules(handlers_package.__path__)]
+    with_router = [m for m in modules if hasattr(m, "router")]
+    # Предохранитель самого обхода: пустой список прошёл бы проверку ниже.
+    assert handler in with_router and len(with_router) >= 6, (
+        f"обход пакета не нашёл модули с роутерами: {[m.__name__ for m in with_router]}")
+    for module in with_router:
         assert module.router in registered, (
             f"роутер {module.__name__} не подключён — его обработчики молча мертвы")
 

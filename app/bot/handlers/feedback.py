@@ -23,7 +23,7 @@ log = logging.getLogger("FeedbackHandler")
 router = Router()
 
 
-async def _rated_item(callback: CallbackQuery, log_prefix: str):
+async def _rated_item(callback: CallbackQuery, log_prefix: str, origin: str):
     """
     Общий пролог обеих кнопок: права, разбор, поиск, запись оценки.
 
@@ -38,7 +38,8 @@ async def _rated_item(callback: CallbackQuery, log_prefix: str):
 
     Различается у обработчиков ровно одно — что они делают с сообщением ПОСЛЕ
     записи: под алертом дописывается пометка, под дайджестом снимается пара
-    кнопок. Это и остаётся в них.
+    кнопок. Это и остаётся в них. Плюс `origin`: под чем стояла кнопка, чтобы
+    кнопочную оценку можно было отличить от слепой и склеить с ней по url.
     """
     if await deny_if_not_admin(callback):
         return None
@@ -65,7 +66,8 @@ async def _rated_item(callback: CallbackQuery, log_prefix: str):
         return None
 
     user_id = callback.from_user.id if callback.from_user else 0
-    if not feedback.record(item.source, item.url, item.title, important, user_id):
+    if not feedback.record(item.source, item.url, item.title, important, user_id,
+                           origin=origin, level=item.importance_level):
         await callback.answer("Не удалось записать. Подробности в логе.", show_alert=True)
         return None
 
@@ -74,7 +76,7 @@ async def _rated_item(callback: CallbackQuery, log_prefix: str):
 
 @router.callback_query(F.data.startswith("fb:"))
 async def cb_feedback(callback: CallbackQuery):
-    rated = await _rated_item(callback, "Feedback")
+    rated = await _rated_item(callback, "Feedback", "alert")
     if rated is None:
         return
     item, important = rated
@@ -110,18 +112,22 @@ async def cb_digest_feedback(callback: CallbackQuery):
     важной» бессмысленно — непонятно, что именно отмечено. Вместо этого
     исчезает пара кнопок той строки, которую оценили.
     """
-    rated = await _rated_item(callback, "Digest feedback")
+    rated = await _rated_item(callback, "Digest feedback", "digest")
     if rated is None:
         return
     item, important = rated
 
     await callback.answer(f"{'Важно ✅' if important else 'Не важно ❌'}: {item.title[:40]}")
 
+    # Сообщение старше двух суток приходит как InaccessibleMessage: у него нет
+    # ни reply_markup, ни html_text. Прямое чтение падало здесь с
+    # AttributeError уже после записи оценки — тот же класс, что с html_text.
     msg = callback.message
-    if not msg or not msg.reply_markup:
+    markup = getattr(msg, "reply_markup", None)
+    if not msg or not markup:
         return
 
-    rows = [row for row in msg.reply_markup.inline_keyboard
+    rows = [row for row in markup.inline_keyboard
             if not any((b.callback_data or "").endswith(f":{item.id}") for b in row)]
     keyboard = InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
     # html_text есть не у всякого сообщения (например, у подписи к медиа), а

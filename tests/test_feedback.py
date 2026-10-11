@@ -30,7 +30,7 @@ def _rows(directory: Path):
 
 def test_a_mark_is_written(feedback_dir):
     assert feedback.record("Championat", "https://a.test/1",
-                           "Зенит подписал контракт", True, 42) is True
+                           "Зенит подписал контракт", True, 42, origin="alert") is True
     rows = _rows(feedback_dir)
     assert len(rows) == 1
     assert rows[0]["important"] is True
@@ -46,7 +46,7 @@ def test_the_format_matches_the_labelled_corpora(feedback_dir):
     булевой метке. Формат обязан совпадать, иначе накопленное придётся
     перекладывать перед каждым замером.
     """
-    feedback.record("Championat", "https://a.test/1", "Зенит подписал контракт", True, 42)
+    feedback.record("Championat", "https://a.test/1", "Зенит подписал контракт", True, 42, origin="alert")
     row = _rows(feedback_dir)[0]
     assert {"source", "url", "title", "important"} <= set(row)
     assert isinstance(row["important"], bool)
@@ -57,7 +57,7 @@ def test_the_format_matches_the_labelled_corpora(feedback_dir):
 
 
 def test_an_empty_title_is_not_recorded(feedback_dir):
-    assert feedback.record("Championat", "https://a.test/1", "", True, 42) is False
+    assert feedback.record("Championat", "https://a.test/1", "", True, 42, origin="alert") is False
     assert _rows(feedback_dir) == []
 
 
@@ -70,13 +70,13 @@ def test_a_broken_directory_does_not_raise(tmp_path, monkeypatch):
     busy = tmp_path / "occupied"
     busy.write_text("не каталог")
     monkeypatch.setattr(feedback, "FEEDBACK_DIR", busy)
-    assert feedback.record("Championat", "https://a.test/1", "Зенит", True, 42) is False
+    assert feedback.record("Championat", "https://a.test/1", "Зенит", True, 42, origin="alert") is False
 
 
 def test_stats_counts_marks(feedback_dir):
-    feedback.record("Championat", "https://a.test/1", "Зенит подписал контракт", True, 42)
-    feedback.record("Championat", "https://a.test/2", "Зенит провёл тренировку", False, 42)
-    feedback.record("Championat", "https://a.test/3", "Зенит объявил о травме", True, 42)
+    feedback.record("Championat", "https://a.test/1", "Зенит подписал контракт", True, 42, origin="alert")
+    feedback.record("Championat", "https://a.test/2", "Зенит провёл тренировку", False, 42, origin="alert")
+    feedback.record("Championat", "https://a.test/3", "Зенит объявил о травме", True, 42, origin="alert")
     assert feedback.stats() == {"total": 3, "important": 2}
 
 
@@ -194,6 +194,7 @@ def test_digest_feedback_records_and_drops_only_its_own_row(monkeypatch, tmp_pat
 
     class _Item:
         id, source, url, title = 7, "Championat", "https://a.test/7", "Зенит подписал контракт"
+        importance_level = 4
 
     class _Session:
         async def __aenter__(self):
@@ -289,9 +290,9 @@ def test_one_news_item_counts_once_even_if_labelled_twice(monkeypatch, tmp_path)
     from app.services import feedback as feedback_service
 
     monkeypatch.setattr(feedback_service, "FEEDBACK_DIR", tmp_path)
-    feedback_service.record("Championat", "https://a.test/1", "Зенит подписал контракт", True, 42)
-    feedback_service.record("Championat", "https://a.test/1", "Зенит подписал контракт", False, 42)
-    feedback_service.record("Championat", "https://a.test/2", "Зенит провёл тренировку", False, 42)
+    feedback_service.record("Championat", "https://a.test/1", "Зенит подписал контракт", True, 42, origin="alert")
+    feedback_service.record("Championat", "https://a.test/1", "Зенит подписал контракт", False, 42, origin="alert")
+    feedback_service.record("Championat", "https://a.test/2", "Зенит провёл тренировку", False, 42, origin="alert")
 
     rows = [_json.loads(l) for l in
             (tmp_path / f"feedback-{__import__('datetime').datetime.now(__import__('datetime').timezone.utc):%Y-%m-%d}.jsonl").read_text(encoding="utf-8").splitlines()]
@@ -331,6 +332,7 @@ def test_a_failed_write_is_not_reported_as_success(monkeypatch):
 
     class _Item:
         id, source, url, title = 7, "Championat", "https://a.test/7", "Зенит подписал контракт"
+        importance_level = 4
 
     class _Session:
         async def __aenter__(self):
@@ -487,3 +489,91 @@ def test_a_broken_button_gets_an_answer(monkeypatch):
     assert cb.answers, "нажатие на битую кнопку осталось без ответа — она крутится"
     assert "разобрал" in cb.answers[0].lower(), (
         f"ответ не объясняет, что не так: {cb.answers[0]!r}")
+
+
+# ---------- происхождение оценки ----------
+
+def _rated_news(session, level):
+    """
+    Новость с уровнем, заданным явно, а не пересчитанным.
+
+    Заголовок по правилам даёт уровень 1, а в базе стоит другой: так видно,
+    откуда пишется `level` — из сохранённой страты или из пересчёта.
+    """
+    import time
+
+    from app.core.database import NewsItem
+    from app.services import relevance
+
+    title = "Зенит провёл открытую тренировку"
+    assert relevance.calculate_importance(title)[0] != level, (
+        "образец обязан расходиться с правилами, иначе пересчёт неотличим от базы")
+    now = time.time()
+    item = NewsItem(url="https://a.test/origin", source="Championat", title=title,
+                    dt_pub_utc=now, dt_detect_utc=now, importance_level=level)
+    session.add(item)
+    return item
+
+
+def test_alert_and_digest_marks_carry_their_origin(run_with_db, monkeypatch):
+    """
+    Кнопочная оценка помнит, под чем её поставили.
+
+    Без этого её не отличить от слепой (P-39): оценка под алертом дана новости,
+    которую уже выбрали правила, и для ворот обучения P-17 она не годится.
+    `origin` обязателен: забытый аргумент обязан падать, а не молча писать
+    «alert».
+    """
+    from app.bot.handlers import feedback as handler
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "ADMIN_IDS_STR", "42")
+
+    async def scenario(maker):
+        async with maker() as session:
+            item = _rated_news(session, level=4)
+            await session.commit()
+            news_id = item.id
+        await handler.cb_feedback(_Callback(f"fb:1:{news_id}", user_id=42))
+        await handler.cb_digest_feedback(_Callback(f"fbd:0:{news_id}", user_id=42))
+
+    run_with_db(scenario)
+    rows = _rows(feedback.FEEDBACK_DIR)
+    assert [r.get("origin") for r in rows] == ["alert", "digest"], rows
+    assert [r.get("level") for r in rows] == [4, 4], (
+        f"уровень обязан браться из базы, а не пересчитываться: {rows}")
+    assert [r["important"] for r in rows] == [True, False]
+
+    with pytest.raises(TypeError):
+        feedback.record("Championat", "https://a.test/x", "Зенит", True, 42)
+
+
+def test_digest_feedback_survives_an_inaccessible_message(run_with_db, monkeypatch):
+    """
+    Сообщение старше двух суток приходит как InaccessibleMessage: чат есть, а
+    ни `reply_markup`, ни `html_text` у него нет.
+
+    Тот же класс, что уже чинили для `html_text`: `msg.reply_markup` читался
+    вне `try`, и после записи оценки обработчик падал с AttributeError.
+    """
+    from aiogram.types import Chat, InaccessibleMessage
+
+    from app.bot.handlers import feedback as handler
+    from app.core.config import settings
+
+    monkeypatch.setattr(settings, "ADMIN_IDS_STR", "42")
+
+    async def scenario(maker):
+        async with maker() as session:
+            item = _rated_news(session, level=3)
+            await session.commit()
+            news_id = item.id
+        cb = _Callback(f"fbd:1:{news_id}", user_id=42)
+        cb.message = InaccessibleMessage(chat=Chat(id=-100, type="channel"), message_id=5)
+        await handler.cb_digest_feedback(cb)
+        return cb
+
+    cb = run_with_db(scenario)
+    rows = _rows(feedback.FEEDBACK_DIR)
+    assert len(rows) == 1 and rows[0]["important"] is True, "оценка обязана записаться"
+    assert cb.answers, "нажатие осталось без ответа"
