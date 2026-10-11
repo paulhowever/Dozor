@@ -255,8 +255,13 @@ def _no_writes_to_real_data(tmp_path, monkeypatch):
     портит и все замеры после неё.
 
     Каталоги разные у каждого теста, поэтому подмена ничего не склеивает.
+
+    Пульс сюда попал позже остальных: tests/test_source_health.py через
+    run_parser зовёт heartbeat.polled(), и каждый прогон создавал
+    data/alive.json в каталоге репозитория. Полнота списка проверяется
+    test_suite_never_writes_owner_data.
     """
-    from app.services import corpus, daily_review, feedback
+    from app.services import corpus, daily_review, feedback, heartbeat
 
     sandbox = tmp_path / "data-guard"
     sandbox.mkdir(exist_ok=True)
@@ -264,3 +269,4 @@ def _no_writes_to_real_data(tmp_path, monkeypatch):
     monkeypatch.setattr(daily_review, "REVIEW_PATH", sandbox / "daily-review.jsonl",
                         raising=False)
     monkeypatch.setattr(corpus, "CORPUS_DIR", str(sandbox), raising=False)
+    monkeypatch.setattr(heartbeat, "PATH", sandbox / "alive.json", raising=False)

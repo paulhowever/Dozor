@@ -14,6 +14,7 @@
 import json
 import os
 import time
+from pathlib import Path
 
 from app.services import heartbeat
 
@@ -301,3 +302,49 @@ def test_two_writes_never_share_one_temporary_file(tmp_path, monkeypatch):
     assert used[0] != used[1], (
         f"обе записи шли через один временный файл {used[0]} — "
         "параллельные отметки затрут друг друга")
+
+
+# ---------- ограда набора ----------
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _writing_paths():
+    """
+    Всё, куда приложение пишет файлы, — так, как это видит тест ПОСЛЕ ограды.
+
+    Список явный: путь, которого здесь нет, не проверяется. Новый модуль,
+    пишущий в data/, обязан появиться и тут, и в `_no_writes_to_real_data`.
+    """
+    from app.services import corpus, daily_review, feedback
+
+    return {
+        "heartbeat.PATH": heartbeat.PATH,
+        "corpus.CORPUS_DIR": corpus.CORPUS_DIR,
+        "feedback.FEEDBACK_DIR": feedback.FEEDBACK_DIR,
+        "daily_review.REVIEW_PATH": daily_review.REVIEW_PATH,
+    }
+
+
+def test_suite_never_writes_owner_data():
+    """
+    Ни один пишущий путь не смотрит в data/ репозитория.
+
+    Ограда в конфтесте уводила в песочницу корпус, кнопочные оценки и итоги
+    дня, но не пульс: tests/test_source_health.py через run_parser зовёт
+    heartbeat.polled(), и каждый прогон набора создавал data/alive.json в
+    каталоге репозитория. Тот же класс, что строка теста в корпусе владельца,
+    и пропущен он тем же способом: путь появился в коде, а в ограде — нет.
+
+    Относительные пути считаются от корня репозитория: набор запускается
+    оттуда (`_run_from_repo_root`).
+    """
+    owner = (REPO_ROOT / "data").resolve()
+    leaking = {}
+    for name, raw in _writing_paths().items():
+        path = Path(raw)
+        if not path.is_absolute():
+            path = REPO_ROOT / path
+        if path.resolve().is_relative_to(owner):
+            leaking[name] = str(path)
+    assert not leaking, f"тесты пишут в data/ репозитория: {leaking}"
