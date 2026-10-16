@@ -54,6 +54,29 @@ class NewsItem(Base):
     in_digest: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
+class RivalNews(Base):
+    """
+    Кадровый факт у соперника по РПЛ — для блока «У соперников» в дайджесте (P-44).
+
+    Отдельная таблица, а не флаг на NewsItem. В news_items лежат новости о
+    «Зените», и всё, что их читает, — счётчики «Найдено о Зените», слепая
+    разметка, подписки, чистка нерелевантного, повтор алертов — увидело бы
+    чужие новости и начало бы врать. Здесь же нет ни важности, ни долга по
+    алерту: соперники идут только в дайджест.
+    """
+
+    __tablename__ = "rival_news"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    url: Mapped[str] = mapped_column(String, unique=True, index=True)
+    source: Mapped[str] = mapped_column(String)
+    title: Mapped[str] = mapped_column(String)
+    dt_pub_utc: Mapped[float] = mapped_column(Float)
+    dt_detect_utc: Mapped[float] = mapped_column(Float, default=time.time, index=True)
+    # Ушло в выпуск — или списано: вышло из окна, так и не попав ни в один.
+    in_digest: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+
+
 class DigestHistory(Base):
     __tablename__ = "digest_history"
 

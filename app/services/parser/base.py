@@ -11,9 +11,9 @@ from typing import List, Tuple
 from sqlalchemy import func, select
 
 from app.core.config import settings
-from app.core.database import NewsItem, async_session
+from app.core.database import NewsItem, RivalNews, async_session
 from app.core.utils import normalize_url
-from app.services import corpus, heartbeat, importance, relevance
+from app.services import corpus, heartbeat, importance, relevance, rivals
 from app.services.alerts import alert_service
 
 # Разобранные даты по адресу: {url: datetime | None}. None значит «страница
@@ -301,6 +301,7 @@ class BaseParser(ABC):
         skipped_irrelevant = 0
         skipped_duplicate = 0
         skipped_old = 0
+        saved_rivals = 0
 
         # Alerts are queued and sent only after a successful commit: sending first
         # would spam the channel again on the next poll if the commit failed.
@@ -341,6 +342,25 @@ class BaseParser(ABC):
                 # Check Zenit relevance
                 if not relevance.is_zenit_relevant(title):
                     skipped_irrelevant += 1
+                    # Кадровый факт у соперника по РПЛ — не про «Зенит», но
+                    # нужен дайджесту (P-44). В свою таблицу, а не в news_items:
+                    # счётчики, разметка и подписки читают только новости о
+                    # «Зените». Алерта нет и долга нет — только дайджест.
+                    if normalized_link not in seen_in_batch and rivals.is_fact(title):
+                        known = await session.execute(
+                            select(RivalNews.id).where(RivalNews.url == normalized_link)
+                        )
+                        if known.first() is None:
+                            session.add(
+                                RivalNews(
+                                    url=normalized_link,
+                                    source=source,
+                                    title=title,
+                                    dt_pub_utc=dt.timestamp(),
+                                )
+                            )
+                            seen_in_batch.add(normalized_link)
+                            saved_rivals += 1
                     continue
 
                 # Already queued earlier in this same batch
@@ -412,6 +432,8 @@ class BaseParser(ABC):
 
         await self._dispatch_alerts(source, pending_alerts)
         self._log_batch(source, saved_count, skipped_old, skipped_irrelevant, skipped_duplicate)
+        if saved_rivals:
+            self.log.info(f"Parser {source}: {saved_rivals} rival fact(s) saved for the digest")
 
     async def _cold_start(self, source: str) -> bool:
         """

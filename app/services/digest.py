@@ -17,7 +17,7 @@ from app.core.config import settings
 from app.core.constants import clip_title, escape_attr, escape_html, get_source_emoji
 from app.core.database import DigestHistory, NewsItem, async_session
 from app.core.loader import bot
-from app.services import dedup, importance, relevance
+from app.services import dedup, importance, relevance, rivals
 
 
 class DigestOutcome(str, Enum):
@@ -310,6 +310,25 @@ class DigestService:
             rendered.append((text, items, keyboard))
         return rendered, deferred
 
+    def _attach_rivals(self, parts, rival_lines):
+        """
+        Дописать блок «У соперников» в последнюю часть, перед итоговой строкой.
+
+        Возвращает (части, номер части с блоком или None). Не влезает в лимит
+        Telegram — блок не едет и ждёт следующего выпуска: ронять из-за него
+        выпуск о «Зените» нельзя.
+        """
+        if not parts or not rival_lines:
+            return parts, None
+        text, items, keyboard = parts[-1]
+        lines = text.split("\n")
+        tail_at = next((i for i, line in enumerate(lines) if line.startswith("📊")), len(lines))
+        merged = "\n".join(lines[:tail_at] + rival_lines + [""] + lines[tail_at:])
+        if len(merged) > self.TELEGRAM_LIMIT:
+            self.log.info("Rival block did not fit into the last digest part; deferred")
+            return parts, None
+        return parts[:-1] + [(merged, items, keyboard)], len(parts) - 1
+
     def _still_accumulating(self, items) -> bool:
         """
         Рано ли слать: новостей меньше порога и самая старая ждёт недолго.
@@ -369,6 +388,8 @@ class DigestService:
             result = await session.execute(
                 update(NewsItem).where(*stale_outside_window()).values(in_digest=True)
             )
+            # Соперники (P-44) списываются тем же правилом и в той же транзакции.
+            await rivals.retire_stale(session)
             await session.commit()
         retired = result.rowcount or 0
         if retired:
@@ -429,7 +450,18 @@ class DigestService:
 
                 scored_items, duplicates = await dedup.collapse(scored_items, session)
 
+                # Блок «У соперников» (P-44) едет в этом же выпуске, если есть
+                # что слать о «Зените»: сам по себе выпуска он не создаёт.
+                rival_rows = await rivals.pending(session)
+                rival_lines, rival_cover = (
+                    rivals.block(rival_rows, dedup.build_idf(await dedup.recent_titles(session)))
+                    if rival_rows
+                    else ([], [])
+                )
+
                 parts, deferred = self._build_parts(scored_items, duplicates)
+                parts, rival_part = self._attach_rivals(parts, rival_lines)
+                rivals_sent = []
                 if deferred:
                     self.log.info(
                         f"{len(deferred)} items did not fit into {settings.MAX_DIGEST_PARTS} "
@@ -461,6 +493,8 @@ class DigestService:
                         )
                         break
                     sent_items += part_items
+                    if n - 1 == rival_part:
+                        rivals_sent = rival_cover
 
                 if not sent_items:
                     # Ничего не помечено, следующий запуск повторит эти новости.
@@ -475,6 +509,9 @@ class DigestService:
                     if head_id in sent_ids
                     for other in group
                 ]
+                # Соперники помечаются по той же правке: ушла их часть — и только.
+                for row in rivals_sent:
+                    row.in_digest = True
                 for item in sent_items + collapsed:
                     item.in_digest = True
 
