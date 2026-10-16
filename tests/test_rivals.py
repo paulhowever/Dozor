@@ -100,7 +100,9 @@ def test_a_rival_fact_is_saved_aside_and_never_alerted(run_with_db, monkeypatch)
 
     async def scenario(maker):
         parser = _Parser()
-        await parser.save_items("Sovsport", [_item("https://a.test/seed", "Зенит провёл тренировку")])
+        await parser.save_items(
+            "Sovsport", [_item("https://a.test/seed", "Зенит провёл тренировку")]
+        )
         await parser.save_items("Sovsport", [_item("https://a.test/r1", FACTS[0])])
         # Повтор соперника в одной пачке с новостью о «Зените»: дубль адреса в
         # rival_news уронил бы коммит, и новость о «Зените» пропала бы вместе с ним.
