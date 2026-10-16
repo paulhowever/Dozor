@@ -294,7 +294,7 @@ def test_one_news_item_counts_once_even_if_labelled_twice(monkeypatch, tmp_path)
     feedback_service.record("Championat", "https://a.test/1", "Зенит подписал контракт", False, 42, origin="alert")
     feedback_service.record("Championat", "https://a.test/2", "Зенит провёл тренировку", False, 42, origin="alert")
 
-    rows = [_json.loads(l) for l in
+    rows = [_json.loads(row) for row in
             (tmp_path / f"feedback-{__import__('datetime').datetime.now(__import__('datetime').timezone.utc):%Y-%m-%d}.jsonl").read_text(encoding="utf-8").splitlines()]
     assert len(rows) == 3, "журнал остаётся дописываемым — видно, как владелец передумал"
 

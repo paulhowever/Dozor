@@ -1,4 +1,3 @@
-import logging
 """
 Common RSS parser.
 
@@ -11,10 +10,12 @@ fails on hosts behind a TLS-inspecting proxy. Parsing a string is pure CPU, so
 it goes to a thread only to keep the event loop free.
 """
 import asyncio
+import logging
+import re
+from datetime import datetime, timezone
+
 import feedparser
 import httpx
-from datetime import datetime, timezone
-import re
 
 from app.services.parser.base import BaseParser
 

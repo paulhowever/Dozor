@@ -18,11 +18,10 @@ Near-duplicate detection across sources.
 Эмбеддинги для этого не нужны: редкие слова (имена, клубы) и так несут почти
 весь сигнал, а torch ради этого тянуть в бот несоразмерно.
 """
+import logging
 import math
 from collections import Counter
 from typing import NamedTuple
-
-import logging
 
 from sqlalchemy import select
 

@@ -15,7 +15,7 @@ from aiogram import F, Router
 from aiogram.types import CallbackQuery
 from sqlalchemy import select
 
-from app.core.database import async_session, NewsItem, Subscriber
+from app.core.database import NewsItem, Subscriber, async_session
 from app.services import rewrite, subscriptions
 from app.services.delivery import POST_PREFIX
 

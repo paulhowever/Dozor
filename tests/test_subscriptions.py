@@ -9,7 +9,8 @@ import time
 
 from sqlalchemy import select
 
-from app.core.database import NewsItem, Subscriber
+from app.core.database import Delivery, NewsItem, Subscriber
+from app.services import delivery as delivery_module
 from app.services import subscriptions
 
 HOUR = 3600
@@ -131,6 +132,7 @@ def test_the_table_appears_on_an_existing_database(tmp_path):
     con.close()
 
     from sqlalchemy.ext.asyncio import create_async_engine
+
     from app.core.database import Base
 
     async def migrate():
@@ -169,8 +171,6 @@ def test_subscriptions_are_off_until_switched_on():
 #     break на первой неудаче верен (адресат один, неудача означает сеть),
 #     здесь первая неудача — это, скорее всего, один заблокировавший бота.
 
-from app.core.database import Delivery
-from app.services import delivery as delivery_module
 
 
 class _Recorder:
@@ -292,6 +292,7 @@ def test_one_blocked_subscriber_does_not_stop_the_rest(run_with_db, monkeypatch)
     и остановка рассылки наказала бы всех остальных.
     """
     from aiogram.exceptions import TelegramForbiddenError
+
     from app.core.config import settings as cfg
     monkeypatch.setattr(cfg, "ENABLE_SUBSCRIPTIONS", True)
     bot = _Recorder(fail_for=[1001],
@@ -315,6 +316,7 @@ def test_one_blocked_subscriber_does_not_stop_the_rest(run_with_db, monkeypatch)
 def test_a_block_marks_the_subscriber_but_keeps_him_paid(run_with_db, monkeypatch):
     """403 — это «не доставляемо», а не «не оплачено». Деньги не трогаем."""
     from aiogram.exceptions import TelegramForbiddenError
+
     from app.core.config import settings as cfg
     monkeypatch.setattr(cfg, "ENABLE_SUBSCRIPTIONS", True)
     bot = _Recorder(fail_for=[1001],
@@ -1137,6 +1139,7 @@ def test_a_suppressed_duplicate_is_not_reconsidered(run_with_db, monkeypatch, ca
     дублей этого прогона, а в логе осталась бы ошибка вместо работы.
     """
     import logging
+
     from app.core.config import settings as cfg
     monkeypatch.setattr(cfg, "ENABLE_SUBSCRIPTIONS", True)
     bot = _Recorder()
@@ -1246,6 +1249,7 @@ def test_a_previously_failed_pair_can_still_be_marked_duplicate(run_with_db, mon
     подписчиков, и каждый прогон писал ошибку в лог.
     """
     import logging
+
     from app.core.config import settings as cfg
     monkeypatch.setattr(cfg, "ENABLE_SUBSCRIPTIONS", True)
 

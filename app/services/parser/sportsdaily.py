@@ -1,11 +1,13 @@
 import logging
 import re
-import httpx
 from datetime import datetime, timezone
+
+import httpx
 from selectolax.parser import HTMLParser
+
 from app.core.config import settings
-from app.services.parser.base import BaseParser
 from app.services.parser import dates
+from app.services.parser.base import BaseParser
 
 
 class SportsdailyParser(BaseParser):

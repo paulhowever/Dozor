@@ -1,10 +1,12 @@
-from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker, AsyncAttrs
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
-from sqlalchemy import String, Float, Integer, Boolean, UniqueConstraint, text
-from pathlib import Path
 import time
+from pathlib import Path
+
+from sqlalchemy import Boolean, Float, Integer, String, UniqueConstraint, text
+from sqlalchemy.ext.asyncio import AsyncAttrs, async_sessionmaker, create_async_engine
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from app.core.config import settings
+
 
 class Base(AsyncAttrs, DeclarativeBase):
     pass

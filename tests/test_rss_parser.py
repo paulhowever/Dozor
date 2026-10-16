@@ -3,9 +3,8 @@
 
 Через RssParser ходят четыре источника, поэтому ошибка здесь ломает сразу все.
 """
-from datetime import datetime, timezone
-
 import logging
+from datetime import datetime, timezone
 
 import pytest
 
@@ -104,6 +103,7 @@ def test_an_empty_feed_without_a_parse_error_does_not_crash_the_handler(monkeypa
     в двух HTML-парсерах.
     """
     import asyncio
+
     import feedparser
     import httpx
 
@@ -167,6 +167,7 @@ def test_a_single_network_blip_is_a_warning_not_an_error(monkeypatch, caplog):
     это не бесплатно.
     """
     import asyncio
+
     import httpx
 
     from app.services.parser import rss_base
@@ -191,6 +192,7 @@ def test_a_source_that_keeps_failing_becomes_an_error(monkeypatch, caplog):
     три дня, а по-настоящему отвалившийся источник кричит через три минуты.
     """
     import asyncio
+
     import httpx
 
     from app.services.parser import rss_base
@@ -240,6 +242,7 @@ def test_a_success_forgets_the_streak(monkeypatch, caplog):
     поднял бы ERROR — тревога, которой никто не поверит.
     """
     import asyncio
+
     import feedparser
     import httpx
 

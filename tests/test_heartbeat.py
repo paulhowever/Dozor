@@ -112,6 +112,7 @@ def test_the_heartbeat_reports_its_own_age(tmp_path, monkeypatch):
 def test_a_successful_save_marks_the_disk_writable(run_with_db, tmp_path, monkeypatch):
     """Удачный коммит ставит отметку о записи."""
     from datetime import datetime, timezone
+
     from app.services.parser import base as base_module
 
     monkeypatch.setattr(heartbeat, "PATH", tmp_path / "alive.json")
@@ -141,6 +142,7 @@ def test_a_failed_commit_leaves_the_disk_mark_alone(run_with_db, tmp_path, monke
     ровно в тот момент, когда он сломан, — и авария снова станет невидимой.
     """
     from datetime import datetime, timezone
+
     from app.services.parser import base as base_module
 
     monkeypatch.setattr(heartbeat, "PATH", tmp_path / "alive.json")
@@ -247,6 +249,7 @@ def test_an_empty_commit_is_not_proof_that_the_disk_works(run_with_db, tmp_path,
     которого вторая отметка и заводилась, — оставался невидимым.
     """
     from datetime import datetime, timezone
+
     from app.core.config import settings
     from app.services.parser import base as base_module
 

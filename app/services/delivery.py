@@ -24,7 +24,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from sqlalchemy import or_, select
 
 from app.core.config import settings
-from app.core.database import async_session, Delivery, NewsItem, Subscriber
+from app.core.database import Delivery, NewsItem, Subscriber, async_session
 from app.core.loader import bot
 from app.services import dedup, subscriptions
 from app.services.alerts import AlertService

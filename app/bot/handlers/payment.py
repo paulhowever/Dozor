@@ -22,16 +22,22 @@ import time
 
 from aiogram import F, Router
 from aiogram.filters import Command
-from aiogram.types import (CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup,
-                           LabeledPrice, Message, PreCheckoutQuery)
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    LabeledPrice,
+    Message,
+    PreCheckoutQuery,
+)
+from sqlalchemy import select
 
+from app.bot.handlers.admin import is_admin
 from app.core.config import settings
 from app.core.constants import IMPORTANCE_SCALE
-from app.core.database import async_session, Subscriber
+from app.core.database import Subscriber, async_session
 from app.core.loader import bot
-from app.bot.handlers.admin import is_admin
 from app.services import payments, subscriptions
-from sqlalchemy import select
 
 log = logging.getLogger("Payment")
 router = Router()

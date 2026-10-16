@@ -115,7 +115,8 @@ def test_the_morning_digest_reports_only_when_it_finished(
     утреннем выпуске в проекте нет вовсе.
     """
     from app.core.config import settings as cfg
-    from app.services import digest as digest_module, scheduler as sched
+    from app.services import digest as digest_module
+    from app.services import scheduler as sched
 
     monkeypatch.setattr(cfg, "PING_DIGEST_URL", "https://ping.test/digest")
     _quiet_scheduler(getattr(digest_module.DigestOutcome, outcome))

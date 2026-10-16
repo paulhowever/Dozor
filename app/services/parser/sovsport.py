@@ -1,12 +1,14 @@
 import json
 import logging
-import httpx
-from urllib.parse import urlparse
 from datetime import datetime
+from urllib.parse import urlparse
+
+import httpx
 from selectolax.parser import HTMLParser
+
 from app.core.config import settings
-from app.services.parser.base import BaseParser
 from app.services.parser import dates
+from app.services.parser.base import BaseParser
 
 # Типы schema.org, у которых datePublished относится к самой статье.
 ARTICLE_TYPES = frozenset({"NewsArticle", "Article", "BlogPosting",

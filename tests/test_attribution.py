@@ -68,9 +68,11 @@ def test_an_absent_author_is_empty_not_none():
 def test_the_author_is_stored_with_the_news(run_with_db, monkeypatch):
     """Имя автора сохраняется вместе с новостью — иначе указывать нечего."""
     from datetime import datetime, timezone
+
+    from sqlalchemy import select
+
     from app.core.config import settings
     from app.core.database import NewsItem
-    from sqlalchemy import select
 
     monkeypatch.setattr(settings, "ENABLE_INSTANT_ALERTS", False)
 
@@ -98,9 +100,11 @@ def test_news_without_an_author_still_saves(run_with_db, monkeypatch):
     потерять эти новости целиком.
     """
     from datetime import datetime, timezone
+
+    from sqlalchemy import select
+
     from app.core.config import settings
     from app.core.database import NewsItem
-    from sqlalchemy import select
 
     monkeypatch.setattr(settings, "ENABLE_INSTANT_ALERTS", False)
 

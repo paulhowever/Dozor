@@ -490,7 +490,7 @@ def test_the_panel_and_the_digest_see_the_same_queue(run_with_db, monkeypatch):
         return panel_text, by_button, len(picked)
 
     panel_text, by_button, by_digest = run_with_db(scenario)
-    line = [l for l in panel_text.split("\n") if "Ждут отправки" in l]
+    line = [row for row in panel_text.split("\n") if "Ждут отправки" in row]
     assert line, f"в панели нет строки очереди: {panel_text}"
     by_panel = int(line[0].split(":")[-1].strip())
 

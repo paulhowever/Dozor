@@ -4,12 +4,13 @@ import os
 import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+
+from app.bot.handlers import admin, daily_review, feedback, label, start
 from app.core import instance_lock
 from app.core.config import settings
+from app.core.database import engine, init_db
 from app.core.loader import bot, dp
-from app.core.database import init_db, engine
-from app.services.scheduler import setup_scheduler, scheduler, wait_for_polls
-from app.bot.handlers import admin, daily_review, feedback, label, start
+from app.services.scheduler import scheduler, setup_scheduler, wait_for_polls
 
 
 def setup_logging():

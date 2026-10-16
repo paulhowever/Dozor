@@ -165,8 +165,8 @@ def test_the_payment_router_is_registered():
     Telegram шлёт подтверждение, а его никто не принимает. Деньги списаны,
     доступа нет, и в логе пусто.
     """
-    from app.core.config import settings as cfg
     import app.main as main_module
+    from app.core.config import settings as cfg
 
     registered = []
 
@@ -519,8 +519,8 @@ def test_every_router_is_registered():
     import pkgutil
 
     import app.bot.handlers as handlers_package
-    from app.core.config import settings as cfg
     import app.main as main_module
+    from app.core.config import settings as cfg
 
     registered = []
 
@@ -630,8 +630,8 @@ def test_startup_shouts_about_broken_tariffs(caplog):
     """
     import logging
 
-    from app.core.config import settings as cfg
     import app.main as main_module
+    from app.core.config import settings as cfg
 
     before = cfg.ENABLE_SUBSCRIPTIONS
     cfg.ENABLE_SUBSCRIPTIONS = True
@@ -654,8 +654,8 @@ def test_startup_says_nothing_while_the_switch_is_off(caplog):
     """
     import logging
 
-    from app.core.config import settings as cfg
     import app.main as main_module
+    from app.core.config import settings as cfg
 
     before = cfg.ENABLE_SUBSCRIPTIONS
     cfg.ENABLE_SUBSCRIPTIONS = False
@@ -680,8 +680,8 @@ def test_the_startup_check_is_actually_wired_in(caplog, monkeypatch):
     """
     import logging
 
-    from app.core.config import settings as cfg
     import app.main as main_module
+    from app.core.config import settings as cfg
 
     async def _noop():
         pass

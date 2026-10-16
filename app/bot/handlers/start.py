@@ -1,6 +1,6 @@
 from aiogram import Router
-from aiogram.types import Message
 from aiogram.filters import CommandStart
+from aiogram.types import Message
 
 from app.core.config import settings
 from app.core.constants import SOURCE_SWITCHES

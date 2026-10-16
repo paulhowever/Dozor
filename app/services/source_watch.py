@@ -34,6 +34,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from app.core.config import settings
+
 # По имени, а не через модуль: конфтест подменяет `bot` во всех модулях
 # приложения падающим двойником, и тест без своего двойника не уйдёт в сеть.
 from app.core.loader import bot

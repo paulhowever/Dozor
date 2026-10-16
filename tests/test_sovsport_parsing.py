@@ -158,6 +158,7 @@ def test_a_broken_selector_is_reported(parser, caplog, monkeypatch):
     В этом же файле такой счётчик уже есть для дат; здесь он для заголовка.
     """
     import logging
+
     import app.services.parser.sovsport as mod
 
     html = """
@@ -329,6 +330,7 @@ def test_a_failed_article_page_is_not_read_as_missing_date(parser, monkeypatch):
     пробует снова следующим опросом.
     """
     import asyncio
+
     import httpx
     import pytest as _pytest
 
@@ -357,6 +359,7 @@ def test_an_undated_card_leaves_poll_with_no_date(parser, monkeypatch):
     новостью.
     """
     import asyncio
+
     import httpx
 
     listing = """
@@ -404,6 +407,7 @@ def test_one_dead_listing_does_not_take_the_other_down(parser, monkeypatch):
     проверяется вызовом, а не чтением списка URLS.
     """
     import asyncio
+
     import httpx
 
     good = """

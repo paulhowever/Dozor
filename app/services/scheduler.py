@@ -1,21 +1,22 @@
-from apscheduler.schedulers.asyncio import AsyncIOScheduler
-from apscheduler.triggers.cron import CronTrigger
 import asyncio
+import logging
 from collections import Counter
 from datetime import datetime
 from zoneinfo import ZoneInfo
+
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.triggers.cron import CronTrigger
+
 from app.core.config import settings
+from app.services import daily_review, delivery, heartbeat, payments, ping, source_watch
+from app.services.alerts import alert_service
+from app.services.digest import DigestOutcome, DigestService
 from app.services.parser.championat import ChampionatParser
+from app.services.parser.sovsport import SovsportParser
+from app.services.parser.sport24 import Sport24Parser
 from app.services.parser.sportexpress import SportExpressParser
 from app.services.parser.sportsdaily import SportsdailyParser
-from app.services.parser.sovsport import SovsportParser
 from app.services.parser.sportsru import SportsRuParser
-from app.services.parser.sport24 import Sport24Parser
-from app.services.alerts import alert_service
-from app.services import daily_review
-from app.services import delivery, heartbeat, payments, ping, source_watch
-from app.services.digest import DigestOutcome, DigestService
-import logging
 
 # coalesce: если бот стоял, не догонять пропущенные запуски пачкой — хватит
 #   одного, новости всё равно берутся из свежей выдачи источника.

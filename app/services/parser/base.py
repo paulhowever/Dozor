@@ -4,15 +4,15 @@ Uses RelevanceService for Zenit filtering.
 """
 import logging
 from abc import ABC, abstractmethod
+from datetime import datetime, timedelta, timezone
 from typing import List, Tuple
-from datetime import datetime, timezone, timedelta
-from sqlalchemy import select, func
-from app.core.database import async_session, NewsItem
+
+from sqlalchemy import func, select
+
 from app.core.config import settings
+from app.core.database import NewsItem, async_session
 from app.core.utils import normalize_url
-from app.services import relevance
-from app.services import importance
-from app.services import corpus, heartbeat
+from app.services import corpus, heartbeat, importance, relevance
 from app.services.alerts import alert_service
 
 # Разобранные даты по адресу: {url: datetime | None}. None значит «страница

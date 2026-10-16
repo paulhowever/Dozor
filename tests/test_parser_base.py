@@ -94,8 +94,9 @@ def test_dedupe_does_not_normalize(parser):
 # Контракт: парсер, который не умеет доставать дату, возвращает None из
 # fetch_publication_date, и всё работает как раньше.
 
-from app.core.database import NewsItem  # noqa: E402
 from sqlalchemy import select  # noqa: E402
+
+from app.core.database import NewsItem  # noqa: E402
 
 HOUR = 3600
 
@@ -267,6 +268,7 @@ def test_a_source_failure_is_logged_and_does_not_escape_poll():
     класс, про который правило «починил класс — проверь все экземпляры».
     """
     import asyncio
+
     import httpx
     import pytest as _pytest
 

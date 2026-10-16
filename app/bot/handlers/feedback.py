@@ -14,8 +14,8 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup
 from sqlalchemy import select
 
 from app.bot.handlers.admin import deny_if_not_admin
-from app.core.database import async_session, NewsItem
 from app.core.constants import escape_attr
+from app.core.database import NewsItem, async_session
 from app.services import feedback
 
 log = logging.getLogger("FeedbackHandler")

@@ -1,8 +1,8 @@
 import os
-
-from pydantic_settings import BaseSettings, SettingsConfigDict
-from pydantic import Field
 from typing import ClassVar, List
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Какой файл настроек читать. По умолчанию боевой — переменная нужна затем,
 # чтобы поднять ВТОРОЙ экземпляр рядом с работающим:

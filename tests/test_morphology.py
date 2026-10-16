@@ -11,7 +11,6 @@ import pytest
 
 from app.services import relevance
 
-
 # ---------- лемматизация ----------
 
 def test_lemmatize_normalizes_inflections():

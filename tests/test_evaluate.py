@@ -7,8 +7,10 @@
 import importlib.util
 import pathlib
 import sys
+
 from app.core.config import settings
 from app.services import importance, relevance
+
 REPO = pathlib.Path(__file__).resolve().parent.parent
 def _load_script():
     spec = importlib.util.spec_from_file_location("evaluate", REPO / "scripts" / "evaluate.py")

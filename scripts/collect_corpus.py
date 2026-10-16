@@ -25,12 +25,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("BOT_TOKEN", "123456789:AAEcollectCorpusPlaceholderTokenXXX")
 os.environ.setdefault("TELEGRAM_CHANNEL", "@placeholder")
 
-from app.services.parser.championat import ChampionatParser          # noqa: E402
-from app.services.parser.sportexpress import SportExpressParser      # noqa: E402
-from app.services.parser.sportsru import SportsRuParser              # noqa: E402
-from app.services.parser.sport24 import Sport24Parser                # noqa: E402
-from app.services.parser.sportsdaily import SportsdailyParser        # noqa: E402
-from app.services.parser.sovsport import SovsportParser              # noqa: E402
+from app.services.parser.championat import ChampionatParser  # noqa: E402
+from app.services.parser.sovsport import SovsportParser  # noqa: E402
+from app.services.parser.sport24 import Sport24Parser  # noqa: E402
+from app.services.parser.sportexpress import SportExpressParser  # noqa: E402
+from app.services.parser.sportsdaily import SportsdailyParser  # noqa: E402
+from app.services.parser.sportsru import SportsRuParser  # noqa: E402
 
 SOURCES = [
     ("Championat", ChampionatParser),

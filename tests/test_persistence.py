@@ -7,20 +7,18 @@
 отправки и пропадали навсегда. Тесты гоняются на временной базе; сеть и
 Telegram подменены заглушками.
 """
-import logging
 import asyncio
+import logging
 from datetime import datetime, timedelta, timezone
 
 import pytest
-
-from app.core.config import settings
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from app.core.database import Base, NewsItem, DigestHistory
+from app.core.config import settings
+from app.core.database import Base, DigestHistory, NewsItem
 from app.services import alerts as alerts_module
-from app.services import dedup
-from app.services import maintenance
+from app.services import dedup, maintenance
 from app.services import digest as digest_module
 from app.services.parser import base as base_module
 from app.services.parser.base import BaseParser
@@ -791,6 +789,7 @@ def test_panel_renders_times_in_the_configured_timezone(run_with_db, monkeypatch
     дайджеста, не трогая грепаемые строки, и она оставалась зелёной.
     """
     import pytz
+
     from app.bot.handlers import admin as admin_module
 
     # 10 сентября 2026, 23:30 UTC = 11 сентября 02:30 по Москве. Момент выбран
@@ -1219,6 +1218,7 @@ def test_migration_adds_the_column_to_an_existing_database(tmp_path):
     посреди работы, а не при старте.
     """
     import sqlite3
+
     from app.core import database as db_module
 
     db_path = tmp_path / "old.db"
@@ -1269,7 +1269,7 @@ def test_a_debt_is_cleared_per_item_not_per_batch(run_with_db, monkeypatch):
             async with self.maker() as session:
                 closed = (await session.execute(
                     select(NewsItem).where(NewsItem.is_strict == True,  # noqa: E712
-                                           NewsItem.alert_pending == False))).scalars().all()
+                                           NewsItem.alert_pending == False))).scalars().all()  # noqa: E712
             seen.append(len(closed))
             self.sent.append(url)
             return True
@@ -2441,6 +2441,7 @@ def test_the_level_column_is_added_to_an_existing_database(tmp_path):
     con.close()
 
     from sqlalchemy.ext.asyncio import create_async_engine
+
     from app.core.database import _add_missing_columns
 
     async def migrate():
@@ -2480,6 +2481,7 @@ def test_every_model_column_reaches_an_existing_database(tmp_path):
     import sqlite3
 
     from sqlalchemy.ext.asyncio import create_async_engine
+
     from app.core.database import Base, _add_missing_columns
 
     db = tmp_path / "old.db"
@@ -2545,7 +2547,7 @@ def test_the_window_predicates_are_exact_complements(run_with_db):
     """
     import time as _time
 
-    from app.services.digest import pending_in_window, stale_outside_window, WINDOW_HOURS
+    from app.services.digest import WINDOW_HOURS, pending_in_window, stale_outside_window
 
     now = _time.time()
     edge = now - WINDOW_HOURS * 3600

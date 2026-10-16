@@ -39,8 +39,8 @@ def _reset_parser_state():
     повторять сообщение каждый цикл. Между тестами их надо обнулять, иначе
     результат зависит от порядка запуска.
     """
-    from app.services.parser.sportsdaily import SportsdailyParser
     from app.services.parser.sovsport import SovsportParser
+    from app.services.parser.sportsdaily import SportsdailyParser
 
     for cls in (SportsdailyParser, SovsportParser):
         cls._last_undated = None

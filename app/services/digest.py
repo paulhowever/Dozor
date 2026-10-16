@@ -2,22 +2,22 @@
 Digest Service - Generates and sends periodic news digests.
 Uses RelevanceService for relevance checks and scoring.
 """
-import logging
 import asyncio
+import logging
 import time
-import pytz
-from enum import Enum
 from datetime import datetime
-from sqlalchemy import select, update
-from app.core.database import async_session, NewsItem, DigestHistory
-from app.core.config import settings
-from app.core.loader import bot
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from enum import Enum
 
+import pytz
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from sqlalchemy import select, update
+
+from app.core.config import settings
 from app.core.constants import clip_title, escape_attr, escape_html, get_source_emoji
-from app.services import relevance
-from app.services import dedup
-from app.services import importance
+from app.core.database import DigestHistory, NewsItem, async_session
+from app.core.loader import bot
+from app.services import dedup, importance, relevance
+
 
 class DigestOutcome(str, Enum):
     """
@@ -288,7 +288,7 @@ class DigestService:
                 tail.append(f"➕ Ещё {len(deferred)} — в следующем выпуске")
             tail.append("#Digest #Zenit")
 
-            text = "\n".join(head + [l for l, _ in part] + tail)
+            text = "\n".join(head + [line for line, _ in part] + tail)
             if len(text) > self.TELEGRAM_LIMIT:
                 # Досюда доходить не должно — бюджет и потолок блока считаются
                 # заранее. Но отправка длинного сообщения падает, ничего не

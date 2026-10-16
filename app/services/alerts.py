@@ -12,8 +12,13 @@ from sqlalchemy import select, update
 
 from app.core.config import settings
 from app.core.constants import (
-    clip_title, escape_attr, escape_html, get_source_emoji,
-    importance_emoji, importance_label)
+    clip_title,
+    escape_attr,
+    escape_html,
+    get_source_emoji,
+    importance_emoji,
+    importance_label,
+)
 from app.core.database import NewsItem, async_session
 from app.core.loader import bot
 from app.services import importance

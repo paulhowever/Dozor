@@ -1,19 +1,21 @@
-from aiogram import Router, F
-from aiogram.types import Message, InlineKeyboardMarkup, InlineKeyboardButton, CallbackQuery
-from aiogram.filters import Command
-from app.core.config import settings
-from app.core.constants import SOURCE_SWITCHES, get_source_emoji
-from app.core.utils import human_ago
-from app.services.digest import DigestService, DigestOutcome, stale_outside_window
-from app.services import daily_review, feedback, maintenance, relevance, survey
-from app.services.importance import MIN_EXAMPLES, MIN_POSITIVES
-from app.services.scheduler import scheduler, sick_sources
-from app.core.database import async_session, NewsItem, DigestHistory
-from sqlalchemy import select, func
 import logging
 import time
-import pytz
 from datetime import datetime
+
+import pytz
+from aiogram import F, Router
+from aiogram.filters import Command
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from sqlalchemy import func, select
+
+from app.core.config import settings
+from app.core.constants import SOURCE_SWITCHES, get_source_emoji
+from app.core.database import DigestHistory, NewsItem, async_session
+from app.core.utils import human_ago
+from app.services import daily_review, feedback, maintenance, relevance, survey
+from app.services.digest import DigestOutcome, DigestService, stale_outside_window
+from app.services.importance import MIN_EXAMPLES, MIN_POSITIVES
+from app.services.scheduler import scheduler, sick_sources
 
 # Часовой пояс канала. Всё, что панель показывает человеку, считается в нём:
 # на сервере часы хоста почти наверняка в UTC.

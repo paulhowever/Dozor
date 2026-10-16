@@ -21,7 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("BOT_TOKEN", "123456789:AAEevaluatePlaceholderTokenXXXXXXX")
 os.environ.setdefault("TELEGRAM_CHANNEL", "@placeholder")
 
-from app.services import corpus, relevance, importance  # noqa: E402
+from app.services import corpus, importance, relevance  # noqa: E402
 from app.services.survey import ORIGIN as BLIND_ORIGIN  # noqa: E402
 
 
