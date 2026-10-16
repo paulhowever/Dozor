@@ -8,6 +8,7 @@
 
 Токены в тестах выдуманные: значение имеет только номер бота до двоеточия.
 """
+
 from scripts import check_env
 
 PROD = f"{check_env.PROD_BOT_ID}:AAFakeSecretPartNotARealTokenAtAll00"

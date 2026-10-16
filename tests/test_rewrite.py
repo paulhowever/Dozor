@@ -9,6 +9,7 @@
 может не выполнить; проверка — это условие, при невыполнении которого пересказ
 не публикуется вовсе, и вместо него уходит исходный заголовок.
 """
+
 from app.services import rewrite
 
 
@@ -18,31 +19,31 @@ def ok(original, draft):
 
 # ---------- выдуманные числа ----------
 
+
 def test_a_number_that_is_not_in_the_source_is_rejected():
     """
     Сумма трансфера, которой не было в заголовке, — худший из возможных случаев:
     выглядит как эксклюзив и расходится по другим пабликам.
     """
-    assert not ok("«Зенит» объявил о переходе Жерсона",
-                  "«Зенит» купил Жерсона за 25 млн евро")
+    assert not ok("«Зенит» объявил о переходе Жерсона", "«Зенит» купил Жерсона за 25 млн евро")
 
 
 def test_numbers_from_the_source_are_allowed():
-    assert ok("«Зенит» победил «Спартак» со счётом 3:1",
-              "«Зенит» обыграл «Спартак» 3:1")
+    assert ok("«Зенит» победил «Спартак» со счётом 3:1", "«Зенит» обыграл «Спартак» 3:1")
 
 
 def test_a_changed_number_is_rejected():
     """Подменённая цифра опаснее выдуманной: она правдоподобна."""
-    assert not ok("«Зенит» победил «Спартак» со счётом 3:1",
-                  "«Зенит» победил «Спартак» со счётом 4:1")
+    assert not ok(
+        "«Зенит» победил «Спартак» со счётом 3:1", "«Зенит» победил «Спартак» со счётом 4:1"
+    )
 
 
 # ---------- выдуманные имена ----------
 
+
 def test_a_surname_that_is_not_in_the_source_is_rejected():
-    assert not ok("«Зенит» объявил о переходе новичка",
-                  "«Зенит» объявил о переходе Жерсона")
+    assert not ok("«Зенит» объявил о переходе новичка", "«Зенит» объявил о переходе Жерсона")
 
 
 def test_a_club_that_is_not_in_the_source_is_rejected():
@@ -54,8 +55,9 @@ def test_a_club_that_is_not_in_the_source_is_rejected():
     проверкой имён тест оставался зелёным. Теперь пересказ КОРОЧЕ исходника,
     и сработать может только сверка имён.
     """
-    assert not ok("Семак прокомментировал результат прошедшего матча",
-                  "Семак — о матче со «Спартаком»")
+    assert not ok(
+        "Семак прокомментировал результат прошедшего матча", "Семак — о матче со «Спартаком»"
+    )
 
 
 def test_names_from_the_source_survive_declension():
@@ -63,20 +65,22 @@ def test_names_from_the_source_survive_declension():
     Падежи — не выдумка. «Жерсона» в заголовке и «Жерсон» в пересказе — одно
     имя, и отвергать такой пересказ значило бы отвергать почти все.
     """
-    assert ok("«Зенит» объявил о переходе Жерсона",
-              "Жерсон перешёл в «Зенит»")
+    assert ok("«Зенит» объявил о переходе Жерсона", "Жерсон перешёл в «Зенит»")
 
 
 # ---------- длина ----------
+
 
 def test_a_draft_much_longer_than_the_source_is_rejected():
     """
     Длиннее исходника — почти всегда признак дописывания. Даже если добавленное
     само по себе безобидно, проверять его нам нечем.
     """
-    long_draft = ("«Зенит» объявил о переходе, и это большое событие для клуба, "
-                  "болельщиков, тренерского штаба и всего российского футбола, "
-                  "который давно ждал подобного шага от петербургской команды")
+    long_draft = (
+        "«Зенит» объявил о переходе, и это большое событие для клуба, "
+        "болельщиков, тренерского штаба и всего российского футбола, "
+        "который давно ждал подобного шага от петербургской команды"
+    )
     assert not ok("«Зенит» объявил о переходе", long_draft)
 
 
@@ -85,6 +89,7 @@ def test_a_short_faithful_draft_is_accepted():
 
 
 # ---------- пустое и мусор ----------
+
 
 def test_an_empty_draft_is_rejected():
     assert not ok("«Зенит» объявил о переходе Жерсона", "")
@@ -96,8 +101,9 @@ def test_the_verdict_says_what_exactly_was_invented():
     Отказ обязан называть причину: без неё непонятно, промах это модели или
     промах проверки, и настроить ни то ни другое нельзя.
     """
-    verdict = rewrite.verify("«Зенит» объявил о переходе Жерсона",
-                             "«Зенит» купил Жерсона за 25 млн евро")
+    verdict = rewrite.verify(
+        "«Зенит» объявил о переходе Жерсона", "«Зенит» купил Жерсона за 25 млн евро"
+    )
     assert verdict.ok is False
     assert "25" in verdict.reason, f"причина не называет выдуманное: {verdict.reason!r}"
 
@@ -113,14 +119,15 @@ def test_a_capitalised_ordinary_word_is_not_an_invented_name():
     Ловушка коварна тем, что бьёт по САМЫМ естественным пересказам: чем больше
     модель перестраивает фразу, тем чаще что-то оказывается первым словом.
     """
-    assert ok("Гурцкая назвал Семака главной проблемой «Зенита»",
-              "Главной проблемой «Зенита» Гурцкая считает Семака")
+    assert ok(
+        "Гурцкая назвал Семака главной проблемой «Зенита»",
+        "Главной проблемой «Зенита» Гурцкая считает Семака",
+    )
 
 
 def test_a_real_name_is_still_caught_when_it_leads_the_sentence():
     """Послабление не должно открыть дверь выдуманным именам в начале фразы."""
-    assert not ok("«Зенит» объявил о переходе новичка",
-                  "Жерсон перешёл в «Зенит»")
+    assert not ok("«Зенит» объявил о переходе новичка", "Жерсон перешёл в «Зенит»")
 
 
 # ---------- готовый текст поста ----------
@@ -130,8 +137,11 @@ def test_a_real_name_is_still_caught_when_it_leads_the_sentence():
 # не пустоту. Худший исход здесь — не «плохой пересказ», а «кнопка не работает»:
 # подписчик платит за то, чтобы не ходить к источнику руками.
 
-NEWS = {"title": "Гурцкая назвал Семака главной проблемой «Зенита»",
-        "url": "https://a.test/1", "source": "Championat"}
+NEWS = {
+    "title": "Гурцкая назвал Семака главной проблемой «Зенита»",
+    "url": "https://a.test/1",
+    "source": "Championat",
+}
 
 
 def test_without_a_model_the_original_headline_is_used(monkeypatch):
@@ -149,8 +159,9 @@ def test_without_a_model_the_original_headline_is_used(monkeypatch):
 
 
 def test_a_faithful_draft_replaces_the_headline(monkeypatch):
-    monkeypatch.setattr(rewrite, "_ask_model",
-                        lambda prompt: "Главной проблемой «Зенита» Гурцкая считает Семака")
+    monkeypatch.setattr(
+        rewrite, "_ask_model", lambda prompt: "Главной проблемой «Зенита» Гурцкая считает Семака"
+    )
     post = rewrite.make_post(**NEWS)
     assert "Главной проблемой" in post
     assert NEWS["title"] not in post, "пересказ получился, а ушёл исходник"
@@ -163,8 +174,9 @@ def test_an_invented_draft_is_thrown_away(monkeypatch):
     Это и есть смысл проверки: отказ модели должен быть незаметен подписчику,
     а не превращаться в недостоверную новость под его именем.
     """
-    monkeypatch.setattr(rewrite, "_ask_model",
-                        lambda prompt: "Гурцкая: проблема «Зенита» — Глушенков")
+    monkeypatch.setattr(
+        rewrite, "_ask_model", lambda prompt: "Гурцкая: проблема «Зенита» — Глушенков"
+    )
     post = rewrite.make_post(**NEWS)
     assert "Глушенков" not in post, "выдуманное имя уехало в готовый пост"
     assert NEWS["title"] in post
@@ -172,6 +184,7 @@ def test_an_invented_draft_is_thrown_away(monkeypatch):
 
 def test_a_model_failure_is_invisible_to_the_subscriber(monkeypatch):
     """Отказ модели не должен доходить до подписчика ни в каком виде."""
+
     def _boom(prompt):
         raise RuntimeError("модель недоступна")
 
@@ -198,7 +211,8 @@ def test_the_post_is_ready_to_paste(monkeypatch):
     post = rewrite.make_post(**NEWS)
     assert NEWS["source"] in post, "в посте нет источника"
     assert "СРОЧНО" not in post and "▫️" not in post, (
-        f"в готовый пост попали наши служебные значки: {post[:120]}")
+        f"в готовый пост попали наши служебные значки: {post[:120]}"
+    )
 
 
 def test_a_model_failure_is_written_down(monkeypatch, caplog):
@@ -221,7 +235,8 @@ def test_a_model_failure_is_written_down(monkeypatch, caplog):
         rewrite.make_post(**NEWS)
 
     assert any("RuntimeError" in r.message for r in caplog.records), (
-        f"отказ модели нигде не записан: {[r.message for r in caplog.records]}")
+        f"отказ модели нигде не записан: {[r.message for r in caplog.records]}"
+    )
 
 
 def test_a_rejected_draft_is_written_down(monkeypatch, caplog):
@@ -233,16 +248,19 @@ def test_a_rejected_draft_is_written_down(monkeypatch, caplog):
     """
     import logging
 
-    monkeypatch.setattr(rewrite, "_ask_model",
-                        lambda prompt: "Гурцкая: проблема «Зенита» — Глушенков")
+    monkeypatch.setattr(
+        rewrite, "_ask_model", lambda prompt: "Гурцкая: проблема «Зенита» — Глушенков"
+    )
     with caplog.at_level(logging.INFO, logger="Rewrite"):
         rewrite.make_post(**NEWS)
 
     assert any("Глушенков" in r.message for r in caplog.records), (
-        "отвергнутый пересказ нигде не записан — настроить проверку будет нечем")
+        "отвергнутый пересказ нигде не записан — настроить проверку будет нечем"
+    )
 
 
 # ---------- аббревиатуры ----------
+
 
 def test_an_invented_abbreviation_is_rejected():
     """
@@ -254,14 +272,14 @@ def test_an_invented_abbreviation_is_rejected():
     охотнее всего: строка короткая, звучит естественно, а новость становится
     другой. В чужом паблике это публикуется от имени подписчика.
     """
-    assert not ok("«Зенит» обыграл «Спартак» в матче чемпионата",
-                  "«Зенит» победил ЦСКА в туре")
+    assert not ok("«Зенит» обыграл «Спартак» в матче чемпионата", "«Зенит» победил ЦСКА в туре")
 
 
 def test_a_latin_abbreviation_is_rejected_too():
     """Тот же класс на латинице: PSG, UEFA, RPL пишутся в заголовках как есть."""
-    assert not ok("«Зенит» ведёт переговоры о трансфере полузащитника",
-                  "«Зенит» обсуждает игрока с PSG")
+    assert not ok(
+        "«Зенит» ведёт переговоры о трансфере полузащитника", "«Зенит» обсуждает игрока с PSG"
+    )
 
 
 def test_an_abbreviation_from_the_source_is_allowed():
@@ -271,8 +289,7 @@ def test_an_abbreviation_from_the_source_is_allowed():
     Без этого проверка стала бы запретом на аббревиатуры вообще, и любой
     честный пересказ новости про РПЛ уходил бы в отказ.
     """
-    assert ok("«Зенит» обыграл ЦСКА в матче РПЛ",
-              "«Зенит» победил ЦСКА в туре РПЛ")
+    assert ok("«Зенит» обыграл ЦСКА в матче РПЛ", "«Зенит» победил ЦСКА в туре РПЛ")
 
 
 def test_a_mixed_case_word_is_not_split_into_a_fake_abbreviation():

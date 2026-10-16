@@ -11,6 +11,7 @@ from app.core.config import settings
 class Base(AsyncAttrs, DeclarativeBase):
     pass
 
+
 class NewsItem(Base):
     __tablename__ = "news_items"
 
@@ -52,12 +53,14 @@ class NewsItem(Base):
     # For digest tracking
     in_digest: Mapped[bool] = mapped_column(Boolean, default=False)
 
+
 class DigestHistory(Base):
     __tablename__ = "digest_history"
-    
+
     id: Mapped[int] = mapped_column(primary_key=True)
     dt_created: Mapped[float] = mapped_column(Float, default=time.time)
     items_count: Mapped[int] = mapped_column(Integer)
+
 
 # SQLite needs the directory to exist. On a fresh deploy (or an empty mounted
 # volume) data/ may be missing and the engine would fail with "unable to open
@@ -80,6 +83,7 @@ engine = create_async_engine(
 )
 async_session = async_sessionmaker(engine, expire_on_commit=False)
 
+
 class Subscriber(Base):
     """
     Кто получает персональную ленту в личке.
@@ -88,6 +92,7 @@ class Subscriber(Base):
     подписчик — оплаченный доступ к ленте. Пересекаться они могут, но это
     разные вопросы, и смешать их значило бы раздавать доступ правами.
     """
+
     __tablename__ = "subscribers"
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -137,6 +142,7 @@ class Delivery(Base):
     Уникальность пары — последняя защита от дубля: даже если джоба ошибётся в
     отборе, база не даст отправить дважды.
     """
+
     __tablename__ = "deliveries"
     __table_args__ = (UniqueConstraint("news_id", "subscriber_id", name="uq_delivery"),)
 
@@ -180,6 +186,7 @@ class Payment(Base):
     предъявить, кто, когда и сколько заплатил. По одному полю `paid_until`
     этого не восстановить.
     """
+
     __tablename__ = "payments"
     __table_args__ = (UniqueConstraint("charge_id", name="uq_payment_charge"),)
 
@@ -270,8 +277,7 @@ async def _add_missing_columns(conn):
                 await conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
 
     for index, (table, column) in _ADDED_INDEXES.items():
-        await conn.execute(
-            text(f"CREATE INDEX IF NOT EXISTS {index} ON {table} ({column})"))
+        await conn.execute(text(f"CREATE INDEX IF NOT EXISTS {index} ON {table} ({column})"))
 
 
 async def init_db():

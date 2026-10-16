@@ -5,6 +5,7 @@
 какой значок стоит, что подписано в шапке, куда ведёт ссылка, не оборван ли
 заголовок посреди слова и то ли время показано.
 """
+
 import re
 from datetime import datetime, timezone
 
@@ -33,7 +34,8 @@ def test_fire_belongs_to_the_top_level_only():
     assert fire == "🔥"
     for level in (3, 2, 1, 0):
         assert constants.importance_emoji(level) != fire, (
-            f"уровень {level} носит тот же значок, что и верхний")
+            f"уровень {level} носит тот же значок, что и верхний"
+        )
 
 
 def test_every_level_has_its_own_marker():
@@ -85,7 +87,8 @@ def test_a_headline_without_spaces_is_still_cut():
 def test_html_special_characters_are_escaped():
     """Голая амперсанд-конструкция ломает разбор HTML на стороне Telegram."""
     text = AlertService().render(
-        "Championat", "Зенит & Спартак <b>договорились</b>", "https://a.test/1")
+        "Championat", "Зенит & Спартак <b>договорились</b>", "https://a.test/1"
+    )
     assert "&amp;" in text
     assert "&lt;b&gt;" in text
 
@@ -123,7 +126,8 @@ def test_digest_prefix_and_alert_marker_agree():
     line = digest._render_item(_Item(), prefix, {})
     assert line.startswith(constants.importance_emoji(level))
     assert constants.importance_emoji(level) in AlertService().render(
-        "Championat", LEVEL_3, "https://a.test/2")
+        "Championat", LEVEL_3, "https://a.test/2"
+    )
 
 
 def test_the_model_uses_the_same_marker_as_the_rule():
@@ -162,8 +166,9 @@ VALID_ENTITY = re.compile(r"&(amp|lt|gt|quot|#39);")
 def assert_entities_intact(text):
     """Каждый амперсанд в выводе обязан открывать целую сущность."""
     for match in re.finditer("&", text):
-        assert VALID_ENTITY.match(text, match.start()), \
-            f"оборванная сущность: ...{text[max(0, match.start() - 20):match.start() + 10]}..."
+        assert VALID_ENTITY.match(text, match.start()), (
+            f"оборванная сущность: ...{text[max(0, match.start() - 20) : match.start() + 10]}..."
+        )
 
 
 def test_escaping_happens_after_clipping():
@@ -212,8 +217,10 @@ def test_the_digest_headline_is_shorter_than_the_alert_one():
     assert DigestService.TITLE_LIMIT < AlertService.TITLE_LIMIT
     assert DigestService.TITLE_LIMIT <= 70, "длиннее семидесяти строка снова расползается"
 
-    long_title = ("Экс-судья Федотов о голе «Локо» и стыке Еремеева и Барриоса: "
-                  "«Борьба за владение, первый контакт с мячом, всё по правилам»")
+    long_title = (
+        "Экс-судья Федотов о голе «Локо» и стыке Еремеева и Барриоса: "
+        "«Борьба за владение, первый контакт с мячом, всё по правилам»"
+    )
 
     class _Item:
         title = long_title

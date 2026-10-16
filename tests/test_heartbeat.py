@@ -11,6 +11,7 @@
 доказывает диск, но при тихом потоке может не случаться часами — и одна такая
 отметка протухала бы без всякой аварии.
 """
+
 import json
 import os
 import time
@@ -109,6 +110,7 @@ def test_the_heartbeat_reports_its_own_age(tmp_path, monkeypatch):
 
 # ---------- подключение к парсеру ----------
 
+
 def test_a_successful_save_marks_the_disk_writable(run_with_db, tmp_path, monkeypatch):
     """Удачный коммит ставит отметку о записи."""
     from datetime import datetime, timezone
@@ -125,9 +127,16 @@ def test_a_successful_save_marks_the_disk_writable(run_with_db, tmp_path, monkey
             return []
 
     async def scenario(maker):
-        await _Parser().save_items("Championat", [
-            ("https://a.test/1", "Зенит подписал контракт с нападающим",
-             datetime.now(timezone.utc))])
+        await _Parser().save_items(
+            "Championat",
+            [
+                (
+                    "https://a.test/1",
+                    "Зенит подписал контракт с нападающим",
+                    datetime.now(timezone.utc),
+                )
+            ],
+        )
 
     run_with_db(scenario)
     assert heartbeat.age()["committed"] < 5, "удачный коммит не отметился в пульсе"
@@ -172,13 +181,21 @@ def test_a_failed_commit_leaves_the_disk_mark_alone(run_with_db, tmp_path, monke
 
     async def scenario(maker):
         monkeypatch.setattr(base_module, "async_session", lambda: _FailingCommit(maker()))
-        await _Parser().save_items("Championat", [
-            ("https://a.test/1", "Зенит подписал контракт с нападающим",
-             datetime.now(timezone.utc))])
+        await _Parser().save_items(
+            "Championat",
+            [
+                (
+                    "https://a.test/1",
+                    "Зенит подписал контракт с нападающим",
+                    datetime.now(timezone.utc),
+                )
+            ],
+        )
 
     run_with_db(scenario)
     assert heartbeat.age()["committed"] == float("inf"), (
-        "провал записи отметился как успешный — сторож не увидит сломанный диск")
+        "провал записи отметился как успешный — сторож не увидит сломанный диск"
+    )
 
 
 def test_a_poll_marks_liveness_even_with_no_news(run_with_db, tmp_path, monkeypatch):
@@ -231,7 +248,8 @@ def test_a_poll_alone_does_not_claim_the_disk_is_fine(run_with_db, tmp_path, mon
 
     asyncio.run(scheduler_module._poll_and_save(_Parser, "Championat"))
     assert heartbeat.age()["committed"] == float("inf"), (
-        "опрос без записи заявил, что диск в порядке")
+        "опрос без записи заявил, что диск в порядке"
+    )
 
 
 def test_an_empty_commit_is_not_proof_that_the_disk_works(run_with_db, tmp_path, monkeypatch):
@@ -264,14 +282,22 @@ def test_an_empty_commit_is_not_proof_that_the_disk_works(run_with_db, tmp_path,
 
     async def scenario(maker):
         # Заголовок заведомо нерелевантный: пачка непустая, вставок ноль.
-        await _Parser().save_items("Championat", [
-            ("https://a.test/tennis", "Теннисистка Соболенко вышла в четвертьфинал",
-             datetime.now(timezone.utc))])
+        await _Parser().save_items(
+            "Championat",
+            [
+                (
+                    "https://a.test/tennis",
+                    "Теннисистка Соболенко вышла в четвертьфинал",
+                    datetime.now(timezone.utc),
+                )
+            ],
+        )
 
     run_with_db(scenario)
     assert heartbeat.age()["committed"] == float("inf"), (
         "пустой коммит заявил, что диск исправен — сторож не увидит "
-        "ни readonly-базу, ни полный диск")
+        "ни readonly-базу, ни полный диск"
+    )
 
 
 def test_two_writes_never_share_one_temporary_file(tmp_path, monkeypatch):
@@ -304,7 +330,8 @@ def test_two_writes_never_share_one_temporary_file(tmp_path, monkeypatch):
     assert len(used) == 2, f"ожидались две записи, было {used}"
     assert used[0] != used[1], (
         f"обе записи шли через один временный файл {used[0]} — "
-        "параллельные отметки затрут друг друга")
+        "параллельные отметки затрут друг друга"
+    )
 
 
 # ---------- ограда набора ----------

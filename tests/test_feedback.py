@@ -5,6 +5,7 @@
 потому что размеченных положительных примеров шестнадцать и разметка эта не
 редакционная. Кнопка под алертом это и закрывает.
 """
+
 import asyncio
 import json
 from pathlib import Path
@@ -29,14 +30,19 @@ def _rows(directory: Path):
 
 
 def test_a_mark_is_written(feedback_dir):
-    assert feedback.record("Championat", "https://a.test/1",
-                           "Зенит подписал контракт", True, 42, origin="alert") is True
+    assert (
+        feedback.record(
+            "Championat", "https://a.test/1", "Зенит подписал контракт", True, 42, origin="alert"
+        )
+        is True
+    )
     rows = _rows(feedback_dir)
     assert len(rows) == 1
     assert rows[0]["important"] is True
     assert "labeled_by" not in rows[0], (
         "Telegram-id оценивающего не должен попадать в корпус: оценивающий один, "
-        "информации поле не несёт, а файл коммитится в репозиторий")
+        "информации поле не несёт, а файл коммитится в репозиторий"
+    )
     assert rows[0]["title"] == "Зенит подписал контракт"
 
 
@@ -46,7 +52,9 @@ def test_the_format_matches_the_labelled_corpora(feedback_dir):
     булевой метке. Формат обязан совпадать, иначе накопленное придётся
     перекладывать перед каждым замером.
     """
-    feedback.record("Championat", "https://a.test/1", "Зенит подписал контракт", True, 42, origin="alert")
+    feedback.record(
+        "Championat", "https://a.test/1", "Зенит подписал контракт", True, 42, origin="alert"
+    )
     row = _rows(feedback_dir)[0]
     assert {"source", "url", "title", "important"} <= set(row)
     assert isinstance(row["important"], bool)
@@ -70,13 +78,22 @@ def test_a_broken_directory_does_not_raise(tmp_path, monkeypatch):
     busy = tmp_path / "occupied"
     busy.write_text("не каталог")
     monkeypatch.setattr(feedback, "FEEDBACK_DIR", busy)
-    assert feedback.record("Championat", "https://a.test/1", "Зенит", True, 42, origin="alert") is False
+    assert (
+        feedback.record("Championat", "https://a.test/1", "Зенит", True, 42, origin="alert")
+        is False
+    )
 
 
 def test_stats_counts_marks(feedback_dir):
-    feedback.record("Championat", "https://a.test/1", "Зенит подписал контракт", True, 42, origin="alert")
-    feedback.record("Championat", "https://a.test/2", "Зенит провёл тренировку", False, 42, origin="alert")
-    feedback.record("Championat", "https://a.test/3", "Зенит объявил о травме", True, 42, origin="alert")
+    feedback.record(
+        "Championat", "https://a.test/1", "Зенит подписал контракт", True, 42, origin="alert"
+    )
+    feedback.record(
+        "Championat", "https://a.test/2", "Зенит провёл тренировку", False, 42, origin="alert"
+    )
+    feedback.record(
+        "Championat", "https://a.test/3", "Зенит объявил о травме", True, 42, origin="alert"
+    )
     assert feedback.stats() == {"total": 3, "important": 2}
 
 
@@ -85,6 +102,7 @@ def test_stats_on_an_empty_directory(feedback_dir):
 
 
 # ---------- клавиатура под алертом ----------
+
 
 def test_alert_keyboard_carries_the_news_id():
     kb = AlertService.feedback_keyboard(176)
@@ -108,8 +126,11 @@ def test_alert_without_an_id_has_no_keyboard(monkeypatch):
             sent.update(kwargs)
 
     monkeypatch.setattr(alerts_module, "bot", _Bot())
-    asyncio.run(alerts_module.AlertService().send_alert(
-        "Championat", "Зенит подписал контракт", "https://a.test/1"))
+    asyncio.run(
+        alerts_module.AlertService().send_alert(
+            "Championat", "Зенит подписал контракт", "https://a.test/1"
+        )
+    )
     assert sent.get("reply_markup") is None
 
 
@@ -123,14 +144,18 @@ def test_alert_with_an_id_gets_the_keyboard(monkeypatch):
             sent.update(kwargs)
 
     monkeypatch.setattr(alerts_module, "bot", _Bot())
-    asyncio.run(alerts_module.AlertService().send_alert(
-        "Championat", "Зенит подписал контракт", "https://a.test/1", news_id=7))
+    asyncio.run(
+        alerts_module.AlertService().send_alert(
+            "Championat", "Зенит подписал контракт", "https://a.test/1", news_id=7
+        )
+    )
     kb = sent.get("reply_markup")
     assert kb is not None
     assert [b.callback_data for row in kb.inline_keyboard for b in row] == ["fb:1:7", "fb:0:7"]
 
 
 # ---------- права на нажатие ----------
+
 
 class _Callback:
     """Минимальный двойник CallbackQuery: нужны только data и from_user."""
@@ -175,6 +200,7 @@ def test_a_malformed_button_is_rejected(feedback_dir, monkeypatch):
 
 # ---------- кнопки под дайджестом ----------
 
+
 def test_digest_feedback_records_and_drops_only_its_own_row(monkeypatch, tmp_path):
     """
     Нажатие правит клавиатуру, а не текст: дайджест общий на десяток новостей,
@@ -211,14 +237,22 @@ def test_digest_feedback_records_and_drops_only_its_own_row(monkeypatch, tmp_pat
     edited = {}
 
     class _Msg:
-        html_text = ("🔥 <b>1.</b> <a href='https://a.test/7'>Первая</a> <i>— Championat</i>\n"
-                     "⚡️ <b>2.</b> <a href='https://a.test/9'>Вторая</a> <i>— SportsRu</i>")
-        reply_markup = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="1 ✅", callback_data="fbd:1:7"),
-             InlineKeyboardButton(text="1 ❌", callback_data="fbd:0:7")],
-            [InlineKeyboardButton(text="2 ✅", callback_data="fbd:1:9"),
-             InlineKeyboardButton(text="2 ❌", callback_data="fbd:0:9")],
-        ])
+        html_text = (
+            "🔥 <b>1.</b> <a href='https://a.test/7'>Первая</a> <i>— Championat</i>\n"
+            "⚡️ <b>2.</b> <a href='https://a.test/9'>Вторая</a> <i>— SportsRu</i>"
+        )
+        reply_markup = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(text="1 ✅", callback_data="fbd:1:7"),
+                    InlineKeyboardButton(text="1 ❌", callback_data="fbd:0:7"),
+                ],
+                [
+                    InlineKeyboardButton(text="2 ✅", callback_data="fbd:1:9"),
+                    InlineKeyboardButton(text="2 ❌", callback_data="fbd:0:9"),
+                ],
+            ]
+        )
 
         async def edit_text(self, text, **kwargs):
             edited["text"] = text
@@ -238,7 +272,16 @@ def test_digest_feedback_records_and_drops_only_its_own_row(monkeypatch, tmp_pat
     callback = _Callback()
     asyncio.run(handler.cb_digest_feedback(callback))
 
-    rows = [line for line in (tmp_path / f"feedback-{__import__('datetime').datetime.now(__import__('datetime').timezone.utc):%Y-%m-%d}.jsonl").read_text(encoding="utf-8").splitlines() if line]
+    rows = [
+        line
+        for line in (
+            tmp_path
+            / f"feedback-{__import__('datetime').datetime.now(__import__('datetime').timezone.utc):%Y-%m-%d}.jsonl"
+        )
+        .read_text(encoding="utf-8")
+        .splitlines()
+        if line
+    ]
     assert len(rows) == 1, "оценка обязана записаться"
     assert __import__("json").loads(rows[0])["important"] is True
 
@@ -249,8 +292,9 @@ def test_digest_feedback_records_and_drops_only_its_own_row(monkeypatch, tmp_pat
     # строку или пролистал. Правится ровно одна строка — чужие не трогаем.
     lines = edited["text"].split("\n")
     assert lines[0].endswith(" ✅"), f"нет пометки на оценённой строке: {lines[0]!r}"
-    assert not lines[1].endswith(" ✅") and not lines[1].endswith(" ❌"), \
+    assert not lines[1].endswith(" ✅") and not lines[1].endswith(" ❌"), (
         "соседняя строка помечена чужой оценкой"
+    )
 
 
 def test_digest_feedback_is_closed_to_strangers(monkeypatch):
@@ -290,16 +334,30 @@ def test_one_news_item_counts_once_even_if_labelled_twice(monkeypatch, tmp_path)
     from app.services import feedback as feedback_service
 
     monkeypatch.setattr(feedback_service, "FEEDBACK_DIR", tmp_path)
-    feedback_service.record("Championat", "https://a.test/1", "Зенит подписал контракт", True, 42, origin="alert")
-    feedback_service.record("Championat", "https://a.test/1", "Зенит подписал контракт", False, 42, origin="alert")
-    feedback_service.record("Championat", "https://a.test/2", "Зенит провёл тренировку", False, 42, origin="alert")
+    feedback_service.record(
+        "Championat", "https://a.test/1", "Зенит подписал контракт", True, 42, origin="alert"
+    )
+    feedback_service.record(
+        "Championat", "https://a.test/1", "Зенит подписал контракт", False, 42, origin="alert"
+    )
+    feedback_service.record(
+        "Championat", "https://a.test/2", "Зенит провёл тренировку", False, 42, origin="alert"
+    )
 
-    rows = [_json.loads(row) for row in
-            (tmp_path / f"feedback-{__import__('datetime').datetime.now(__import__('datetime').timezone.utc):%Y-%m-%d}.jsonl").read_text(encoding="utf-8").splitlines()]
+    rows = [
+        _json.loads(row)
+        for row in (
+            tmp_path
+            / f"feedback-{__import__('datetime').datetime.now(__import__('datetime').timezone.utc):%Y-%m-%d}.jsonl"
+        )
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ]
     assert len(rows) == 3, "журнал остаётся дописываемым — видно, как владелец передумал"
 
-    assert feedback_service.stats() == {"total": 2, "important": 0}, \
+    assert feedback_service.stats() == {"total": 2, "important": 0}, (
         "в выборке заголовок считается один раз, побеждает последняя оценка"
+    )
 
 
 def test_rows_without_a_url_do_not_erase_each_other(monkeypatch, tmp_path):
@@ -310,9 +368,12 @@ def test_rows_without_a_url_do_not_erase_each_other(monkeypatch, tmp_path):
 
     monkeypatch.setattr(feedback_service, "FEEDBACK_DIR", tmp_path)
     (tmp_path / "feedback-2026-09-12.jsonl").write_text(
-        _json.dumps({"important": True, "title": "раз"}, ensure_ascii=False) + "\n"
-        + _json.dumps({"important": True, "title": "два"}, ensure_ascii=False) + "\n",
-        encoding="utf-8")
+        _json.dumps({"important": True, "title": "раз"}, ensure_ascii=False)
+        + "\n"
+        + _json.dumps({"important": True, "title": "два"}, ensure_ascii=False)
+        + "\n",
+        encoding="utf-8",
+    )
     assert feedback_service.stats()["total"] == 2
 
 
@@ -404,12 +465,15 @@ def test_a_deleted_news_item_is_reported_not_crashed(monkeypatch):
 
 # ---------- пометка строки в дайджесте ----------
 
+
 def test_mark_line_touches_only_the_rated_line():
     from app.bot.handlers.feedback import mark_line
 
-    text = ("🔥 <b>1.</b> <a href='https://a.test/1'>Первая</a> <i>— Championat</i>\n"
-            "⚡️ <b>2.</b> <a href='https://a.test/2'>Вторая</a> <i>— SportsRu</i>\n"
-            "📊 Всего: 2 новостей")
+    text = (
+        "🔥 <b>1.</b> <a href='https://a.test/1'>Первая</a> <i>— Championat</i>\n"
+        "⚡️ <b>2.</b> <a href='https://a.test/2'>Вторая</a> <i>— SportsRu</i>\n"
+        "📊 Всего: 2 новостей"
+    )
     out = mark_line(text, "https://a.test/2", important=True).split("\n")
     assert out[0].endswith("</i>"), "чужая строка изменилась"
     assert out[1].endswith(" ✅")
@@ -487,11 +551,11 @@ def test_a_broken_button_gets_an_answer(monkeypatch):
     cb = _Callback("fb:не-число", user_id=1)
     asyncio.run(handler.cb_feedback(cb))
     assert cb.answers, "нажатие на битую кнопку осталось без ответа — она крутится"
-    assert "разобрал" in cb.answers[0].lower(), (
-        f"ответ не объясняет, что не так: {cb.answers[0]!r}")
+    assert "разобрал" in cb.answers[0].lower(), f"ответ не объясняет, что не так: {cb.answers[0]!r}"
 
 
 # ---------- происхождение оценки ----------
+
 
 def _rated_news(session, level):
     """
@@ -507,10 +571,17 @@ def _rated_news(session, level):
 
     title = "Зенит провёл открытую тренировку"
     assert relevance.calculate_importance(title)[0] != level, (
-        "образец обязан расходиться с правилами, иначе пересчёт неотличим от базы")
+        "образец обязан расходиться с правилами, иначе пересчёт неотличим от базы"
+    )
     now = time.time()
-    item = NewsItem(url="https://a.test/origin", source="Championat", title=title,
-                    dt_pub_utc=now, dt_detect_utc=now, importance_level=level)
+    item = NewsItem(
+        url="https://a.test/origin",
+        source="Championat",
+        title=title,
+        dt_pub_utc=now,
+        dt_detect_utc=now,
+        importance_level=level,
+    )
     session.add(item)
     return item
 
@@ -541,7 +612,8 @@ def test_alert_and_digest_marks_carry_their_origin(run_with_db, monkeypatch):
     rows = _rows(feedback.FEEDBACK_DIR)
     assert [r.get("origin") for r in rows] == ["alert", "digest"], rows
     assert [r.get("level") for r in rows] == [4, 4], (
-        f"уровень обязан браться из базы, а не пересчитываться: {rows}")
+        f"уровень обязан браться из базы, а не пересчитываться: {rows}"
+    )
     assert [r["important"] for r in rows] == [True, False]
 
     with pytest.raises(TypeError):

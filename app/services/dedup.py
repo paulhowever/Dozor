@@ -18,6 +18,7 @@ Near-duplicate detection across sources.
 Эмбеддинги для этого не нужны: редкие слова (имена, клубы) и так несут почти
 весь сигнал, а torch ради этого тянуть в бот несоразмерно.
 """
+
 import logging
 import math
 from collections import Counter
@@ -31,11 +32,37 @@ from app.services import relevance
 log = logging.getLogger("Dedup")
 
 # Служебные слова: в каждом втором заголовке, сигнала не несут.
-STOPWORDS = frozenset({
-    "в", "и", "на", "о", "об", "с", "со", "не", "по", "за", "из", "у", "к",
-    "что", "для", "а", "но", "он", "она", "это", "как", "от", "до", "же",
-    "the", "of", "in",
-})
+STOPWORDS = frozenset(
+    {
+        "в",
+        "и",
+        "на",
+        "о",
+        "об",
+        "с",
+        "со",
+        "не",
+        "по",
+        "за",
+        "из",
+        "у",
+        "к",
+        "что",
+        "для",
+        "а",
+        "но",
+        "он",
+        "она",
+        "это",
+        "как",
+        "от",
+        "до",
+        "же",
+        "the",
+        "of",
+        "in",
+    }
+)
 
 MIN_TOKEN_LENGTH = 3
 
@@ -57,6 +84,7 @@ MIN_IDF_DOCS = 100
 
 class Idf(NamedTuple):
     """Веса слов и объём истории, по которой они посчитаны."""
+
     weights: dict
     documents: int
 
@@ -172,7 +200,7 @@ def cluster(items, idf: dict, threshold: float = DEFAULT_THRESHOLD, key=str):
 
     bags = [tokens(key(item)) for item in items]
     cutoff = rare_cutoff(idf)
-    groups = []          # списки индексов
+    groups = []  # списки индексов
     for i in range(len(items)):
         for group in groups:
             if all(similarity(bags[i], bags[j], idf, cutoff) >= threshold for j in group):

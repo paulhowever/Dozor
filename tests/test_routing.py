@@ -12,6 +12,7 @@ register_handlers, обработчики в порядке объявления
 (`observer.handlers`, `HandlerObject.check`) и при его обновлении сломается —
 громко, а не молча.
 """
+
 import asyncio
 from datetime import datetime, timezone
 
@@ -65,8 +66,15 @@ def _data(keyboard):
 
 def _issued_buttons():
     """(callback_data, ожидаемый обработчик) для всего, что выпускает код."""
-    card = survey.Card(id=7, url="https://a.test/route", title="Зенит провёл тренировку",
-                       source="Championat", level=1, dt_pub_utc=0.0, dt_detect_utc=0.0)
+    card = survey.Card(
+        id=7,
+        url="https://a.test/route",
+        title="Зенит провёл тренировку",
+        source="Championat",
+        level=1,
+        dt_pub_utc=0.0,
+        dt_detect_utc=0.0,
+    )
     item = type("Item", (), {"id": 7})()
     admin = {
         "admin_force_digest": f"{H}.admin.cb_force_digest",
@@ -76,15 +84,19 @@ def _issued_buttons():
     }
     admin_data = _data(ADMIN_KB)
     assert set(admin_data) == set(admin), (
-        f"кнопки /admin разошлись с ожидаемыми: {admin_data}. Новая кнопка — новая строка здесь")
+        f"кнопки /admin разошлись с ожидаемыми: {admin_data}. Новая кнопка — новая строка здесь"
+    )
 
     cases = [(d, f"{H}.label.cb_label") for d in _data(survey.card_keyboard(card))]
     cases += [(d, admin[d]) for d in admin_data]
     cases += [(d, f"{H}.feedback.cb_feedback") for d in _data(AlertService.feedback_keyboard(7))]
-    cases += [(d, f"{H}.feedback.cb_digest_feedback")
-              for d in _data(DigestService()._highlight_keyboard([(item, None, "▫️")]))]
-    cases += [(d, f"{H}.daily_review.cb_daily_score")
-              for d in _data(daily_review.keyboard("2026-10-11"))]
+    cases += [
+        (d, f"{H}.feedback.cb_digest_feedback")
+        for d in _data(DigestService()._highlight_keyboard([(item, None, "▫️")]))
+    ]
+    cases += [
+        (d, f"{H}.daily_review.cb_daily_score") for d in _data(daily_review.keyboard("2026-10-11"))
+    ]
     return cases
 
 
@@ -101,8 +113,13 @@ def test_each_button_reaches_its_handler(subscriptions, monkeypatch):
             if got != expected:
                 wrong.append(f"{data} → {got}, а должна в {expected}")
 
-        command = Message(message_id=1, date=datetime.now(timezone.utc),
-                          chat=Chat(id=42, type="private"), from_user=USER, text="/label")
+        command = Message(
+            message_id=1,
+            date=datetime.now(timezone.utc),
+            chat=Chat(id=42, type="private"),
+            from_user=USER,
+            text="/label",
+        )
         # Фильтру команды нужен бот только для упоминания (/label@имя); здесь
         # его нет, и бот не трогается.
         got = await _first_taker(routers, "message", command, bot=object())

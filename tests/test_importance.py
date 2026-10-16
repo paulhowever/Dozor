@@ -5,6 +5,7 @@
 сообщение в канале. Главное требование — отказ модели не должен ничего
 ломать: правила обязаны работать всегда.
 """
+
 import json
 
 import pytest
@@ -24,8 +25,15 @@ def _reset_model(tmp_path, monkeypatch):
 def _write_model(monkeypatch, tmp_path, weights, bias=0.0, threshold=0.5):
     path = tmp_path / "importance.json"
     path.write_text(
-        json.dumps({"weights": weights, "bias": bias, "threshold": threshold,
-                    "trained_on": 500, "positives": 100}),
+        json.dumps(
+            {
+                "weights": weights,
+                "bias": bias,
+                "threshold": threshold,
+                "trained_on": 500,
+                "positives": 100,
+            }
+        ),
         encoding="utf-8",
     )
     monkeypatch.setattr(importance, "MODEL_PATH", str(path))
@@ -33,6 +41,7 @@ def _write_model(monkeypatch, tmp_path, weights, bias=0.0, threshold=0.5):
 
 
 # ---------- без модели работают правила ----------
+
 
 def test_without_model_falls_back_to_rules():
     assert importance.model_probability("Зенит подписал контракт") is None
@@ -65,6 +74,7 @@ def test_model_without_weights_is_rejected(tmp_path, monkeypatch):
 
 
 # ---------- модель дополняет правила ----------
+
 
 def test_model_can_raise_a_miss_to_alert(tmp_path, monkeypatch):
     """
@@ -108,6 +118,7 @@ def test_threshold_from_model_file_is_honoured(tmp_path, monkeypatch):
 
 # ---------- признаки ----------
 
+
 def test_features_are_lemmas():
     feats = importance.features("Зенита подписали контракты")
     assert "зенит" in feats
@@ -132,7 +143,9 @@ def test_alert_threshold_comes_from_settings(monkeypatch):
     срочное не идёт, при пороге 3 идёт. Замеры, по которым выбрано значение
     по умолчанию, — в комментарии к настройке.
     """
-    title = "Глушенков, Кривцов, Жубал и Овсянников – лучшие в РПЛ на своих позициях по индексу ГОЛа"
+    title = (
+        "Глушенков, Кривцов, Жубал и Овсянников – лучшие в РПЛ на своих позициях по индексу ГОЛа"
+    )
     level, _ = relevance.calculate_importance(title)
     assert level == 3, "фикстура устарела: заголовок должен давать ровно 3"
 
@@ -149,18 +162,25 @@ def test_alert_threshold_comes_from_settings(monkeypatch):
 # прежнему виду, и набор останется зелёным — именно так в этом проекте уже
 # терялись защиты. Каждая пара ниже: слева смысл-событие, справа его омоним.
 
-@pytest.mark.parametrize("title", [
-    "«Зенит» объявил об уходе вратаря Дёгтева в «Оренбург»",
-    "«Зенит» сообщил об уходе Дёгтева",
-])
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "«Зенит» объявил об уходе вратаря Дёгтева в «Оренбург»",
+        "«Зенит» сообщил об уходе Дёгтева",
+    ],
+)
 def test_departure_is_an_event(title):
     assert relevance.calculate_importance(title)[0] >= 2
 
 
-@pytest.mark.parametrize("title", [
-    "«Зенит» показал видео об уходе за газоном перед сезоном",
-    "Вратарь «Зенита» рассказал об уходе за перчатками",
-])
+@pytest.mark.parametrize(
+    "title",
+    [
+        "«Зенит» показал видео об уходе за газоном перед сезоном",
+        "Вратарь «Зенита» рассказал об уходе за перчатками",
+    ],
+)
 def test_care_is_not_a_departure(title):
     """
     «Уход» без триггера объявления — это уход-забота. Голая лемма «уход»
@@ -169,20 +189,26 @@ def test_care_is_not_a_departure(title):
     assert relevance.calculate_importance(title)[0] < 2
 
 
-@pytest.mark.parametrize("title", [
-    "Семак сообщил, что Вендел не сыграет с «Локомотивом»",
-    "Вендел не сыграет до октября. У «Зенита» есть три решения",
-    "Семак: Вендел не сможет сыграть с «Локомотивом»",
-])
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Семак сообщил, что Вендел не сыграет с «Локомотивом»",
+        "Вендел не сыграет до октября. У «Зенита» есть три решения",
+        "Семак: Вендел не сможет сыграть с «Локомотивом»",
+    ],
+)
 def test_unavailability_is_an_event(title):
     assert relevance.calculate_importance(title)[0] >= 2
 
 
-@pytest.mark.parametrize("title", [
-    "Не сыграло роли то, что «Зенит» вышел без основных игроков",
-    "Форвард «Зенита» не смог сыграть решающую роль в матче с ЦСКА",
-    "«Зенит» не сыграет вничью, если поверит в себя",
-])
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Не сыграло роли то, что «Зенит» вышел без основных игроков",
+        "Форвард «Зенита» не смог сыграть решающую роль в матче с ЦСКА",
+        "«Зенит» не сыграет вничью, если поверит в себя",
+    ],
+)
 def test_idioms_are_not_unavailability(title):
     """
     «Не сыграть роль», «не сыграть вничью» — устойчивые обороты. Двусловная
@@ -192,20 +218,26 @@ def test_idioms_are_not_unavailability(title):
     assert relevance.calculate_importance(title)[0] < 2
 
 
-@pytest.mark.parametrize("title", [
-    "Семак назначен главным тренером «Зенита»",
-    "Иванов назначен исполняющим обязанности главного тренера «Зенита»",
-    "Семак назначен на пост спортивного директора «Зенита»",
-])
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Семак назначен главным тренером «Зенита»",
+        "Иванов назначен исполняющим обязанности главного тренера «Зенита»",
+        "Семак назначен на пост спортивного директора «Зенита»",
+    ],
+)
 def test_appointment_is_an_event(title):
     assert relevance.calculate_importance(title)[0] >= 2
 
 
-@pytest.mark.parametrize("title", [
-    "Судья ошибочно не назначил пенальти в ворота ЦСКА в матче с «Зенитом»",
-    "ЭСК поддержала решение судьи назначить пенальти в ворота «Зенита»",
-    "Арбитр назначил пенальти в пользу «Зенита»",
-])
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Судья ошибочно не назначил пенальти в ворота ЦСКА в матче с «Зенитом»",
+        "ЭСК поддержала решение судьи назначить пенальти в ворота «Зенита»",
+        "Арбитр назначил пенальти в пользу «Зенита»",
+    ],
+)
 def test_refereeing_is_not_an_appointment(title):
     """
     «Назначить» в одиночку давало алерт на каждый разбор судейства: в замере
@@ -214,11 +246,14 @@ def test_refereeing_is_not_an_appointment(title):
     assert relevance.calculate_importance(title)[0] < 2
 
 
-@pytest.mark.parametrize("title", [
-    "Семаку нужна победа без Глушенкова и Вендела",
-    "Итоги трансферного окна для «Зенита»",
-    "Три игрока «Зенита» требуют повышения зарплаты",
-])
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Семаку нужна победа без Глушенкова и Вендела",
+        "Итоги трансферного окна для «Зенита»",
+        "Три игрока «Зенита» требуют повышения зарплаты",
+    ],
+)
 def test_context_words_do_not_alert(title):
     """
     Состояние («победа»), период («трансферное окно») и атрибут («зарплата»)

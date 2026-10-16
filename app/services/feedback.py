@@ -26,6 +26,7 @@
 вечерней карточке, — на которых держится вывод P-44, а прогресс к обучению
 P-17 снова смешал бы новости, выбранные правилами, с выбранными по хешу.
 """
+
 import json
 import logging
 from datetime import datetime, timezone
@@ -42,8 +43,16 @@ def _path(day: str) -> Path:
     return FEEDBACK_DIR / f"feedback-{day}.jsonl"
 
 
-def record(source: str, url: str, title: str, important: bool, user_id: int = 0, *,
-           origin: str, level: int | None = None) -> bool:
+def record(
+    source: str,
+    url: str,
+    title: str,
+    important: bool,
+    user_id: int = 0,
+    *,
+    origin: str,
+    level: int | None = None,
+) -> bool:
     """
     Записать оценку. Возвращает True, если записана.
 
@@ -114,8 +123,7 @@ def load_rows() -> list[dict]:
 def stats() -> dict:
     """Сколько оценок накоплено. Показывается в панели администратора."""
     rows = load_rows()
-    return {"total": len(rows),
-            "important": sum(1 for r in rows if r.get("important"))}
+    return {"total": len(rows), "important": sum(1 for r in rows if r.get("important"))}
 
 
 def count_between(start_ts: float, end_ts: float) -> dict:

@@ -20,6 +20,7 @@ class SportsdailyParser(BaseParser):
     ("...что известно\n17:30 · 07.09.2026Футбол"), and that glued string used to
     be stored as the news title and matched against the keyword lists.
     """
+
     BASE_URL = "https://www.sportsdaily.ru"
 
     # Раздел /football/ убран 16 сентября 2026: адрес начал отдавать 404 при
@@ -151,8 +152,10 @@ class SportsdailyParser(BaseParser):
                         items.append((href, title, dt))
 
                 except Exception as e:
-                    self.log.error(f"Error polling Sportsdaily ({url}): {type(e).__name__}: {e}",
-                                   exc_info=self.log.isEnabledFor(logging.DEBUG))
+                    self.log.error(
+                        f"Error polling Sportsdaily ({url}): {type(e).__name__}: {e}",
+                        exc_info=self.log.isEnabledFor(logging.DEBUG),
+                    )
 
         # Компактные карточки даты не несут никогда, поэтому жаловаться каждый
         # цикл бессмысленно — сообщаем один раз за запуск, если картина
@@ -167,6 +170,7 @@ class SportsdailyParser(BaseParser):
             type(self)._last_undated = undated
             self.log.info(
                 f"Sportsdaily: {undated} of {len(unique)} items without a parsable date, "
-                f"fell back to now()")
+                f"fell back to now()"
+            )
 
         return unique

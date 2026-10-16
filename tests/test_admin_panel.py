@@ -5,6 +5,7 @@
 источника вместо пожизненного счётчика, честность про ночь и про выключенные
 алерты, подтверждение перед необратимой публикацией.
 """
+
 import asyncio
 import time
 
@@ -31,6 +32,7 @@ def panel(run_with_db, monkeypatch):
     build_admin_panel держит собственную ссылку на async_session, поэтому
     подменять надо в его модуле, а не в app.core.database.
     """
+
     def build(rows=(), history=()):
         async def scenario(maker):
             monkeypatch.setattr(admin_module, "async_session", maker)
@@ -47,15 +49,31 @@ def panel(run_with_db, monkeypatch):
     return build
 
 
-def _news(url, title="Зенит подписал контракт", *, source="Championat", detected=None,
-          strict=False, pending=False, digested=False):
+def _news(
+    url,
+    title="Зенит подписал контракт",
+    *,
+    source="Championat",
+    detected=None,
+    strict=False,
+    pending=False,
+    digested=False,
+):
     when = detected if detected is not None else time.time()
-    return NewsItem(url=url, source=source, title=title, dt_pub_utc=when,
-                    dt_detect_utc=when, is_strict=strict, alert_pending=pending,
-                    in_digest=digested)
+    return NewsItem(
+        url=url,
+        source=source,
+        title=title,
+        dt_pub_utc=when,
+        dt_detect_utc=when,
+        is_strict=strict,
+        alert_pending=pending,
+        in_digest=digested,
+    )
 
 
 # ---------- источники ----------
+
 
 def test_sources_show_the_age_of_the_last_news(panel, monkeypatch):
     """
@@ -64,10 +82,12 @@ def test_sources_show_the_age_of_the_last_news(panel, monkeypatch):
     """
     monkeypatch.setattr(scheduler_module, "_empty_polls", type(scheduler_module._empty_polls)())
     now = time.time()
-    text = panel(rows=[
-        _news("https://a.test/1", source="Championat", detected=now - 300),
-        _news("https://a.test/2", source="Sovsport", detected=now - 3 * 86400),
-    ])
+    text = panel(
+        rows=[
+            _news("https://a.test/1", source="Championat", detected=now - 300),
+            _news("https://a.test/2", source="Sovsport", detected=now - 3 * 86400),
+        ]
+    )
     assert "Championat: 5 мин назад" in text
     assert "Sovsport: 3 дня назад" in text
     # Не «Championat: 2» — это сработало бы и на легальном «Championat: 2 ч назад».
@@ -120,20 +140,34 @@ def test_alarmed_source_is_flagged_in_panel(panel, monkeypatch):
 
     monkeypatch.setattr(scheduler_module, "_empty_polls", type(scheduler_module._empty_polls)())
     now = time.time()
-    source_watch.PATH.write_text(json.dumps({
-        "Championat": {"last_new_at": now - 5 * 3600, "alarmed": now - 5 * 3600, "seen": {}},
-        "Sovsport": {"last_new_at": now - 600, "alarmed": None, "seen": {}},
-    }), encoding="utf-8")
+    source_watch.PATH.write_text(
+        json.dumps(
+            {
+                "Championat": {
+                    "last_new_at": now - 5 * 3600,
+                    "alarmed": now - 5 * 3600,
+                    "seen": {},
+                },
+                "Sovsport": {"last_new_at": now - 600, "alarmed": None, "seen": {}},
+            }
+        ),
+        encoding="utf-8",
+    )
     # Как при старте: setup_scheduler регистрирует охраняемые источники.
     source_watch.watch("Championat", 3)
     source_watch.watch("Sovsport", 6)
-    text = panel(rows=[_news("https://a.test/1", source="Championat"),
-                       _news("https://a.test/2", source="Sovsport")])
+    text = panel(
+        rows=[
+            _news("https://a.test/1", source="Championat"),
+            _news("https://a.test/2", source="Sovsport"),
+        ]
+    )
     assert "⚠️" in text.split("Championat:")[1].split("\n")[0]
     assert "⚠️" not in text.split("Sovsport:")[1].split("\n")[0]
 
 
 # ---------- честность ----------
+
 
 def test_the_panel_admits_when_alerts_are_switched_off(panel, monkeypatch):
     """
@@ -166,16 +200,20 @@ def test_the_price_is_read_from_the_measurement_in_config(panel, monkeypatch):
 
     monkeypatch.setattr(settings, "ENABLE_INSTANT_ALERTS", True)
     monkeypatch.setattr(settings, "ALERT_MIN_LEVEL", 3)
-    monkeypatch.setattr(Settings, "ALERT_FALSE_POSITIVES_PER_DAY",
-                        {4: 1.2, 3: 6.4, 2: 11.0, 1: 40.0}, raising=False)
+    monkeypatch.setattr(
+        Settings, "ALERT_FALSE_POSITIVES_PER_DAY", {4: 1.2, 3: 6.4, 2: 11.0, 1: 40.0}, raising=False
+    )
     text = panel(rows=[_news("https://a.test/1")])
     assert "по замеру ~6 ложных в сутки; строже 4 (~1), мягче 2 (~11)" in text
 
 
-@pytest.mark.parametrize("level, consequence", [
-    (0, "на каждую новость"),
-    (5, "не уйдут никогда"),
-])
+@pytest.mark.parametrize(
+    "level, consequence",
+    [
+        (0, "на каждую новость"),
+        (5, "не уйдут никогда"),
+    ],
+)
 def test_a_threshold_outside_one_to_four_is_called_out(panel, monkeypatch, level, consequence):
     """
     Шкала порога — 1..4 явно. В IMPORTANCE_SCALE есть уровень 0 («не про
@@ -214,11 +252,23 @@ def test_the_training_gate_counts_blind_marks_only(panel):
     from app.services.importance import MIN_EXAMPLES, MIN_POSITIVES
 
     for i in range(79):
-        assert feedback.record("Championat", f"https://a.test/button-{i}",
-                               "Зенит подписал контракт", True, origin="alert", level=4)
-    blind = survey.Card(id=1, url="https://a.test/blind", title="Зенит провёл тренировку",
-                        source="Championat", level=1, dt_pub_utc=time.time(),
-                        dt_detect_utc=time.time())
+        assert feedback.record(
+            "Championat",
+            f"https://a.test/button-{i}",
+            "Зенит подписал контракт",
+            True,
+            origin="alert",
+            level=4,
+        )
+    blind = survey.Card(
+        id=1,
+        url="https://a.test/blind",
+        title="Зенит провёл тренировку",
+        source="Championat",
+        level=1,
+        dt_pub_utc=time.time(),
+        dt_detect_utc=time.time(),
+    )
     assert survey.record_once(blind, "important") == "written"
 
     text = panel(rows=[_news("https://a.test/1")])
@@ -229,7 +279,8 @@ def test_the_training_gate_counts_blind_marks_only(panel):
     assert f"1/{MIN_EXAMPLES}" in gate[0] and f"1/{MIN_POSITIVES}" in gate[0], gate[0]
     assert "79" in buttons[0], buttons[0]
     assert f"/{MIN_EXAMPLES}" not in buttons[0] and f"/{MIN_POSITIVES}" not in buttons[0], (
-        f"кнопочные оценки снова показаны прогрессом к обучению: {buttons[0]}")
+        f"кнопочные оценки снова показаны прогрессом к обучению: {buttons[0]}"
+    )
     assert f"{MIN_POSITIVES}/{MIN_POSITIVES}" not in text
 
 
@@ -241,29 +292,36 @@ def test_the_dictionary_drift_line_appears_only_when_it_matters(panel):
     clean = panel(rows=[_news("https://a.test/1")])
     assert "По текущему словарю выпало" not in clean
 
-    drifted = panel(rows=[
-        _news("https://a.test/3"),
-        _news("https://a.test/4", title="Соболенко вышла в полуфинал US Open"),
-    ])
+    drifted = panel(
+        rows=[
+            _news("https://a.test/3"),
+            _news("https://a.test/4", title="Соболенко вышла в полуфинал US Open"),
+        ]
+    )
     assert "По текущему словарю выпало: 1" in drifted
 
 
 def test_lifetime_counters_are_gone(panel):
     """Монотонно растущее число не меняло ничьё поведение ни разу."""
-    text = panel(rows=[_news("https://a.test/1")],
-                  history=[DigestHistory(items_count=3, dt_created=time.time())])
+    text = panel(
+        rows=[_news("https://a.test/1")],
+        history=[DigestHistory(items_count=3, dt_created=time.time())],
+    )
     assert "Всего новостей" not in text
     assert "Дайджестов отправлено" not in text
 
 
 def test_the_last_digest_says_how_long_ago(panel):
     """Абсолютная метка требовала помнить окно и вычитать в уме."""
-    text = panel(rows=[_news("https://a.test/1")],
-                  history=[DigestHistory(items_count=3, dt_created=time.time() - 9000)])
+    text = panel(
+        rows=[_news("https://a.test/1")],
+        history=[DigestHistory(items_count=3, dt_created=time.time() - 9000)],
+    )
     assert "2 ч 30 мин назад" in text
 
 
 # ---------- необратимая кнопка ----------
+
 
 class _FakeMessage:
     def __init__(self):
@@ -314,8 +372,9 @@ def test_publishing_the_digest_asks_first(run_with_db, monkeypatch):
 
     callback = run_with_db(scenario)
     assert published == [], "первое нажатие не должно ничего публиковать"
-    assert "уйдёт новостей: <b>1</b>" in callback.message.answers[-1], \
+    assert "уйдёт новостей: <b>1</b>" in callback.message.answers[-1], (
         "владелец должен видеть, что именно улетит"
+    )
     assert callback.message.keyboards[-1] is not None, "нужны кнопки подтверждения"
 
 
@@ -333,6 +392,7 @@ def test_an_empty_queue_is_not_worth_a_question(run_with_db, monkeypatch):
 
 def test_the_confirmation_disarms_itself(panel, monkeypatch):
     """Иначе подтверждение нажимается второй раз и в канал уходят два выпуска."""
+
     async def sent(self, force=False):
         return digest_module.DigestOutcome.SENT
 
@@ -357,15 +417,19 @@ def test_cancelling_publishes_nothing(monkeypatch):
 
 # ---------- вспомогательное ----------
 
-@pytest.mark.parametrize("seconds, expected", [
-    (10, "только что"),
-    (300, "5 мин назад"),
-    (3600, "1 ч назад"),
-    (9000, "2 ч 30 мин назад"),
-    (86400, "1 день назад"),
-    (3 * 86400, "3 дня назад"),
-    (10 * 86400, "10 дней назад"),
-])
+
+@pytest.mark.parametrize(
+    "seconds, expected",
+    [
+        (10, "только что"),
+        (300, "5 мин назад"),
+        (3600, "1 ч назад"),
+        (9000, "2 ч 30 мин назад"),
+        (86400, "1 день назад"),
+        (3 * 86400, "3 дня назад"),
+        (10 * 86400, "10 дней назад"),
+    ],
+)
 def test_human_ago(seconds, expected):
     assert human_ago(seconds) == expected
 
@@ -471,17 +535,30 @@ def test_the_panel_and_the_digest_see_the_same_queue(run_with_db, monkeypatch):
         monkeypatch.setattr(admin_module, "async_session", maker)
         monkeypatch.setattr(digest_module, "async_session", maker)
         async with maker() as session:
-            for n, age in enumerate([0, 60, window / 2, window - 60,
-                                     window + 60, window * 2, window * 10]):
-                session.add(_NewsItem(
-                    url=f"https://a.test/{n}", source="Championat",
-                    title="Зенит провёл открытую тренировку",
-                    dt_pub_utc=now - age, dt_detect_utc=now - age, in_digest=False))
+            for n, age in enumerate(
+                [0, 60, window / 2, window - 60, window + 60, window * 2, window * 10]
+            ):
+                session.add(
+                    _NewsItem(
+                        url=f"https://a.test/{n}",
+                        source="Championat",
+                        title="Зенит провёл открытую тренировку",
+                        dt_pub_utc=now - age,
+                        dt_detect_utc=now - age,
+                        in_digest=False,
+                    )
+                )
             # Уже отправленная — её не должен видеть никто.
-            session.add(_NewsItem(
-                url="https://a.test/sent", source="Championat",
-                title="Зенит провёл открытую тренировку",
-                dt_pub_utc=now, dt_detect_utc=now, in_digest=True))
+            session.add(
+                _NewsItem(
+                    url="https://a.test/sent",
+                    source="Championat",
+                    title="Зенит провёл открытую тренировку",
+                    dt_pub_utc=now,
+                    dt_detect_utc=now,
+                    in_digest=True,
+                )
+            )
             await session.commit()
 
         panel_text = (await admin_module.build_admin_panel())[0]
@@ -494,10 +571,8 @@ def test_the_panel_and_the_digest_see_the_same_queue(run_with_db, monkeypatch):
     assert line, f"в панели нет строки очереди: {panel_text}"
     by_panel = int(line[0].split(":")[-1].strip())
 
-    assert by_panel == by_digest, (
-        f"панель показывает {by_panel}, а дайджест возьмёт {by_digest}")
-    assert by_button == by_digest, (
-        f"кнопка обещает {by_button}, а дайджест возьмёт {by_digest}")
+    assert by_panel == by_digest, f"панель показывает {by_panel}, а дайджест возьмёт {by_digest}"
+    assert by_button == by_digest, f"кнопка обещает {by_button}, а дайджест возьмёт {by_digest}"
 
 
 def test_an_unreadable_blind_journal_costs_one_line_not_the_panel(panel):

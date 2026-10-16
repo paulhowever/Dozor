@@ -6,6 +6,7 @@
 участвовала в матчинге ключевиков. Разметка на сайте бывает двух видов,
 и оба надо держать под тестом.
 """
+
 from datetime import timezone
 
 import pytest
@@ -83,6 +84,7 @@ def test_title_last_resort_strips_date_tail(parser):
 # Сам разбор строки живёт в app/services/parser/dates.py и покрыт
 # tests/test_dates.py. Здесь проверяем только то, что относится к разметке:
 # откуда парсер берёт узел с датой.
+
 
 def test_date_is_read_from_the_card_itself(parser):
     """У крупной карточки время лежит внутри неё."""

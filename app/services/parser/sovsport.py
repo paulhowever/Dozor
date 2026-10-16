@@ -11,8 +11,9 @@ from app.services.parser import dates
 from app.services.parser.base import BaseParser
 
 # Типы schema.org, у которых datePublished относится к самой статье.
-ARTICLE_TYPES = frozenset({"NewsArticle", "Article", "BlogPosting",
-                           "ReportageNewsArticle", "WebPage"})
+ARTICLE_TYPES = frozenset(
+    {"NewsArticle", "Article", "BlogPosting", "ReportageNewsArticle", "WebPage"}
+)
 
 
 class SovsportParser(BaseParser):
@@ -20,6 +21,7 @@ class SovsportParser(BaseParser):
     Sovsport.ru (Советский Спорт) HTML parser.
     Parses football and RPL news.
     """
+
     BASE_URL = "https://www.sovsport.ru"
 
     URLS = [
@@ -182,15 +184,15 @@ class SovsportParser(BaseParser):
     async def poll(self):
         items = []
         undated_links = set()
-        titled = 0          # карточек, у которых нашёлся отдельный узел заголовка
+        titled = 0  # карточек, у которых нашёлся отдельный узел заголовка
         async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
             for url in self.URLS:
                 try:
                     r = await client.get(url, headers=self.HTML_HEADERS)
                     r.raise_for_status()
-                    
+
                     html = HTMLParser(r.text)
-                    
+
                     # Find article links - sovsport uses various structures
                     for a in html.css("a[href*='/football/'], a[href*='/news/']"):
                         href = a.attributes.get("href", "")
@@ -199,7 +201,7 @@ class SovsportParser(BaseParser):
                         title = dates.strip_date_prefix(self._extract_title(a))
                         if a.css_first(self.TITLE_SELECTOR):
                             titled += 1
-                        
+
                         if not href or not title:
                             continue
                         if len(title) < 15:
@@ -207,14 +209,14 @@ class SovsportParser(BaseParser):
                         # Skip category/section links
                         if title.lower() in ["футбол", "рпл", "новости", "все новости"]:
                             continue
-                        
+
                         href = self._norm(href)
                         if "sovsport.ru" not in href:
                             continue
-                        
+
                         if not self.is_news_section(href):
                             continue
-                        
+
                         published = self._find_published(a)
                         if published is None:
                             undated_links.add(href)
@@ -222,10 +224,12 @@ class SovsportParser(BaseParser):
                         # Фолбэк на now() стоял здесь, и отличить неизвестность
                         # от «опубликовано только что» было уже нечем.
                         items.append((href, title, published))
-                        
+
                 except Exception as e:
-                    self.log.error(f"Error polling Sovsport ({url}): {type(e).__name__}: {e}",
-                                   exc_info=self.log.isEnabledFor(logging.DEBUG))
+                    self.log.error(
+                        f"Error polling Sovsport ({url}): {type(e).__name__}: {e}",
+                        exc_info=self.log.isEnabledFor(logging.DEBUG),
+                    )
 
         # Компактные карточки даты не несут, поэтому жаловаться каждый цикл
         # бессмысленно — сообщаем при изменении картины. Счётчик в классе:
@@ -239,7 +243,8 @@ class SovsportParser(BaseParser):
             type(self)._last_undated = undated
             self.log.info(
                 f"Sovsport: {undated} of {len(unique)} items without a parsable date; "
-                f"the date is looked up on the article page for those that pass the filter")
+                f"the date is looked up on the article page for those that pass the filter"
+            )
 
         # Узел заголовка есть не у всех карточек — у компактных его и не бывает.
         # Тревожно другое: если он исчез у ВСЕХ, значит сломался селектор.
@@ -250,6 +255,7 @@ class SovsportParser(BaseParser):
             else:
                 self.log.warning(
                     "Sovsport: headline node not found on a single card — the "
-                    "markup has probably changed, titles may include the lead")
+                    "markup has probably changed, titles may include the lead"
+                )
 
         return unique

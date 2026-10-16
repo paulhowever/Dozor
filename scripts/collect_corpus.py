@@ -13,6 +13,7 @@
 Скрипт дописывает в файл, пропуская уже собранные ссылки, поэтому его можно
 гонять несколько раз за разные дни и копить выборку.
 """
+
 import argparse
 import asyncio
 import json
@@ -61,15 +62,17 @@ async def collect():
             items = await cls().poll()
             print(f"  {name:<14} {len(items):>3}")
             for url, title, dt in items:
-                rows.append({
-                    "source": name,
-                    "url": url,
-                    "title": title,
-                    "published": dt.astimezone(timezone.utc).isoformat(),
-                    # Проставляется руками: true / false.
-                    "relevant": None,   # новость про ФК «Зенит»?
-                    "important": None,  # заслуживает мгновенного алерта?
-                })
+                rows.append(
+                    {
+                        "source": name,
+                        "url": url,
+                        "title": title,
+                        "published": dt.astimezone(timezone.utc).isoformat(),
+                        # Проставляется руками: true / false.
+                        "relevant": None,  # новость про ФК «Зенит»?
+                        "important": None,  # заслуживает мгновенного алерта?
+                    }
+                )
         except Exception as e:
             print(f"  {name:<14} ОШИБКА: {e}")
     return rows
@@ -77,7 +80,9 @@ async def collect():
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out", default=None, help="куда писать (по умолчанию data/corpus/<дата>.jsonl)")
+    ap.add_argument(
+        "--out", default=None, help="куда писать (по умолчанию data/corpus/<дата>.jsonl)"
+    )
     args = ap.parse_args()
 
     # Тот же файл, куда пишет боевой сборщик (app/services/corpus.py): сырое

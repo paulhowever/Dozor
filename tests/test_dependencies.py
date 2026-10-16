@@ -13,6 +13,7 @@
 Тест намеренно сравнивает ТЕКСТ файлов, а не установленное окружение:
 окружение покажет совпадение даже тогда, когда один из файлов давно отстал.
 """
+
 import re
 import tomllib
 from pathlib import Path
@@ -64,7 +65,8 @@ def test_both_dependency_lists_name_the_same_packages():
     req, pyp = set(_from_requirements()), set(_from_pyproject())
     assert req == pyp, (
         f"только в requirements.txt: {sorted(req - pyp)}; "
-        f"только в pyproject.toml: {sorted(pyp - req)}")
+        f"только в pyproject.toml: {sorted(pyp - req)}"
+    )
 
 
 def test_both_dependency_lists_pin_the_same_versions():
@@ -75,11 +77,12 @@ def test_both_dependency_lists_pin_the_same_versions():
     а тихо превращает pyproject.toml в документ про чужой код.
     """
     req, pyp = _from_requirements(), _from_pyproject()
-    mismatched = {name: (req[name], pyp[name])
-                  for name in set(req) & set(pyp) if req[name] != pyp[name]}
+    mismatched = {
+        name: (req[name], pyp[name]) for name in set(req) & set(pyp) if req[name] != pyp[name]
+    }
     assert not mismatched, (
-        "разошлись версия или extras (requirements.txt, pyproject.toml): "
-        + repr(mismatched))
+        "разошлись версия или extras (requirements.txt, pyproject.toml): " + repr(mismatched)
+    )
 
 
 def test_every_dependency_is_pinned_exactly():

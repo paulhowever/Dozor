@@ -12,6 +12,7 @@ instance_lock.py` этого не видит: ядро мака не знает 
 Печатает строки `WARN …` и `FAIL …` — их разбирает start.sh — и возвращает 1,
 если есть хоть один FAIL.
 """
+
 import os
 import sys
 
@@ -53,9 +54,7 @@ def check(values: dict, allow_prod: bool) -> tuple[list[str], list[str]]:
 
 def main(argv: list[str]) -> int:
     path = argv[0] if argv else ".env"
-    problems, warnings = check(
-        dotenv_values(path), allow_prod=os.getenv("ZENIT_ALLOW_PROD") == "1"
-    )
+    problems, warnings = check(dotenv_values(path), allow_prod=os.getenv("ZENIT_ALLOW_PROD") == "1")
     # Префикс на КАЖДОЙ строке: start.sh отбирает вывод построчно по началу.
     for text in warnings:
         for line in text.splitlines():

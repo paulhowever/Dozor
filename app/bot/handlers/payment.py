@@ -17,6 +17,7 @@
 была бы способом взять деньги и не дать ничего. Она убрана до тех пор, пока не
 появится подтверждение с подписью, привязка к аккаунту и сверка суммы.
 """
+
 import logging
 import time
 
@@ -81,9 +82,11 @@ def _read_tariffs() -> tuple[dict[int, int], list[str]]:
         # `9:150` вместо `4:150` выглядит рабочей кнопкой, подписка становится
         # активной, а новостей выше четвёртого уровня не существует.
         if level not in IMPORTANCE_SCALE:
-            problems.append(f"{pair!r}: уровня {level} нет на шкале важности "
-                            f"{min(IMPORTANCE_SCALE)}..{max(IMPORTANCE_SCALE)} — "
-                            f"подписчик не получил бы ни одной новости")
+            problems.append(
+                f"{pair!r}: уровня {level} нет на шкале важности "
+                f"{min(IMPORTANCE_SCALE)}..{max(IMPORTANCE_SCALE)} — "
+                f"подписчик не получил бы ни одной новости"
+            )
             continue
         if price < 1:
             problems.append(f"{pair!r}: цена {price} — Telegram не примет такой счёт")
@@ -117,13 +120,21 @@ def _parse_payload(payload: str) -> int | None:
 async def cmd_subscribe(message: Message):
     """Показать тарифы."""
     async with async_session() as session:
-        sub = (await session.execute(select(Subscriber).where(
-            Subscriber.user_id == message.from_user.id))).scalar_one_or_none()
+        sub = (
+            await session.execute(
+                select(Subscriber).where(Subscriber.user_id == message.from_user.id)
+            )
+        ).scalar_one_or_none()
         await _unblock(session, sub)
 
-    rows = [[InlineKeyboardButton(
-        text=f"{NAMES.get(level, level)} — {price} ⭐",
-        callback_data=f"{PAY_PREFIX}{level}")] for level, price in sorted(tariffs().items())]
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=f"{NAMES.get(level, level)} — {price} ⭐", callback_data=f"{PAY_PREFIX}{level}"
+            )
+        ]
+        for level, price in sorted(tariffs().items())
+    ]
     # Кнопки внешней оплаты здесь НЕТ, и это не забывчивость.
     #
     # `grant` вызывается ровно из одного места — обработчика звёзд ниже. Ссылка
@@ -139,14 +150,15 @@ async def cmd_subscribe(message: Message):
     await message.answer(
         "Лента новостей о «Зените» в личку, тридцать дней.\n\n"
         "Тариф — это минимальная важность новости, с которой она вам придёт.",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+    )
 
 
 @router.callback_query(F.data.startswith(PAY_PREFIX))
 async def cb_buy(callback: CallbackQuery):
     """Выставить счёт в звёздах."""
     try:
-        level = int(callback.data[len(PAY_PREFIX):])
+        level = int(callback.data[len(PAY_PREFIX) :])
     except (TypeError, ValueError):
         await callback.answer("Кнопка устарела")
         return
@@ -201,9 +213,13 @@ async def on_paid(message: Message):
     async with async_session() as session:
         try:
             granted = await payments.grant(
-                session, message.from_user.id,
+                session,
+                message.from_user.id,
                 charge_id=sp.telegram_payment_charge_id,
-                source="stars", stars=sp.total_amount or 0, min_level=level)
+                source="stars",
+                stars=sp.total_amount or 0,
+                min_level=level,
+            )
             await session.commit()
         except Exception as e:
             # Ловим начисление ВМЕСТЕ с коммитом, а не только коммит. Упасть
@@ -215,16 +231,22 @@ async def on_paid(message: Message):
             # исходов, и он обязан быть громким: подписчик заплатил и ничего
             # не получил, а вернуть ему деньги можно только руками.
             await session.rollback()
-            log.error(f"PAID BUT NOT GRANTED user={message.from_user.id} "
-                      f"charge={sp.telegram_payment_charge_id}: {type(e).__name__}: {e}",
-                      exc_info=True)
-            await message.answer("Оплата прошла, но доступ выдать не удалось. "
-                                 "Напишите /paysupport — разберёмся вручную.")
+            log.error(
+                f"PAID BUT NOT GRANTED user={message.from_user.id} "
+                f"charge={sp.telegram_payment_charge_id}: {type(e).__name__}: {e}",
+                exc_info=True,
+            )
+            await message.answer(
+                "Оплата прошла, но доступ выдать не удалось. "
+                "Напишите /paysupport — разберёмся вручную."
+            )
             return
 
     if granted:
-        await message.answer("Оплата получена, подписка продлена на 30 дней. "
-                             "Новости начнут приходить в ближайшие минуты.")
+        await message.answer(
+            "Оплата получена, подписка продлена на 30 дней. "
+            "Новости начнут приходить в ближайшие минуты."
+        )
 
 
 async def _unblock(session, sub) -> None:
@@ -272,21 +294,28 @@ async def on_refunded(message: Message):
             await session.rollback()
             # Деньги у подписчика, доступ у него же. Громко, потому что дальше
             # это чинится только руками.
-            log.error(f"REFUNDED BUT NOT REVOKED user={message.from_user.id} "
-                      f"charge={charge}: {type(e).__name__}: {e}", exc_info=True)
+            log.error(
+                f"REFUNDED BUT NOT REVOKED user={message.from_user.id} "
+                f"charge={charge}: {type(e).__name__}: {e}",
+                exc_info=True,
+            )
             return
 
     if revoked:
-        await message.answer("Оплата возвращена, доступ к ленте снят.\n\n"
-                             "Подписаться снова: /subscribe")
+        await message.answer(
+            "Оплата возвращена, доступ к ленте снят.\n\nПодписаться снова: /subscribe"
+        )
 
 
 @router.message(Command("status"))
 async def cmd_status(message: Message):
     """Что с подпиской."""
     async with async_session() as session:
-        sub = (await session.execute(select(Subscriber).where(
-            Subscriber.user_id == message.from_user.id))).scalar_one_or_none()
+        sub = (
+            await session.execute(
+                select(Subscriber).where(Subscriber.user_id == message.from_user.id)
+            )
+        ).scalar_one_or_none()
         await _unblock(session, sub)
 
     if sub is None or not subscriptions.is_active(sub):
@@ -295,8 +324,7 @@ async def cmd_status(message: Message):
 
     days = int((sub.paid_until - time.time()) / 86400)
     await message.answer(
-        f"Тариф: {NAMES.get(sub.min_level, sub.min_level)}\n"
-        f"Осталось дней: {days}\n"
+        f"Тариф: {NAMES.get(sub.min_level, sub.min_level)}\nОсталось дней: {days}\n"
     )
 
 
@@ -326,11 +354,11 @@ async def cmd_refund(message: Message):
     user_id, charge_id = int(parts[1]), parts[2]
 
     try:
-        await bot.refund_star_payment(user_id=user_id,
-                                      telegram_payment_charge_id=charge_id)
+        await bot.refund_star_payment(user_id=user_id, telegram_payment_charge_id=charge_id)
     except Exception as e:
-        log.error(f"Refund of {charge_id} for {user_id} failed: "
-                  f"{type(e).__name__}: {e}", exc_info=True)
+        log.error(
+            f"Refund of {charge_id} for {user_id} failed: {type(e).__name__}: {e}", exc_info=True
+        )
         await message.answer(f"Telegram отказал: {type(e).__name__}. Доступ не тронут.")
         return
 
@@ -341,15 +369,18 @@ async def cmd_refund(message: Message):
         except Exception as e:
             await session.rollback()
             # Деньги уже вернули, а доступ остался. Громко: дальше только руками.
-            log.error(f"REFUNDED BUT NOT REVOKED user={user_id} charge={charge_id}: "
-                      f"{type(e).__name__}: {e}", exc_info=True)
-            await message.answer("Деньги вернули, но доступ снять не удалось. "
-                                 "Подробности в логе.")
+            log.error(
+                f"REFUNDED BUT NOT REVOKED user={user_id} charge={charge_id}: "
+                f"{type(e).__name__}: {e}",
+                exc_info=True,
+            )
+            await message.answer("Деньги вернули, но доступ снять не удалось. Подробности в логе.")
             return
 
     await message.answer(
-        f"Возврат {charge_id} выполнен." +
-        ("" if revoked else " Платёж нам неизвестен — доступ не менялся."))
+        f"Возврат {charge_id} выполнен."
+        + ("" if revoked else " Платёж нам неизвестен — доступ не менялся.")
+    )
 
 
 @router.message(Command("paysupport"))
@@ -360,4 +391,5 @@ async def cmd_paysupport(message: Message):
         "Подписка — тридцать дней с момента оплаты, автопродления нет: "
         "чтобы продлить, оплатите ещё раз.\n"
         "Если деньги списались, а доступа нет — напишите сюда, разберёмся вручную.\n\n"
-        "Текущее состояние: /status")
+        "Текущее состояние: /status"
+    )

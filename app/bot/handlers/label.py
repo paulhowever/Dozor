@@ -12,6 +12,7 @@ Telegram после записи оценку не отменяет, поэто�
 повтором служит живая кнопка. На каждое нажатие — ровно один ответ, иначе
 Telegram крутит кнопку как зависшую.
 """
+
 import logging
 import re
 
@@ -29,8 +30,9 @@ router = Router()
 ONLY_PRIVATE = "Разметка — только в личке с ботом"
 
 # lbl:{буква вердикта}:{id новости}:{8 hex отпечатка ссылки}
-_PRESS = re.compile(re.escape(survey.PREFIX) + "([" + "".join(survey.CODES) + "])"
-                    + r":([0-9]{1,19}):([0-9a-f]{8})")
+_PRESS = re.compile(
+    re.escape(survey.PREFIX) + "([" + "".join(survey.CODES) + "])" + r":([0-9]{1,19}):([0-9a-f]{8})"
+)
 
 
 def parse(data: str | None):
@@ -87,9 +89,14 @@ async def _send_next(msg) -> None:
     if card is None:
         await _safe(answer(f"Размечать нечего: оценено всё ({done}). Новые придут с опросами."))
         return
-    await _safe(answer(survey.render_card(card, done + 1),
-                       reply_markup=survey.card_keyboard(card),
-                       disable_web_page_preview=True, disable_notification=True))
+    await _safe(
+        answer(
+            survey.render_card(card, done + 1),
+            reply_markup=survey.card_keyboard(card),
+            disable_web_page_preview=True,
+            disable_notification=True,
+        )
+    )
 
 
 @router.message(Command("label"))

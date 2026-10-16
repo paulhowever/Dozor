@@ -17,6 +17,7 @@
 как на тренд, а не на абсолют. Свободный комментарий рядом ценнее балла: он
 называет причину, а балл только её итог.
 """
+
 import json
 import logging
 import os
@@ -92,12 +93,14 @@ def due_day(now: float | None = None) -> str | None:
     """
     moment = datetime.fromtimestamp(now if now is not None else time.time(), _tz())
     # Если час ещё не наступил, кандидат — вчерашние сутки: вечер мог быть проспан.
-    day = moment.date() if moment.hour >= settings.DAILY_REVIEW_HOUR \
+    day = (
+        moment.date()
+        if moment.hour >= settings.DAILY_REVIEW_HOUR
         else moment.date() - timedelta(days=1)
+    )
     date = day.strftime("%Y-%m-%d")
 
-    due_at = _tz().localize(datetime(day.year, day.month, day.day,
-                                     settings.DAILY_REVIEW_HOUR))
+    due_at = _tz().localize(datetime(day.year, day.month, day.day, settings.DAILY_REVIEW_HOUR))
     if (moment - due_at).total_seconds() > MAX_LATE_HOURS * 3600:
         return None
     if date in _undeliverable:
@@ -116,21 +119,38 @@ async def counters(start_ts: float, end_ts: float) -> dict:
     """
     async with async_session() as session:
         alerts = await session.scalar(
-            select(func.count()).select_from(NewsItem).where(
+            select(func.count())
+            .select_from(NewsItem)
+            .where(
                 NewsItem.is_strict == True,  # noqa: E712 — SQL, не Python
                 NewsItem.alert_pending == False,  # noqa: E712
-                NewsItem.dt_detect_utc >= start_ts, NewsItem.dt_detect_utc < end_ts))
+                NewsItem.dt_detect_utc >= start_ts,
+                NewsItem.dt_detect_utc < end_ts,
+            )
+        )
         digested = await session.scalar(
-            select(func.count()).select_from(NewsItem).where(
+            select(func.count())
+            .select_from(NewsItem)
+            .where(
                 NewsItem.in_digest == True,  # noqa: E712
-                NewsItem.dt_detect_utc >= start_ts, NewsItem.dt_detect_utc < end_ts))
+                NewsItem.dt_detect_utc >= start_ts,
+                NewsItem.dt_detect_utc < end_ts,
+            )
+        )
         found = await session.scalar(
-            select(func.count()).select_from(NewsItem).where(
-                NewsItem.dt_detect_utc >= start_ts, NewsItem.dt_detect_utc < end_ts))
+            select(func.count())
+            .select_from(NewsItem)
+            .where(NewsItem.dt_detect_utc >= start_ts, NewsItem.dt_detect_utc < end_ts)
+        )
 
     marks = feedback.count_between(start_ts, end_ts)
-    return {"alerts": alerts or 0, "digested": digested or 0, "found": found or 0,
-            "labeled": marks["total"], "labeled_important": marks["important"]}
+    return {
+        "alerts": alerts or 0,
+        "digested": digested or 0,
+        "found": found or 0,
+        "labeled": marks["total"],
+        "labeled_important": marks["important"],
+    }
 
 
 def render(date: str, data: dict) -> str:
@@ -150,18 +170,21 @@ def render(date: str, data: dict) -> str:
         f"📰 В дайджестах: {data.get('digested', 0)}",
     ]
     if data.get("labeled"):
-        lines.append(f"🏷 Оценено кнопками: {data['labeled']}"
-                     f" (важными {data.get('labeled_important', 0)})")
+        lines.append(
+            f"🏷 Оценено кнопками: {data['labeled']} (важными {data.get('labeled_important', 0)})"
+        )
     lines += ["", "Насколько полезной была лента? <b>1</b> — мусор, <b>10</b> — отлично."]
     return "\n".join(lines)
 
 
 def keyboard(date: str) -> InlineKeyboardMarkup:
     """Кнопки 1–10. Дата внутри callback_data, чтобы вчерашняя не молчала."""
-    buttons = [InlineKeyboardButton(text=str(n), callback_data=f"day:{date}:{n}")
-               for n in range(1, 11)]
+    buttons = [
+        InlineKeyboardButton(text=str(n), callback_data=f"day:{date}:{n}") for n in range(1, 11)
+    ]
     return InlineKeyboardMarkup(
-        inline_keyboard=[buttons[i:i + ROW] for i in range(0, len(buttons), ROW)])
+        inline_keyboard=[buttons[i : i + ROW] for i in range(0, len(buttons), ROW)]
+    )
 
 
 # ---------- хранилище ----------
@@ -169,6 +192,7 @@ def keyboard(date: str) -> InlineKeyboardMarkup:
 # Строка на сутки, поэтому обновление переписывает файл целиком: за год это
 # триста строк. Пишем через временный файл и os.replace — иначе падение
 # посреди записи оставило бы обрезанный журнал вместо накопленного.
+
 
 def _load() -> list[dict]:
     """
@@ -184,8 +208,7 @@ def _load() -> list[dict]:
     if not REVIEW_PATH.exists():
         return []
     rows = []
-    for number, line in enumerate(
-            REVIEW_PATH.read_text(encoding="utf-8").splitlines(), 1):
+    for number, line in enumerate(REVIEW_PATH.read_text(encoding="utf-8").splitlines(), 1):
         if not line.strip():
             continue
         try:
@@ -222,9 +245,15 @@ def record_card(date: str, message_id: int, chat_id=None, data: dict = None) -> 
         rows = _load()
         previous = next((r for r in rows if r.get("date") == date), None)
         rows = [r for r in rows if r.get("date") != date]
-        card = {"date": date, "message_id": message_id, "chat_id": chat_id,
-                "counters": data or {}, "score": None, "comments": [],
-                "sent_at": datetime.now(pytz.utc).isoformat()}
+        card = {
+            "date": date,
+            "message_id": message_id,
+            "chat_id": chat_id,
+            "counters": data or {},
+            "score": None,
+            "comments": [],
+            "sent_at": datetime.now(pytz.utc).isoformat(),
+        }
         if previous:
             for field in ("score", "scored_at", "comments", "commented_at"):
                 if previous.get(field) not in (None, []):
@@ -355,8 +384,10 @@ def render_empty_day(date: str) -> str:
             lines.append(f"  • {name} — не даёт нового, тревога ушла в личку")
     else:
         lines.append("Источники отвечают — значит дело не в них.")
-    lines += ["", "<i>Пустые сутки — это обычно поломка, а не тихий день. "
-                  "Стоит заглянуть в логи.</i>"]
+    lines += [
+        "",
+        "<i>Пустые сутки — это обычно поломка, а не тихий день. Стоит заглянуть в логи.</i>",
+    ]
     return "\n".join(lines)
 
 
@@ -415,8 +446,10 @@ async def ask(for_date: str | None = None, now: float | None = None) -> bool:
         # Карточка уже в канале. Больше её за эти сутки не предлагать: строки в
         # журнале нет, и без отметки due_day слал бы её снова каждую проверку.
         _undeliverable.add(date)
-        log.error(f"Daily review for {date} reached the channel but was not journalled; "
-                  f"the owner's answers to it cannot be recorded. No further attempts today")
+        log.error(
+            f"Daily review for {date} reached the channel but was not journalled; "
+            f"the owner's answers to it cannot be recorded. No further attempts today"
+        )
         return False
     log.info(f"Daily review for {date} sent: {data}")
     return True

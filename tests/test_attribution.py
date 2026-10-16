@@ -9,6 +9,7 @@
 Ни одна из трёх правок не делает бота законным сама по себе. Каждая убирает
 конкретный довод против него.
 """
+
 from app.services.parser import base as base_module
 from app.services.parser import rss_base
 
@@ -28,11 +29,9 @@ def test_the_bot_introduces_itself_honestly():
     ровно так же, как под Chrome. Риск блокировки оказался нулевым.
     """
     ua = base_module.BaseParser.USER_AGENT
-    assert "Mozilla" not in ua and "Chrome" not in ua, (
-        f"бот всё ещё притворяется браузером: {ua}")
+    assert "Mozilla" not in ua and "Chrome" not in ua, f"бот всё ещё притворяется браузером: {ua}"
     assert "ZenitWatcher" in ua, f"в представлении нет имени бота: {ua}"
-    assert "http" in ua, (
-        f"нет ссылки, по которой источник может узнать, кто к нему ходит: {ua}")
+    assert "http" in ua, f"нет ссылки, по которой источник может узнать, кто к нему ходит: {ua}"
 
 
 def test_a_plain_author_name_survives():
@@ -83,9 +82,17 @@ def test_the_author_is_stored_with_the_news(run_with_db, monkeypatch):
             return []
 
     async def scenario(maker):
-        await _Parser().save_items("Championat", [
-            ("https://a.test/1", "Зенит подписал контракт с нападающим",
-             datetime.now(timezone.utc), "Иван Петров")])
+        await _Parser().save_items(
+            "Championat",
+            [
+                (
+                    "https://a.test/1",
+                    "Зенит подписал контракт с нападающим",
+                    datetime.now(timezone.utc),
+                    "Иван Петров",
+                )
+            ],
+        )
         async with maker() as session:
             return (await session.execute(select(NewsItem))).scalars().one()
 
@@ -115,9 +122,16 @@ def test_news_without_an_author_still_saves(run_with_db, monkeypatch):
             return []
 
     async def scenario(maker):
-        await _Parser().save_items("Championat", [
-            ("https://a.test/2", "Зенит подписал контракт с нападающим",
-             datetime.now(timezone.utc))])
+        await _Parser().save_items(
+            "Championat",
+            [
+                (
+                    "https://a.test/2",
+                    "Зенит подписал контракт с нападающим",
+                    datetime.now(timezone.utc),
+                )
+            ],
+        )
         async with maker() as session:
             return (await session.execute(select(NewsItem))).scalars().one()
 
@@ -132,18 +146,19 @@ def test_the_alert_names_the_author_when_there_is_one():
     """
     from app.services.alerts import AlertService
 
-    text = AlertService().render("Championat", "Зенит подписал контракт",
-                                 "https://a.test/1", author="Иван Петров")
+    text = AlertService().render(
+        "Championat", "Зенит подписал контракт", "https://a.test/1", author="Иван Петров"
+    )
     assert "Иван Петров" in text, f"автор не указан: {text}"
 
 
 def test_the_alert_stays_clean_without_an_author():
     from app.services.alerts import AlertService
 
-    text = AlertService().render("Championat", "Зенит подписал контракт",
-                                 "https://a.test/1", author="")
-    assert "Автор" not in text and "None" not in text, (
-        f"в алерте без автора появился мусор: {text}")
+    text = AlertService().render(
+        "Championat", "Зенит подписал контракт", "https://a.test/1", author=""
+    )
+    assert "Автор" not in text and "None" not in text, f"в алерте без автора появился мусор: {text}"
 
 
 def test_the_feed_author_reaches_the_item():
@@ -161,8 +176,14 @@ def test_the_feed_author_reaches_the_item():
             return dict.get(self, key, default)
 
     parsed = time.gmtime()
-    entries = [_Entry(link="https://a.test/1", title="Зенит подписал контракт",
-                      published_parsed=parsed, author="Иван Петров")]
+    entries = [
+        _Entry(
+            link="https://a.test/1",
+            title="Зенит подписал контракт",
+            published_parsed=parsed,
+            author="Иван Петров",
+        )
+    ]
 
     class _Parser(rss_base.RssParser):
         BASE_URL = "https://a.test"
@@ -195,6 +216,7 @@ def test_the_bot_says_where_to_complain(run_with_db):
             self.replies.append(text)
 
     from app.core.config import settings
+
     before = settings.ABUSE_CONTACT
     settings.ABUSE_CONTACT = "abuse@example.test"
 
@@ -209,4 +231,5 @@ def test_the_bot_says_where_to_complain(run_with_db):
     text = run_with_db(scenario).replies[0]
     assert "@" in text, f"в приветствии нет адреса для связи: {text[:200]}"
     assert "правообладател" in text.lower() or "жалоб" in text.lower(), (
-        f"не сказано, куда писать по поводу материалов: {text[:200]}")
+        f"не сказано, куда писать по поводу материалов: {text[:200]}"
+    )

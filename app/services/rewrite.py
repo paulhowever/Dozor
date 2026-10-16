@@ -19,6 +19,7 @@
 исходном заголовке. Факт здесь — число или имя собственное, то есть ровно то,
 чем новость отличается от соседней.
 """
+
 import logging
 import re
 from typing import NamedTuple
@@ -78,8 +79,7 @@ def verify(original: str, draft: str) -> Verdict:
         return Verdict(False, "пересказ пуст")
 
     if len(draft) > len(original) * MAX_LENGTH_RATIO:
-        return Verdict(False, f"пересказ длиннее исходника "
-                              f"({len(draft)} против {len(original)})")
+        return Verdict(False, f"пересказ длиннее исходника ({len(draft)} против {len(original)})")
 
     invented = _NUMBER.findall(draft)
     known = set(_NUMBER.findall(original))
@@ -172,5 +172,4 @@ def make_post(title: str, url: str, source: str, author: str = "") -> str:
     credit = escape_html(source)
     if author:
         credit += f" · {escape_html(author)}"
-    return (f"{escape_html(text)}\n\n"
-            f"<a href='{escape_attr(url)}'>{credit}</a>")
+    return f"{escape_html(text)}\n\n<a href='{escape_attr(url)}'>{credit}</a>"

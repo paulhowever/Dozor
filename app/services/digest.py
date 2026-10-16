@@ -2,6 +2,7 @@
 Digest Service - Generates and sends periodic news digests.
 Uses RelevanceService for relevance checks and scoring.
 """
+
 import asyncio
 import logging
 import time
@@ -27,11 +28,13 @@ class DigestOutcome(str, Enum):
     молчания: кнопка админки рапортовала «отправлен» и когда слать было нечего,
     и когда отправка упала.
     """
-    SENT = "sent"           # ушло в канал
-    NOTHING = "nothing"     # нечего слать: пусто, всё вне окна или нерелевантно
-    NIGHT = "night"         # ночной режим, вызов без force
-    WAITING = "waiting"     # очередь ещё копится: меньше порога и ждёт недолго
-    FAILED = "failed"       # отправка или запись не удались
+
+    SENT = "sent"  # ушло в канал
+    NOTHING = "nothing"  # нечего слать: пусто, всё вне окна или нерелевантно
+    NIGHT = "night"  # ночной режим, вызов без force
+    WAITING = "waiting"  # очередь ещё копится: меньше порога и ждёт недолго
+    FAILED = "failed"  # отправка или запись не удались
+
 
 # Выпуск собирается из трёх мест: интервальная джоба, утренний крон и кнопка
 # админки. max_instances у планировщика защищает джобу только от самой себя, а
@@ -58,19 +61,22 @@ def pending_in_window(now: float | None = None):
     Возвращает кортеж условий SQLAlchemy, готовый к распаковке в where().
     """
     cutoff = (now if now is not None else time.time()) - WINDOW_HOURS * 3600
-    return (NewsItem.in_digest == False,  # noqa: E712 — SQL, не Python
-            NewsItem.dt_detect_utc > cutoff)
+    return (
+        NewsItem.in_digest == False,  # noqa: E712 — SQL, не Python
+        NewsItem.dt_detect_utc > cutoff,
+    )
 
 
 def stale_outside_window(now: float | None = None):
     """Обратное: ждёт отправки, но окно уже прошло. Отправлено не будет никогда."""
     cutoff = (now if now is not None else time.time()) - WINDOW_HOURS * 3600
-    return (NewsItem.in_digest == False,  # noqa: E712
-            NewsItem.dt_detect_utc <= cutoff)
+    return (
+        NewsItem.in_digest == False,  # noqa: E712
+        NewsItem.dt_detect_utc <= cutoff,
+    )
 
 
 class DigestService:
-
     # Со скольки часов молчит автодайджест. Верхняя граница — настройка
     # MORNING_DIGEST_HOUR: её печатают панель и приветствие.
     NIGHT_STARTS_AT = 1
@@ -109,10 +115,6 @@ class DigestService:
     def __init__(self):
         self.log = logging.getLogger("DigestService")
 
-
-
-
-
     def _render_item(self, item, prefix, duplicates) -> str:
         """Одна строка новости со ссылкой и пометкой о дублях."""
         clean_title = escape_html(clip_title(item.title, self.TITLE_LIMIT))
@@ -124,7 +126,6 @@ class DigestService:
             line += f" <i>(также: {names})</i>"
         return line
 
-
     def _highlights(self, scored_items):
         """
         Новости, ради которых стоит читать выпуск.
@@ -134,8 +135,9 @@ class DigestService:
         обещать «важных: 1» там, где важным по нашему же определению не было
         ничего.
         """
-        return [triple for triple in scored_items
-                if triple[1] >= settings.ALERT_MIN_LEVEL][:self.MAX_HIGHLIGHTS]
+        return [triple for triple in scored_items if triple[1] >= settings.ALERT_MIN_LEVEL][
+            : self.MAX_HIGHLIGHTS
+        ]
 
     def _highlight_block(self, highlights, duplicates) -> list[str]:
         """
@@ -170,10 +172,13 @@ class DigestService:
         """
         if not highlights:
             return None
-        rows = [[
-            InlineKeyboardButton(text=f"{n} ✅ важно", callback_data=f"fbd:1:{item.id}"),
-            InlineKeyboardButton(text=f"{n} ❌ нет", callback_data=f"fbd:0:{item.id}"),
-        ] for n, (item, _, _) in enumerate(highlights, 1)]
+        rows = [
+            [
+                InlineKeyboardButton(text=f"{n} ✅ важно", callback_data=f"fbd:1:{item.id}"),
+                InlineKeyboardButton(text=f"{n} ❌ нет", callback_data=f"fbd:0:{item.id}"),
+            ]
+            for n, (item, _, _) in enumerate(highlights, 1)
+        ]
         return InlineKeyboardMarkup(inline_keyboard=rows)
 
     def _build_parts(self, scored_items, duplicates):
@@ -193,9 +198,11 @@ class DigestService:
         highlights = self._highlights(scored_items)
         # Урезаем, пока блок не влезает в свой потолок. Выброшенное не теряется:
         # оно возвращается в список по источникам ниже.
-        while highlights and sum(
-                len(line) + 1 for line in self._highlight_block(highlights, duplicates)
-        ) > self.HIGHLIGHT_BUDGET:
+        while (
+            highlights
+            and sum(len(line) + 1 for line in self._highlight_block(highlights, duplicates))
+            > self.HIGHLIGHT_BUDGET
+        ):
             highlights = highlights[:-1]
 
         highlight_ids = {item.id for item, _, _ in highlights}
@@ -212,7 +219,7 @@ class DigestService:
                 continue
             groups.setdefault(item.source, []).append((item, score, prefix))
 
-        parts = []          # [[ (строка, новость|None), ... ], ...]
+        parts = []  # [[ (строка, новость|None), ... ], ...]
         current, size = [], 0
 
         def budget():
@@ -251,8 +258,8 @@ class DigestService:
 
         # Лишнее не выбрасываем: оно просто не помечается отправленным и уедет
         # следующим выпуском.
-        dropped = parts[settings.MAX_DIGEST_PARTS:]
-        parts = parts[:settings.MAX_DIGEST_PARTS]
+        dropped = parts[settings.MAX_DIGEST_PARTS :]
+        parts = parts[: settings.MAX_DIGEST_PARTS]
         deferred = [item for part in dropped for _, item in part if item is not None]
 
         rendered = []
@@ -296,7 +303,8 @@ class DigestService:
                 # пропустить такой случай значит остановить дайджест насовсем.
                 self.log.error(
                     f"Digest part {n} is {len(text)} chars, over the Telegram limit; "
-                    f"dropping {len(items)} item(s) from it to keep the digest moving")
+                    f"dropping {len(items)} item(s) from it to keep the digest moving"
+                )
                 deferred += items
                 continue
             rendered.append((text, items, keyboard))
@@ -322,11 +330,13 @@ class DigestService:
         if waited_h >= settings.DIGEST_MAX_HOLD_HOURS:
             self.log.info(
                 f"Digest goes out short ({len(items)} items): the oldest has "
-                f"waited {waited_h:.1f} h")
+                f"waited {waited_h:.1f} h"
+            )
             return False
         self.log.info(
             f"Digest accumulating: {len(items)} of {settings.DIGEST_MIN_ITEMS} items, "
-            f"the oldest waited {waited_h:.1f} h of {settings.DIGEST_MAX_HOLD_HOURS}")
+            f"the oldest waited {waited_h:.1f} h of {settings.DIGEST_MAX_HOLD_HOURS}"
+        )
         return True
 
     def is_night_mode(self) -> bool:
@@ -357,9 +367,7 @@ class DigestService:
         """
         async with async_session() as session:
             result = await session.execute(
-                update(NewsItem)
-                .where(*stale_outside_window())
-                .values(in_digest=True)
+                update(NewsItem).where(*stale_outside_window()).values(in_digest=True)
             )
             await session.commit()
         retired = result.rowcount or 0
@@ -416,9 +424,9 @@ class DigestService:
                 for item in items:
                     score, prefix = importance.score(item.title)
                     scored_items.append((item, score, prefix))
-            
+
                 scored_items.sort(key=lambda x: -x[1])
-            
+
                 scored_items, duplicates = await dedup.collapse(scored_items, session)
 
                 parts, deferred = self._build_parts(scored_items, duplicates)
@@ -444,7 +452,7 @@ class DigestService:
                             chat_id=settings.TELEGRAM_CHANNEL,
                             text=text,
                             reply_markup=keyboard,
-                            disable_web_page_preview=True
+                            disable_web_page_preview=True,
                         )
                     except Exception as e:
                         self.log.error(
@@ -461,8 +469,12 @@ class DigestService:
                 # Схлопнутые дубли уходят вместе со своим представителем: показывать
                 # их отдельно незачем, но и перебирать вечно тоже.
                 sent_ids = {item.id for item in sent_items}
-                collapsed = [other for head_id, group in duplicates.items()
-                             if head_id in sent_ids for other in group]
+                collapsed = [
+                    other
+                    for head_id, group in duplicates.items()
+                    if head_id in sent_ids
+                    for other in group
+                ]
                 for item in sent_items + collapsed:
                     item.in_digest = True
 

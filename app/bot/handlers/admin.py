@@ -26,13 +26,15 @@ log = logging.getLogger("AdminPanel")
 router = Router()
 
 # Reusable keyboard for admin panel
-ADMIN_KB = InlineKeyboardMarkup(inline_keyboard=[
-    [InlineKeyboardButton(text="📢 Отправить дайджест", callback_data="admin_force_digest")],
-    [InlineKeyboardButton(text="🧹 Очистить нерелевантные", callback_data="admin_cleanup")],
-    [InlineKeyboardButton(text="🔄 Обновить статистику", callback_data="admin_refresh")],
-    # Разметка вслепую (P-39): кнопку ловит label.cb_label по префиксу lbl:.
-    [InlineKeyboardButton(text="🎯 Разметка вслепую", callback_data="lbl:go")],
-])
+ADMIN_KB = InlineKeyboardMarkup(
+    inline_keyboard=[
+        [InlineKeyboardButton(text="📢 Отправить дайджест", callback_data="admin_force_digest")],
+        [InlineKeyboardButton(text="🧹 Очистить нерелевантные", callback_data="admin_cleanup")],
+        [InlineKeyboardButton(text="🔄 Обновить статистику", callback_data="admin_refresh")],
+        # Разметка вслепую (P-39): кнопку ловит label.cb_label по префиксу lbl:.
+        [InlineKeyboardButton(text="🎯 Разметка вслепую", callback_data="lbl:go")],
+    ]
+)
 
 
 def is_admin(user_id: int) -> bool:
@@ -73,17 +75,18 @@ async def build_admin_panel() -> tuple[str, InlineKeyboardMarkup]:
 
     async with async_session() as session:
         last_digest_row = await session.scalar(
-            select(DigestHistory).order_by(DigestHistory.dt_created.desc()).limit(1))
+            select(DigestHistory).order_by(DigestHistory.dt_created.desc()).limit(1)
+        )
 
         # Очередь спрашиваем у самого дайджеста, а не повторяем его условие за
         # ним. Раньше здесь стояла копия предиката, и панель показывала 44 там,
         # где в канал уходила одна новость.
         pending_items = await DigestService()._pending_items(session)
-        stale = await session.scalar(
-            select(func.count(NewsItem.id)).where(*stale_outside_window()))
+        stale = await session.scalar(select(func.count(NewsItem.id)).where(*stale_outside_window()))
 
         fresh = await session.execute(
-            select(NewsItem.source, func.max(NewsItem.dt_detect_utc)).group_by(NewsItem.source))
+            select(NewsItem.source, func.max(NewsItem.dt_detect_utc)).group_by(NewsItem.source)
+        )
         last_seen = dict(fresh.fetchall())
 
     pending_all = len(pending_items)
@@ -92,7 +95,8 @@ async def build_admin_panel() -> tuple[str, InlineKeyboardMarkup]:
     # появляется ровно тогда, когда между вставкой и показом правили словари, —
     # вот её и показываем, и только когда она есть.
     dropped_by_rules = sum(
-        1 for item in pending_items if not relevance.is_zenit_relevant(item.title))
+        1 for item in pending_items if not relevance.is_zenit_relevant(item.title)
+    )
 
     marks_today = {"total": day["labeled"], "important": day["labeled_important"]}
     marks = feedback.stats()
@@ -117,8 +121,11 @@ async def build_admin_panel() -> tuple[str, InlineKeyboardMarkup]:
         junk = marks_today["total"] - marks_today["important"]
         lines.append(f"• 🏷 Оценено вами: {marks_today['total']}, из них неважными {junk}")
 
-    lines += ["", f"📬 <b>Очередь</b> (окно {DigestService.WINDOW_HOURS} ч)",
-              f"• Ждут отправки: {pending_all}"]
+    lines += [
+        "",
+        f"📬 <b>Очередь</b> (окно {DigestService.WINDOW_HOURS} ч)",
+        f"• Ждут отправки: {pending_all}",
+    ]
     if stale:
         lines.append(f"• Протухло вне окна: {stale} — не уйдут никогда")
     if dropped_by_rules:
@@ -189,8 +196,10 @@ def _night_line() -> str:
     кнопка отправляет принудительно, обходя проверку.
     """
     if DigestService().is_night_mode():
-        return (f"🌙 Ночной режим до {settings.MORNING_DIGEST_HOUR}:00 — автодайджест молчит, "
-                f"алерты идут, кнопка отправит принудительно")
+        return (
+            f"🌙 Ночной режим до {settings.MORNING_DIGEST_HOUR}:00 — автодайджест молчит, "
+            f"алерты идут, кнопка отправит принудительно"
+        )
     return "☀️ Дневной режим"
 
 
@@ -212,13 +221,13 @@ def _alerts_line() -> str:
     # IMPORTANCE_SCALE есть 0, и порог 0 прошёл бы как допустимый. Печатать
     # «строже 4» при пороге 5 значило бы называть строгим более мягкое значение.
     if level > 4:
-        return (f"🔔 <b>Порог алерта:</b> {level} — вне шкалы 1–4, "
-                f"алерты не уйдут никогда")
+        return f"🔔 <b>Порог алерта:</b> {level} — вне шкалы 1–4, алерты не уйдут никогда"
     if level < 1:
-        return (f"🔔 <b>Порог алерта:</b> {level} — вне шкалы 1–4, "
-                f"алерт уйдёт на каждую новость")
-    return (f"🔔 <b>Порог алерта:</b> {level} — по замеру {cost[level]} ложных "
-            f"в сутки; строже 4 ({cost[4]}), мягче 2 ({cost[2]})")
+        return f"🔔 <b>Порог алерта:</b> {level} — вне шкалы 1–4, алерт уйдёт на каждую новость"
+    return (
+        f"🔔 <b>Порог алерта:</b> {level} — по замеру {cost[level]} ложных "
+        f"в сутки; строже 4 ({cost[4]}), мягче 2 ({cost[2]})"
+    )
 
 
 def _labels_lines(blind: dict | None, marks: dict) -> list[str]:
@@ -235,14 +244,18 @@ def _labels_lines(blind: dict | None, marks: dict) -> list[str]:
     if blind is None:
         gate = "🎯 <b>Вслепую:</b> журнал не читается — подробности в логе"
     else:
-        gate = (f"🎯 <b>Вслепую:</b> {blind['rated']}/{MIN_EXAMPLES}, "
-                f"важных {blind['important']}/{MIN_POSITIVES} "
-                f"(ниже порога алерта — {blind['important_low']}) · "
-                f"не про «Зенит» {blind['not_zenit']} · не знаю {blind['skipped']}")
+        gate = (
+            f"🎯 <b>Вслепую:</b> {blind['rated']}/{MIN_EXAMPLES}, "
+            f"важных {blind['important']}/{MIN_POSITIVES} "
+            f"(ниже порога алерта — {blind['important_low']}) · "
+            f"не про «Зенит» {blind['not_zenit']} · не знаю {blind['skipped']}"
+        )
     return [
         gate,
-        (f"🏷 Под алертами и в «Главном»: {marks['total']} (важных {marks['important']}) "
-         f"— с подсказкой правил, в ворота не входят"),
+        (
+            f"🏷 Под алертами и в «Главном»: {marks['total']} (важных {marks['important']}) "
+            f"— с подсказкой правил, в ворота не входят"
+        ),
     ]
 
 
@@ -267,7 +280,9 @@ async def cmd_admin(message: Message):
         text, kb = await build_admin_panel()
     except Exception as e:
         log.error(f"Admin: building the panel failed: {type(e).__name__}: {e}", exc_info=True)
-        await message.answer(f"⚠️ Не удалось собрать панель: {type(e).__name__}. Подробности в логе.")
+        await message.answer(
+            f"⚠️ Не удалось собрать панель: {type(e).__name__}. Подробности в логе."
+        )
         return
     await message.answer(text, reply_markup=kb)
 
@@ -286,7 +301,8 @@ async def cmd_chatid(message: Message):
     await message.answer(
         f"ID этой беседы: {message.chat.id}\n"
         f"Чтобы тревоги о молчащих источниках шли сюда, в .env: "
-        f"ALERT_CHAT_ID={message.chat.id}")
+        f"ALERT_CHAT_ID={message.chat.id}"
+    )
 
 
 @router.callback_query(F.data == "admin_refresh")
@@ -307,6 +323,7 @@ async def cb_refresh(callback: CallbackQuery):
             await msg.edit_text(text, reply_markup=kb)
         except Exception:
             await msg.answer(text, reply_markup=kb)
+
 
 async def _pending_in_window() -> int:
     """
@@ -340,7 +357,9 @@ async def cb_force_digest(callback: CallbackQuery):
     try:
         pending = await _pending_in_window()
     except Exception as e:
-        log.error(f"Admin: counting the digest queue failed: {type(e).__name__}: {e}", exc_info=True)
+        log.error(
+            f"Admin: counting the digest queue failed: {type(e).__name__}: {e}", exc_info=True
+        )
         await msg.answer(f"⚠️ Не удалось посчитать очередь: {type(e).__name__}. Подробности в логе.")
         return
 
@@ -350,10 +369,15 @@ async def cb_force_digest(callback: CallbackQuery):
 
     await msg.answer(
         f"📢 Отправить дайджест сейчас? В канал уйдёт новостей: <b>{pending}</b>.",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="✅ Отправить", callback_data="admin_digest_go"),
-            InlineKeyboardButton(text="↩️ Отмена", callback_data="admin_digest_no"),
-        ]]))
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(text="✅ Отправить", callback_data="admin_digest_go"),
+                    InlineKeyboardButton(text="↩️ Отмена", callback_data="admin_digest_no"),
+                ]
+            ]
+        ),
+    )
 
 
 @router.callback_query(F.data == "admin_digest_no")
@@ -391,13 +415,16 @@ async def cb_digest_confirmed(callback: CallbackQuery):
         log.error(f"Admin: forced digest failed: {type(e).__name__}: {e}", exc_info=True)
         await msg.answer(f"⚠️ Дайджест упал: {type(e).__name__}. Подробности в логе.")
         return
-    await msg.answer({
-        DigestOutcome.SENT: "✅ Дайджест отправлен!",
-        DigestOutcome.NOTHING: "❌ Нечего отправлять: всё уже в канале или нерелевантно.",
-        DigestOutcome.FAILED: "⚠️ Не удалось отправить дайджест. Подробности в логе.",
-        DigestOutcome.NIGHT: "🌙 Ночной режим.",
-        DigestOutcome.WAITING: "⏳ Очередь ещё копится — новостей меньше порога.",
-    }.get(outcome, f"⚠️ Неизвестный исход: {outcome}"))
+    await msg.answer(
+        {
+            DigestOutcome.SENT: "✅ Дайджест отправлен!",
+            DigestOutcome.NOTHING: "❌ Нечего отправлять: всё уже в канале или нерелевантно.",
+            DigestOutcome.FAILED: "⚠️ Не удалось отправить дайджест. Подробности в логе.",
+            DigestOutcome.NIGHT: "🌙 Ночной режим.",
+            DigestOutcome.WAITING: "⏳ Очередь ещё копится — новостей меньше порога.",
+        }.get(outcome, f"⚠️ Неизвестный исход: {outcome}")
+    )
+
 
 @router.callback_query(F.data == "admin_cleanup")
 async def cb_cleanup(callback: CallbackQuery):
@@ -429,11 +456,16 @@ async def cb_cleanup(callback: CallbackQuery):
 
     await msg.answer(
         f"🧹 Удалить <b>{doomed}</b> нерелевантных новостей? Это необратимо.",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="Да, удалить",
-                                 callback_data=f"admin_cleanup_go:{doomed}"),
-            InlineKeyboardButton(text="Отмена", callback_data="admin_cleanup_no"),
-        ]]),
+        reply_markup=InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(
+                        text="Да, удалить", callback_data=f"admin_cleanup_go:{doomed}"
+                    ),
+                    InlineKeyboardButton(text="Отмена", callback_data="admin_cleanup_no"),
+                ]
+            ]
+        ),
     )
 
 

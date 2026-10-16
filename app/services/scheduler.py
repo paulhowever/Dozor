@@ -97,6 +97,7 @@ def tracked(coro_fn):
     Обёртка, а не декоратор на месте: retry_pending и generate_digest —
     методы сервисов, и знать про планировщик им незачем.
     """
+
     async def run(*args, **kwargs):
         task = asyncio.current_task()
         if task is not None:
@@ -105,6 +106,7 @@ def tracked(coro_fn):
             return await coro_fn(*args, **kwargs)
         finally:
             _running_jobs.discard(task)
+
     return run
 
 
@@ -150,10 +152,10 @@ async def _poll_and_save(parser_cls, source_name):
     # ослеплял бы сторожа на всё время сбоя базы, и источник, умерший в эти
     # часы, не заметил бы никто. getattr — потому что тестовые парсеры
     # BaseParser не наследуют.
-    await source_watch.observe(source_name, items,
-                               getattr(parser_cls, "SILENCE_HOURS", None))
+    await source_watch.observe(source_name, items, getattr(parser_cls, "SILENCE_HOURS", None))
 
     await parser.save_items(source_name, items)
+
 
 async def morning_digest():
     """Send accumulated night digest at 08:00"""
@@ -197,10 +199,13 @@ async def report_sources():
     """
     sick = sick_sources()
     if sick:
-        log.warning(f"Not reporting healthy sources: {sorted(sick)} are sick "
-                    f"({EMPTY_POLL_THRESHOLD}+ empty polls or a silence alarm)")
+        log.warning(
+            f"Not reporting healthy sources: {sorted(sick)} are sick "
+            f"({EMPTY_POLL_THRESHOLD}+ empty polls or a silence alarm)"
+        )
         return False
     return await ping.report(settings.PING_SOURCES_URL, "опрос источников")
+
 
 def _at_once():
     """
@@ -228,8 +233,13 @@ def _add_source(parser_cls, source_name: str, seconds: int) -> None:
     тревога не висит в панели вечно; снятый с охраны (порог None) стирается из
     состояния вместе с тревогой.
     """
-    scheduler.add_job(run_parser, "interval", next_run_time=datetime.now(ZoneInfo(settings.TZ)),
-                      seconds=seconds, args=[parser_cls, source_name])
+    scheduler.add_job(
+        run_parser,
+        "interval",
+        next_run_time=datetime.now(ZoneInfo(settings.TZ)),
+        seconds=seconds,
+        args=[parser_cls, source_name],
+    )
     source_watch.watch(source_name, getattr(parser_cls, "SILENCE_HOURS", None))
 
 
@@ -237,35 +247,42 @@ def setup_scheduler():
     # Parsers (interval-based)
     if settings.ENABLE_CHAMPIONAT:
         _add_source(ChampionatParser, "Championat", settings.CHAMPIONAT_INTERVAL)
-    
+
     if settings.ENABLE_SPORTEXPRESS:
         _add_source(SportExpressParser, "SportExpress", settings.SPORTEXPRESS_INTERVAL)
-    
+
     if settings.ENABLE_SPORTSDAILY:
         _add_source(SportsdailyParser, "Sportsdaily", settings.SPORTSDAILY_INTERVAL)
-    
+
     if settings.ENABLE_SOVSPORT:
         _add_source(SovsportParser, "Sovsport", settings.SOVSPORT_INTERVAL)
-        
+
     if settings.ENABLE_SPORTSRU:
         _add_source(SportsRuParser, "SportsRu", settings.SPORTSRU_INTERVAL)
 
     if settings.ENABLE_SPORT24:
         _add_source(Sport24Parser, "Sport24", settings.SPORT24_INTERVAL)
 
-
     # Досылка сорвавшихся алертов. Отдельной джобой, а не внутри опроса:
     # долг мог остаться после падения процесса между коммитом и отправкой, и
     # тогда его некому забрать — опрос про ту новость уже не вспомнит.
     scheduler.add_job(
-        tracked(alert_service.retry_pending), "interval", next_run_time=_at_once(),
-        minutes=settings.ALERT_RETRY_INTERVAL_MINUTES, id="alert_retry")
+        tracked(alert_service.retry_pending),
+        "interval",
+        next_run_time=_at_once(),
+        minutes=settings.ALERT_RETRY_INTERVAL_MINUTES,
+        id="alert_retry",
+    )
 
     # Regular digest (interval)
     digest_service = DigestService()
-    scheduler.add_job(tracked(digest_service.generate_digest), "interval",
-                      next_run_time=_at_once(),
-                      minutes=settings.DIGEST_WINDOW_MINUTES, id="digest")
+    scheduler.add_job(
+        tracked(digest_service.generate_digest),
+        "interval",
+        next_run_time=_at_once(),
+        minutes=settings.DIGEST_WINDOW_MINUTES,
+        id="digest",
+    )
 
     # Вечерний вопрос владельцу. Не крон, а проверка состояния по интервалу.
     #
@@ -276,10 +293,16 @@ def setup_scheduler():
     # сутки итогов ещё нет», и тогда пропущенный вечер догоняется первым же
     # пробуждением.
     scheduler.add_job(
-        tracked(daily_review.ask_if_due), "interval", next_run_time=_at_once(),
-        minutes=settings.DAILY_REVIEW_CHECK_MINUTES, id="daily_review")
-    log.info(f"Daily review: checking every {settings.DAILY_REVIEW_CHECK_MINUTES} min "
-             f"whether the card for a finished day is still missing")
+        tracked(daily_review.ask_if_due),
+        "interval",
+        next_run_time=_at_once(),
+        minutes=settings.DAILY_REVIEW_CHECK_MINUTES,
+        id="daily_review",
+    )
+    log.info(
+        f"Daily review: checking every {settings.DAILY_REVIEW_CHECK_MINUTES} min "
+        f"whether the card for a finished day is still missing"
+    )
 
     # Рассылка подписчикам. Регистрируется ТОЛЬКО при включённом рубильнике:
     # джоба, которую видно в расписании, читается как работающая функция, а
@@ -291,22 +314,34 @@ def setup_scheduler():
     # состоянии sending навсегда, и новость для подписчика пропадёт молча.
     if settings.ENABLE_SUBSCRIPTIONS:
         scheduler.add_job(
-            tracked(delivery.deliver_pending), "interval", next_run_time=_at_once(),
-            minutes=settings.SUBSCRIPTION_DELIVERY_MINUTES, id="subscription_delivery")
+            tracked(delivery.deliver_pending),
+            "interval",
+            next_run_time=_at_once(),
+            minutes=settings.SUBSCRIPTION_DELIVERY_MINUTES,
+            id="subscription_delivery",
+        )
         log.info(f"Subscription delivery: every {settings.SUBSCRIPTION_DELIVERY_MINUTES} min")
 
         # Уведомление об истечении. Раз в два часа, а не раз в минуту: точность
         # тут не нужна вовсе, а лишние пробуждения ради письма, которое каждому
         # уходит один раз за период, — пустая работа.
         scheduler.add_job(
-            tracked(payments.notify_expired), "interval", next_run_time=_at_once(),
-            hours=2, id="subscription_expiry")
+            tracked(payments.notify_expired),
+            "interval",
+            next_run_time=_at_once(),
+            hours=2,
+            id="subscription_expiry",
+        )
 
     # Отчёт о живых источниках. Интервал вдвое короче периода проверки у
     # сторожа: одна пропущенная попытка не должна поднимать тревогу.
     scheduler.add_job(
-        tracked(report_sources), "interval", next_run_time=_at_once(),
-        minutes=5, id="sources_report")
+        tracked(report_sources),
+        "interval",
+        next_run_time=_at_once(),
+        minutes=5,
+        id="sources_report",
+    )
 
     # Morning digest (cron at 08:00 MSK) - sends accumulated night news.
     # tracked — по той же причине, что и у остальных: утренний выпуск отправляет
@@ -316,9 +351,8 @@ def setup_scheduler():
     scheduler.add_job(
         tracked(morning_digest),
         CronTrigger(hour=settings.MORNING_DIGEST_HOUR, minute=0, timezone=settings.TZ),
-        id="morning_digest"
+        id="morning_digest",
     )
     log.info(f"Morning digest scheduled at {settings.MORNING_DIGEST_HOUR}:00 {settings.TZ}")
 
     scheduler.start()
-

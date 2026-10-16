@@ -10,6 +10,7 @@
 занимают место и портят счётчики; кнопка даёт убрать их осознанно, показав
 число заранее.
 """
+
 import logging
 
 from sqlalchemy import delete, select
@@ -35,10 +36,12 @@ async def _pages():
     last_id = 0
     while True:
         async with async_session() as session:
-            stmt = (select(NewsItem.id, NewsItem.title)
-                    .where(NewsItem.id > last_id)
-                    .order_by(NewsItem.id)
-                    .limit(CLEANUP_BATCH))
+            stmt = (
+                select(NewsItem.id, NewsItem.title)
+                .where(NewsItem.id > last_id)
+                .order_by(NewsItem.id)
+                .limit(CLEANUP_BATCH)
+            )
             rows = (await session.execute(stmt)).all()
         if not rows:
             return
@@ -48,8 +51,7 @@ async def _pages():
 
 def _doomed(rows) -> list:
     """Идентификаторы строк, которые не про «Зенит»."""
-    return [row_id for row_id, title in rows
-            if not relevance.is_zenit_relevant(title)]
+    return [row_id for row_id, title in rows if not relevance.is_zenit_relevant(title)]
 
 
 async def count_irrelevant() -> int:

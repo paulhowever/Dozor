@@ -11,6 +11,7 @@ class SportExpressParser(RssParser):
 
     It is site-wide (football, hockey, tennis, cybersport...), hence SECTION.
     """
+
     FEED_URLS = ["https://www.sport-express.ru/services/materials/news/se/"]
     SECTION = "/football/"
 

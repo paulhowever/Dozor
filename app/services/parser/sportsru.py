@@ -9,6 +9,7 @@ class SportsRuParser(RssParser):
     the /rss/<team>/ paths answer 404 — so the football rubric is the narrowest
     feed available and Zenit items are picked out by the relevance filter.
     """
+
     FEED_URLS = ["https://www.sports.ru/rss/rubric.xml?s=208"]
 
     # Тревога о тишине. Худшая дневная пауза без нового адреса — 1.13 ч, запас

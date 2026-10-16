@@ -16,6 +16,7 @@
 Каждое место в списке — с причиной, почему блокировки в момент отправки нет.
 Новое место краснеет: его надо разобрать и вписать, а не просто вписать.
 """
+
 import ast
 from collections import Counter
 from pathlib import Path
@@ -26,12 +27,27 @@ REPO = Path(__file__).resolve().parent.parent
 # разметки (`_safe`, `_send_next`) зовутся по имени, а не через точку, —
 # поэтому прибор смотрит и на имя вызываемой функции.
 TELEGRAM = {
-    "send_message", "send_photo", "send_document", "send_media_group",
-    "send_invoice", "copy_message", "forward_message", "delete_message",
-    "edit_message_text", "edit_message_reply_markup", "edit_text",
-    "edit_reply_markup", "answer", "reply", "answer_callback_query",
-    "answer_pre_checkout_query", "refund_star_payment", "pin_chat_message",
-    "send_alert", "_safe", "_send_next",
+    "send_message",
+    "send_photo",
+    "send_document",
+    "send_media_group",
+    "send_invoice",
+    "copy_message",
+    "forward_message",
+    "delete_message",
+    "edit_message_text",
+    "edit_message_reply_markup",
+    "edit_text",
+    "edit_reply_markup",
+    "answer",
+    "reply",
+    "answer_callback_query",
+    "answer_pre_checkout_query",
+    "refund_star_payment",
+    "pin_chat_message",
+    "send_alert",
+    "_safe",
+    "_send_next",
 }
 
 # (файл, функция, вызов): сколько раз встречается — и почему это безопасно.
@@ -104,8 +120,7 @@ def telegram_awaits_in_sessions(source: str) -> list[tuple[str, str]]:
         if isinstance(block, ast.AsyncWith) and _opens_session(block):
             for node in ast.walk(block):
                 if _is_telegram(node):
-                    found.append((owner.get(id(node), "<module>"),
-                                  ast.unparse(node.value.func)))
+                    found.append((owner.get(id(node), "<module>"), ast.unparse(node.value.func)))
     return found
 
 
@@ -138,7 +153,10 @@ def test_scanner_sees_a_send_through_a_helper():
         "        await asyncio.wait_for(bot.send_message(chat_id=1, text='x'), 5)\n"
     )
     assert telegram_awaits_in_sessions(code) == [
-        ("handler", "_safe"), ("handler", "_send_next"), ("handler", "asyncio.wait_for")]
+        ("handler", "_safe"),
+        ("handler", "_send_next"),
+        ("handler", "asyncio.wait_for"),
+    ]
 
 
 def test_scanner_ignores_a_send_after_the_session():
@@ -163,7 +181,9 @@ def test_only_known_places_talk_to_telegram_inside_a_session():
     assert not new, (
         f"Поход в Telegram внутри открытой сессии: {new}. Разберите, держит ли "
         f"сессия в этот момент незакоммиченную запись, и впишите в ALLOWED с "
-        f"причиной — или вынесите отправку после коммита.")
+        f"причиной — или вынесите отправку после коммита."
+    )
     assert not gone, (
         f"Из списка исчезли места: {gone}. Уберите их из ALLOWED, чтобы список "
-        f"не обещал разбор того, чего уже нет.")
+        f"не обещал разбор того, чего уже нет."
+    )

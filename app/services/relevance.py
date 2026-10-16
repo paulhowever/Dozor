@@ -2,6 +2,7 @@
 Unified Relevance Service - Single source of truth for Zenit-related keywords and scoring.
 Used by AlertService, DigestService, and BaseParser.
 """
+
 import logging
 import os
 import re
@@ -42,6 +43,7 @@ def _analyzer():
         with _morph_lock:
             if _morph is None:
                 import pymorphy3
+
                 _morph = pymorphy3.MorphAnalyzer()
     return _morph
 
@@ -143,14 +145,12 @@ def _contains(lemmas: tuple, phrase: tuple) -> bool:
     n = len(phrase)
     if not n or n > len(lemmas):
         return False
-    return any(
-        all(lemmas[i + j] & phrase[j] for j in range(n))
-        for i in range(len(lemmas) - n + 1)
-    )
+    return any(all(lemmas[i + j] & phrase[j] for j in range(n)) for i in range(len(lemmas) - n + 1))
 
 
 def _matches_any(lemmas: tuple, phrases) -> bool:
     return any(_contains(lemmas, p) for p in phrases)
+
 
 # ============== CORE KEYWORDS ==============
 
@@ -164,18 +164,39 @@ SUBJECT_ZONE_CHARS = 50
 
 # Base importance keywords (extended from markers_extra.txt)
 _BASE_IMPORTANCE_KEYWORDS = {
-    "трансфер", "transfer", "контракт", "contract", "подписал", "signs",
-    "аренда", "loan", "официально", "official", "confirmed",
-    "срочно", "молния", "breaking", "announced",
-    "травма", "injury", "выбыл", "дисквалификация",
+    "трансфер",
+    "transfer",
+    "контракт",
+    "contract",
+    "подписал",
+    "signs",
+    "аренда",
+    "loan",
+    "официально",
+    "official",
+    "confirmed",
+    "срочно",
+    "молния",
+    "breaking",
+    "announced",
+    "травма",
+    "injury",
+    "выбыл",
+    "дисквалификация",
     # «назначен» в одиночку срабатывало на судейство — «судья назначил
     # пенальти». Формулировки назначения на должность вынесены в
     # importance_extra.txt: одной фразы не хватает, их нужно несколько.
-    "отставка", "уволен", "appointed",
+    "отставка",
+    "уволен",
+    "appointed",
     # «победа» убрана: это состояние, а не объявление о событии. В замере
     # 11 сентября она дала четыре ложные тревоги из двадцати восьми —
     # «Семаку нужна победа», «одной победы над «Зенитом» не хватит».
-    "гол", "goal", "дебют", "debut", "win",
+    "гол",
+    "goal",
+    "дебют",
+    "debut",
+    "win",
 }
 
 # Additional files
@@ -202,6 +223,7 @@ _blocklist_cache = None
 _club_markers_cache = None
 _rival_clubs_cache = None
 _ambiguous_players_cache = None
+
 
 def reset_caches():
     """
@@ -244,7 +266,8 @@ def _load_from_files(file_paths: list, longer_than: int = 2) -> set:
         if not os.path.exists(fpath):
             log.warning(
                 f"Dictionary {fpath} not found (cwd={os.getcwd()}); "
-                f"the filter will run without it — relevance and importance will be wrong")
+                f"the filter will run without it — relevance and importance will be wrong"
+            )
             continue
         try:
             with open(fpath, "r", encoding="utf-8") as f:
@@ -264,12 +287,15 @@ def _load_from_files(file_paths: list, longer_than: int = 2) -> set:
         except Exception as e:
             log.error(f"Error loading {fpath}: {type(e).__name__}: {e}", exc_info=True)
     return keywords
+
+
 def get_blocklist() -> set:
     """Get blocked keywords (cached)"""
     global _blocklist_cache
     if _blocklist_cache is None:
         _blocklist_cache = _load_from_files([BLOCKLIST_FILE], longer_than=2)
     return _blocklist_cache
+
 
 def get_club_markers() -> set:
     """
@@ -280,7 +306,9 @@ def get_club_markers() -> set:
     """
     global _club_markers_cache
     if _club_markers_cache is None:
-        _club_markers_cache = ZENIT_CORE | _load_from_files([settings.MARKERS_EXTRA_FILE], longer_than=2)
+        _club_markers_cache = ZENIT_CORE | _load_from_files(
+            [settings.MARKERS_EXTRA_FILE], longer_than=2
+        )
     return _club_markers_cache
 
 
@@ -320,11 +348,15 @@ def get_player_names() -> set:
     """Get player names only (cached)"""
     global _player_names_cache
     if _player_names_cache is None:
-        _player_names_cache = _load_from_files([
-            settings.MARKERS_MEN_FILE,
-            settings.MARKERS_WOMEN_FILE,
-        ], longer_than=3)
+        _player_names_cache = _load_from_files(
+            [
+                settings.MARKERS_MEN_FILE,
+                settings.MARKERS_WOMEN_FILE,
+            ],
+            longer_than=3,
+        )
     return _player_names_cache
+
 
 def get_importance_keywords() -> set:
     """
@@ -339,12 +371,12 @@ def get_importance_keywords() -> set:
     global _importance_keywords_cache
     if _importance_keywords_cache is None:
         _importance_keywords_cache = _BASE_IMPORTANCE_KEYWORDS.copy()
-        _importance_keywords_cache.update(
-            _load_from_files([IMPORTANCE_EXTRA_FILE], longer_than=2)
-        )
+        _importance_keywords_cache.update(_load_from_files([IMPORTANCE_EXTRA_FILE], longer_than=2))
     return _importance_keywords_cache
 
+
 # ============== RELEVANCE CHECKS ==============
+
 
 def is_zenit_relevant(title: str) -> bool:
     """
@@ -382,6 +414,7 @@ def is_zenit_relevant(title: str) -> bool:
 
     return False
 
+
 def calculate_importance(title: str) -> tuple[int, str]:
     """
     Calculate importance score.
@@ -409,7 +442,7 @@ def calculate_importance(title: str) -> tuple[int, str]:
     zenit_is_subject = _matches_any(lemmatize(title[:SUBJECT_ZONE_CHARS]), zenit_core)
     has_player = _matches_any(lemmas, _phrases(get_player_names))
     has_zenit = _matches_any(lemmas, zenit_core)
-    
+
     if has_keyword and zenit_is_subject:
         level = 4
     elif has_keyword and has_player:
@@ -422,6 +455,7 @@ def calculate_importance(title: str) -> tuple[int, str]:
         level = 0
     return level, importance_emoji(level)
 
+
 def alerts_by_rules_only(title: str) -> bool:
     """
     Ушёл бы алерт по одним правилам, без модели.
@@ -430,7 +464,7 @@ def alerts_by_rules_only(title: str) -> bool:
     «важного» в одном репозитории означали бы, что замер меряет не то, что
     работает. Здесь отличается только отсутствие модели — это нужно
     train_importance.py, чтобы сравнить её с правилами.
-    
+
     Имя намеренно НЕ should_alert: так называется функция в importance.py, и
     это то, что бот делает на самом деле. Две одноимённые функции в двух
     модулях, обе зовомые из измерительного кода, — уже стрелявший здесь класс

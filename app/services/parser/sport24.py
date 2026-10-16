@@ -10,6 +10,7 @@ class Sport24Parser(RssParser):
     Worth keeping despite the noise: it surfaces Zenit stories the other
     sources miss.
     """
+
     FEED_URLS = ["https://sport24.ru/rss"]
 
     # Не охраняется, и это явно, а не по умолчанию. Тишина здесь — норма:

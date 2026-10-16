@@ -5,6 +5,7 @@
 местные, а не UTC; счётчики, к которым привязан балл, считают ровно этот день;
 журнал переживает переоценку и не теряется при сбое записи.
 """
+
 import json
 import time
 from datetime import datetime, timedelta, timezone
@@ -32,6 +33,7 @@ def _journal_in_tmp(tmp_path, monkeypatch):
 
 # ---------- границы суток ----------
 
+
 def test_the_day_starts_at_local_midnight():
     """
     Час ночи по Москве — это ещё «сегодня» для владельца, но уже вчерашняя дата
@@ -41,8 +43,9 @@ def test_the_day_starts_at_local_midnight():
     date, start, end = daily_review.day_bounds(moment)
     assert date == "2026-09-12"
     assert datetime.fromtimestamp(start, MSK).hour == 0
-    assert datetime.fromtimestamp(start, timezone.utc).strftime("%Y-%m-%d %H:%M") == \
-        "2026-09-11 21:00", "начало местных суток должно приходиться на 21:00 UTC"
+    assert (
+        datetime.fromtimestamp(start, timezone.utc).strftime("%Y-%m-%d %H:%M") == "2026-09-11 21:00"
+    ), "начало местных суток должно приходиться на 21:00 UTC"
     assert end - start == 24 * 3600
 
 
@@ -55,10 +58,18 @@ def test_the_evening_belongs_to_the_same_day():
 
 # ---------- счётчики ----------
 
+
 def _item(url, *, detected, strict=False, pending=False, digested=False):
-    return NewsItem(url=url, source="Championat", title="Зенит подписал контракт",
-                    dt_pub_utc=detected, dt_detect_utc=detected,
-                    is_strict=strict, alert_pending=pending, in_digest=digested)
+    return NewsItem(
+        url=url,
+        source="Championat",
+        title="Зенит подписал контракт",
+        dt_pub_utc=detected,
+        dt_detect_utc=detected,
+        is_strict=strict,
+        alert_pending=pending,
+        in_digest=digested,
+    )
 
 
 def test_counters_cover_only_this_day(run_with_db):
@@ -67,12 +78,14 @@ def test_counters_cover_only_this_day(run_with_db):
 
     async def scenario(maker):
         async with maker() as session:
-            session.add_all([
-                _item("https://a.test/1", detected=now, strict=True, digested=True),
-                _item("https://a.test/2", detected=now, strict=True, pending=True),
-                _item("https://a.test/3", detected=now, digested=True),
-                _item("https://a.test/old", detected=start - 3600, strict=True, digested=True),
-            ])
+            session.add_all(
+                [
+                    _item("https://a.test/1", detected=now, strict=True, digested=True),
+                    _item("https://a.test/2", detected=now, strict=True, pending=True),
+                    _item("https://a.test/3", detected=now, digested=True),
+                    _item("https://a.test/old", detected=start - 3600, strict=True, digested=True),
+                ]
+            )
             await session.commit()
         return await daily_review.counters(start, end)
 
@@ -92,13 +105,26 @@ def test_counters_read_feedback_by_local_day(run_with_db, tmp_path):
     stale = day - timedelta(hours=4)  # 20:30 МСК прошлых суток
 
     (tmp_path / "feedback-2026-09-11.jsonl").write_text(
-        json.dumps({"url": "https://a.test/1", "important": True,
-                    "labeled_at": day.astimezone(timezone.utc).isoformat()},
-                   ensure_ascii=False) + "\n"
-        + json.dumps({"url": "https://a.test/2", "important": False,
-                      "labeled_at": stale.astimezone(timezone.utc).isoformat()},
-                     ensure_ascii=False) + "\n",
-        encoding="utf-8")
+        json.dumps(
+            {
+                "url": "https://a.test/1",
+                "important": True,
+                "labeled_at": day.astimezone(timezone.utc).isoformat(),
+            },
+            ensure_ascii=False,
+        )
+        + "\n"
+        + json.dumps(
+            {
+                "url": "https://a.test/2",
+                "important": False,
+                "labeled_at": stale.astimezone(timezone.utc).isoformat(),
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
     async def scenario(maker):
         return await daily_review.counters(start, end)
@@ -110,13 +136,16 @@ def test_counters_read_feedback_by_local_day(run_with_db, tmp_path):
 
 # ---------- карточка ----------
 
+
 def test_the_card_shows_the_numbers_the_score_refers_to():
     """
     Балл без чисел нечитаем: «7» при четырёх алертах и «7» при пятнадцати —
     разные утверждения, а вспомнить день через месяц неоткуда.
     """
-    text = daily_review.render("2026-09-12", {
-        "found": 37, "alerts": 4, "digested": 30, "labeled": 6, "labeled_important": 2})
+    text = daily_review.render(
+        "2026-09-12",
+        {"found": 37, "alerts": 4, "digested": 30, "labeled": 6, "labeled_important": 2},
+    )
     for number in ("37", "4", "30", "6"):
         assert number in text
     assert "12.09" in text
@@ -134,12 +163,15 @@ def test_the_keyboard_offers_the_whole_scale():
 
 # ---------- журнал ----------
 
+
 def test_a_score_attaches_to_its_card(tmp_path):
     daily_review.record_card("2026-09-12", 555, chat_id=-100, data={"found": 10})
     assert daily_review.record_score("2026-09-12", 8, user_id=42)
 
-    rows = [json.loads(x) for x in
-            (tmp_path / "daily-review.jsonl").read_text(encoding="utf-8").splitlines()]
+    rows = [
+        json.loads(x)
+        for x in (tmp_path / "daily-review.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
     assert len(rows) == 1
     assert rows[0]["score"] == 8
     assert "scored_by" not in rows[0], "id оценивающего в журнал не пишем"
@@ -196,6 +228,7 @@ def test_a_failed_write_keeps_the_existing_journal(monkeypatch, tmp_path):
 
 # ---------- отправка ----------
 
+
 def test_an_empty_day_is_not_asked_about(run_with_db, monkeypatch):
     """
     В пустой день не СПРАШИВАЮТ — но и не молчат.
@@ -226,7 +259,8 @@ def test_an_empty_day_is_not_asked_about(run_with_db, monkeypatch):
     run_with_db(scenario)
     assert len(sent) == 1, "владелец не узнал о пустых сутках вовсе"
     assert sent[0].get("reply_markup") is None, (
-        "в пустой день всё-таки спросили оценку — это предложение оценить аварию")
+        "в пустой день всё-таки спросили оценку — это предложение оценить аварию"
+    )
 
 
 def test_a_busy_day_is_asked_about_and_recorded(run_with_db, monkeypatch, tmp_path):
@@ -265,6 +299,7 @@ def test_a_telegram_failure_leaves_no_phantom_card(run_with_db, monkeypatch):
     Карточка, записанная без отправки, приняла бы чужой ответ за свой: её
     message_id принадлежал бы другому сообщению канала.
     """
+
     class _Bot:
         async def send_message(self, **kwargs):
             raise RuntimeError("telegram недоступен")
@@ -357,8 +392,12 @@ def test_the_week_average_counts_days_not_answers():
     Среднее считалось по последним семи ОЦЕНКАМ. Если владелец отвечал раз в
     неделю, подпись «за неделю» накрывала два месяца.
     """
-    for date, score in [("2026-07-01", 2), ("2026-08-01", 2),
-                        ("2026-09-10", 8), ("2026-09-12", 10)]:
+    for date, score in [
+        ("2026-07-01", 2),
+        ("2026-08-01", 2),
+        ("2026-09-10", 8),
+        ("2026-09-12", 10),
+    ]:
         daily_review.record_card(date, 1, chat_id=-100, data={"found": 1})
         daily_review.record_score(date, score, user_id=1)
 
@@ -374,6 +413,7 @@ def test_a_card_that_was_not_journalled_is_not_reported_as_sent(run_with_db, mon
     Карточка в канале без строки в журнале — это живая клавиатура, на которую
     нельзя ответить: нажатие скажет «не удалось записать», ответ уйдёт в никуда.
     """
+
     class _Message:
         message_id = 777
         chat = type("C", (), {"id": -100})()
@@ -402,6 +442,7 @@ def test_a_card_that_was_not_journalled_is_not_reported_as_sent(run_with_db, mon
 # misfire_grace_time в тридцать секунд её снял. Карточка не ушла ни разу за
 # двое суток. Поэтому теперь не «наступило 22:00», а «за какие сутки карточки
 # ещё нет».
+
 
 def _at(h, m=0, day=12):
     return MSK.localize(datetime(2026, 9, day, h, m)).timestamp()
@@ -453,6 +494,7 @@ def test_a_card_too_late_to_matter_is_dropped():
 
 def test_the_late_card_carries_the_right_day(run_with_db, monkeypatch):
     """Утренняя карточка подводит итог ВЧЕРАШНИХ суток, а не начавшихся."""
+
     class _Message:
         message_id = 777
         chat = type("C", (), {"id": -100})()
@@ -519,8 +561,8 @@ def test_a_card_that_could_not_be_journalled_is_not_sent_again(run_with_db, monk
     run_with_db(scenario)
 
     assert len(sent) == 1, (
-        f"карточка ушла в канал {len(sent)} раз(а): провал журнала превратился "
-        f"в рассылку")
+        f"карточка ушла в канал {len(sent)} раз(а): провал журнала превратился в рассылку"
+    )
 
 
 def test_the_catch_up_card_sums_the_day_it_is_about(run_with_db, monkeypatch):
@@ -533,6 +575,7 @@ def test_the_catch_up_card_sums_the_day_it_is_about(run_with_db, monkeypatch):
     и утренняя карточка подводила бы итог трём часам начавшейся ночи вместо
     прошедшего дня. Предыдущий тест проверяет `ask` напрямую и этого не видит.
     """
+
     class _Message:
         message_id = 777
         chat = type("C", (), {"id": -100})()
@@ -551,8 +594,9 @@ def test_the_catch_up_card_sums_the_day_it_is_about(run_with_db, monkeypatch):
     async def scenario(maker):
         async with maker() as session:
             # Три новости во вчерашнем дне и одна в наступивших сутках.
-            for n, moment in enumerate((_at(11, 0, day=12), _at(15, 0, day=12),
-                                        _at(19, 0, day=12), _at(2, 0, day=13))):
+            for n, moment in enumerate(
+                (_at(11, 0, day=12), _at(15, 0, day=12), _at(19, 0, day=12), _at(2, 0, day=13))
+            ):
                 session.add(_item(f"https://a.test/{n}", detected=moment, strict=True))
             await session.commit()
         # Вечер 12-го проспан; первая проверка — утром 13-го.
@@ -564,11 +608,12 @@ def test_the_catch_up_card_sums_the_day_it_is_about(run_with_db, monkeypatch):
     card = daily_review._load()[0]
     assert card["date"] == "2026-09-12"
     assert card["counters"]["found"] == 3, (
-        f"счётчики обязаны накрывать 12-е (три новости), а не начавшуюся ночь: "
-        f"{card['counters']}")
+        f"счётчики обязаны накрывать 12-е (три новости), а не начавшуюся ночь: {card['counters']}"
+    )
 
 
 # ---------- пустые сутки — это авария, а не тихий день ----------
+
 
 def test_a_day_with_no_news_still_reaches_the_owner(run_with_db, monkeypatch):
     """
@@ -601,7 +646,8 @@ def test_a_day_with_no_news_still_reaches_the_owner(run_with_db, monkeypatch):
     assert len(sent) == 1, f"при нуле новостей владелец не узнал ничего: {sent}"
     text = sent[0]["text"]
     assert "ни одной" in text.lower() or "не найдено" in text.lower(), (
-        f"текст не говорит, что новостей не было: {text[:150]}")
+        f"текст не говорит, что новостей не было: {text[:150]}"
+    )
 
 
 def test_the_empty_day_warning_names_the_silent_sources(run_with_db, monkeypatch):
@@ -627,15 +673,17 @@ def test_the_empty_day_warning_names_the_silent_sources(run_with_db, monkeypatch
             return _Message()
 
     monkeypatch.setattr(daily_review, "bot", _Bot())
-    monkeypatch.setattr(scheduler_module, "_empty_polls",
-                        __import__("collections").defaultdict(int, {"SportsRu": 40}))
+    monkeypatch.setattr(
+        scheduler_module,
+        "_empty_polls",
+        __import__("collections").defaultdict(int, {"SportsRu": 40}),
+    )
 
     async def scenario(maker):
         return await daily_review.ask(for_date="2026-09-12", now=_at(23, 0))
 
     run_with_db(scenario)
-    assert "SportsRu" in sent[0]["text"], (
-        f"молчащий источник не назван: {sent[0]['text'][:200]}")
+    assert "SportsRu" in sent[0]["text"], f"молчащий источник не назван: {sent[0]['text'][:200]}"
 
 
 def test_the_empty_day_warning_carries_no_rating_buttons(run_with_db, monkeypatch):
@@ -664,7 +712,8 @@ def test_the_empty_day_warning_carries_no_rating_buttons(run_with_db, monkeypatc
 
     run_with_db(scenario)
     assert sent[0].get("reply_markup") is None, (
-        "под предупреждением о пустых сутках стоят кнопки оценки")
+        "под предупреждением о пустых сутках стоят кнопки оценки"
+    )
 
 
 def test_a_broken_line_in_the_journal_does_not_take_down_the_panel(tmp_path, monkeypatch):
@@ -681,13 +730,12 @@ def test_a_broken_line_in_the_journal_does_not_take_down_the_panel(tmp_path, mon
     """
     monkeypatch.setattr(daily_review, "REVIEW_PATH", tmp_path / "daily-review.jsonl")
     (tmp_path / "daily-review.jsonl").write_text(
-        '{"date": "2026-10-06", "score": 8}\n{ это не json\n',
-        encoding="utf-8")
+        '{"date": "2026-10-06", "score": 8}\n{ это не json\n', encoding="utf-8"
+    )
 
     out = daily_review.stats()
     assert isinstance(out, dict), "stats обязана вернуть сводку, а не упасть"
-    assert out.get("total") == 1, (
-        f"целая строка обязана дойти до сводки, пришло: {out}")
+    assert out.get("total") == 1, f"целая строка обязана дойти до сводки, пришло: {out}"
 
 
 def test_the_empty_day_warning_names_frozen_sources_too(run_with_db, monkeypatch):
@@ -712,8 +760,9 @@ def test_the_empty_day_warning_names_frozen_sources_too(run_with_db, monkeypatch
             return _Message()
 
     monkeypatch.setattr(daily_review, "bot", _Bot())
-    monkeypatch.setattr(scheduler_module, "_empty_polls",
-                        __import__("collections").defaultdict(int))
+    monkeypatch.setattr(
+        scheduler_module, "_empty_polls", __import__("collections").defaultdict(int)
+    )
     monkeypatch.setattr(source_watch, "alarmed", lambda: {"Sportsdaily"})
 
     async def scenario(maker):

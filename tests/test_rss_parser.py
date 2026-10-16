@@ -3,6 +3,7 @@
 
 Через RssParser ходят четыре источника, поэтому ошибка здесь ломает сразу все.
 """
+
 import logging
 from datetime import datetime, timezone
 
@@ -30,7 +31,7 @@ def parser():
 def test_entry_becomes_item_with_feed_date(parser):
     entries = [_entry("https://example.com/1", "Заголовок", (2026, 9, 7, 14, 30, 0, 0, 0, 0))]
     # Четвёртым идёт автор: половина лент его не отдаёт, и здесь он пуст.
-    (link, title, dt, _author), = parser._entries_to_items(entries)
+    ((link, title, dt, _author),) = parser._entries_to_items(entries)
     assert link == "https://example.com/1"
     assert title == "Заголовок"
     assert dt.astimezone(timezone.utc).hour == 14
@@ -85,7 +86,7 @@ def test_max_entries_caps_the_head():
 def test_missing_date_falls_back_to_now(parser):
     """Без даты в фиде запись всё равно сохраняется — но помечается текущим временем."""
     before = datetime.now(timezone.utc)
-    (_, _, dt, _author), = parser._entries_to_items([_entry("https://example.com/1", "Без даты")])
+    ((_, _, dt, _author),) = parser._entries_to_items([_entry("https://example.com/1", "Без даты")])
     assert before <= dt.astimezone(timezone.utc) <= datetime.now(timezone.utc)
 
 
@@ -139,6 +140,7 @@ def test_an_empty_feed_without_a_parse_error_does_not_crash_the_handler(monkeypa
 
 
 # ---------- переходный сбой сети против настоящего отказа ----------
+
 
 def _parser_that_raises(monkeypatch, exc):
     """Парсер, у которого загрузка ленты всегда падает заданным исключением."""
@@ -208,9 +210,11 @@ def test_a_source_that_keeps_failing_becomes_an_error(monkeypatch, caplog):
             asyncio.run(parser.poll())
 
     assert "ERROR" in [r.levelname for r in caplog.records], (
-        "источник молчит три опроса подряд, а в логе ни одной ошибки")
+        "источник молчит три опроса подряд, а в логе ни одной ошибки"
+    )
     assert rss_base.CONSECUTIVE_FAILURES_BEFORE_ERROR <= 3, (
-        "порог выше трёх: отвалившийся источник будет молчать дольше трёх минут")
+        "порог выше трёх: отвалившийся источник будет молчать дольше трёх минут"
+    )
     rss_base.reset_fail_streaks()
 
 
@@ -230,7 +234,8 @@ def test_a_failure_that_is_not_a_network_blip_is_an_error_at_once(monkeypatch, c
         asyncio.run(parser.poll())
 
     assert "ERROR" in [r.levelname for r in caplog.records], (
-        "несетевой отказ понижен до предупреждения")
+        "несетевой отказ понижен до предупреждения"
+    )
     rss_base.reset_fail_streaks()
 
 
@@ -274,5 +279,6 @@ def test_a_success_forgets_the_streak(monkeypatch, caplog):
 
     asyncio.run(_Parser().poll())
     assert "https://example.test/rss" not in rss_base._fail_streak, (
-        "удачный опрос не обнулил счётчик отказов")
+        "удачный опрос не обнулил счётчик отказов"
+    )
     rss_base.reset_fail_streaks()

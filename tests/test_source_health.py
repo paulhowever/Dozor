@@ -5,6 +5,7 @@ Championat отдавал 404 неизвестно сколько времени
 затишье в новостях. Счётчик пустых опросов — единственное, что отличает
 сломанный источник от спокойного дня.
 """
+
 import asyncio
 import logging
 
@@ -22,6 +23,7 @@ def _clear_counter():
 
 class _Silent:
     """Источник, который ничего не отдаёт: мёртвый URL, 403, сменившаяся вёрстка."""
+
     async def poll(self):
         return []
 
@@ -93,19 +95,24 @@ def test_no_sources_ping_while_alarmed(monkeypatch):
     assert len(reports) == 1, "контроль: без тревоги отчёт уходит"
 
     now = time.time()
-    source_watch.PATH.write_text(json.dumps({"Sportsdaily": {
-        "last_new_at": now - 6 * 3600, "alarmed": now - 6 * 3600, "seen": {}}}),
-        encoding="utf-8")
+    source_watch.PATH.write_text(
+        json.dumps(
+            {"Sportsdaily": {"last_new_at": now - 6 * 3600, "alarmed": now - 6 * 3600, "seen": {}}}
+        ),
+        encoding="utf-8",
+    )
     source_watch.reset()
-    source_watch.watch("Sportsdaily", 5)   # как при старте, из setup_scheduler
+    source_watch.watch("Sportsdaily", 5)  # как при старте, из setup_scheduler
     _run(scheduler.report_sources())
     assert len(reports) == 1, "источник в тревоге, а отчёт «все отвечают» ушёл"
 
 
 # ---------- ожидание опросов при остановке ----------
 
+
 class _Slow:
     """Опрос, который успевает сохранить новости, но не мгновенно."""
+
     finished = False
 
     async def poll(self):
@@ -127,7 +134,7 @@ def test_wait_for_polls_waits_for_an_inflight_poll():
 
     async def scenario():
         task = asyncio.create_task(scheduler.run_parser(_Slow, "Slow"))
-        await asyncio.sleep(0.05)          # даём опросу начаться
+        await asyncio.sleep(0.05)  # даём опросу начаться
         assert not _Slow.finished, "иначе тест ничего не проверяет"
         await scheduler.wait_for_polls(timeout=5)
         return task
@@ -143,6 +150,7 @@ def test_wait_for_polls_returns_at_once_when_idle():
 
 def test_wait_for_polls_gives_up_on_timeout(caplog):
     """Зависший источник не должен держать остановку бесконечно."""
+
     class _Hanging:
         async def poll(self):
             await asyncio.sleep(30)
@@ -201,6 +209,7 @@ def test_tracked_jobs_are_waited_for_on_shutdown():
 
 def test_a_finished_job_leaves_no_trace():
     """Иначе множество растёт вечно и остановка ждёт давно ушедшие задачи."""
+
     async def quick():
         return None
 
@@ -240,15 +249,17 @@ def test_every_cancellable_job_is_tracked():
     finally:
         scheduler.scheduler = original
 
-    assert set(registered) >= {"alert_retry", "digest", "daily_review", "morning_digest"}, \
+    assert set(registered) >= {"alert_retry", "digest", "daily_review", "morning_digest"}, (
         f"не все джобы зарегистрированы: {sorted(registered)}"
+    )
 
     # Обёрнутая функция — это замыкание tracked.<locals>.run; необёрнутая
     # сохраняет собственное имя. Различаем по имени, а не по списку в тесте.
     for job_id, (func, _trigger) in sorted(registered.items()):
         assert getattr(func, "__name__", "") == "run", (
             f"джоба {job_id} зарегистрирована без tracked "
-            f"(функция {getattr(func, '__name__', func)!r}) — остановка её не дождётся")
+            f"(функция {getattr(func, '__name__', func)!r}) — остановка её не дождётся"
+        )
     assert settings.DAILY_REVIEW_HOUR  # настройка на месте, иначе джоба не встанет
 
 
@@ -280,7 +291,8 @@ def test_the_daily_review_is_not_scheduled_by_the_clock():
     func, trigger, kwargs = registered["daily_review"]
     assert trigger == "interval", (
         f"вечерний опрос зарегистрирован как {trigger!r} — на спящем хосте "
-        f"попадание в минуту не работает, нужна проверка состояния")
+        f"попадание в минуту не работает, нужна проверка состояния"
+    )
     assert kwargs.get("minutes"), "интервальная джоба без периода"
     assert getattr(func, "__name__", "") == "run", "и по-прежнему под tracked"
 
@@ -328,8 +340,7 @@ def test_interval_jobs_start_at_once_after_a_restart(monkeypatch):
     finally:
         scheduler.scheduler = original
 
-    interval_jobs = {job_id for job_id, (trigger, _) in registered.items()
-                     if trigger == "interval"}
+    interval_jobs = {job_id for job_id, (trigger, _) in registered.items() if trigger == "interval"}
     assert interval_jobs, f"интервальных джоб не нашлось вовсе: {sorted(registered)}"
 
     for job_id in sorted(interval_jobs):
@@ -337,7 +348,8 @@ def test_interval_jobs_start_at_once_after_a_restart(monkeypatch):
         start = kwargs.get("next_run_time")
         assert isinstance(start, datetime), (
             f"джоба {job_id} без next_run_time: после перезапуска она впервые "
-            f"проснётся только через свой интервал, и окно пропадёт молча")
+            f"проснётся только через свой интервал, и окно пропадёт молча"
+        )
 
 
 def test_setup_registers_only_the_watched_sources(monkeypatch):
@@ -354,14 +366,25 @@ def test_setup_registers_only_the_watched_sources(monkeypatch):
     from app.services import source_watch
 
     monkeypatch.setattr(settings, "ADMIN_IDS_STR", "42")
-    for flag in ("ENABLE_CHAMPIONAT", "ENABLE_SPORTEXPRESS", "ENABLE_SOVSPORT",
-                 "ENABLE_SPORTSRU", "ENABLE_SPORT24"):
+    for flag in (
+        "ENABLE_CHAMPIONAT",
+        "ENABLE_SPORTEXPRESS",
+        "ENABLE_SOVSPORT",
+        "ENABLE_SPORTSRU",
+        "ENABLE_SPORT24",
+    ):
         monkeypatch.setattr(settings, flag, True)
     monkeypatch.setattr(settings, "ENABLE_SPORTSDAILY", False)
     now = time.time()
-    source_watch.PATH.write_text(json.dumps({
-        name: {"last_new_at": now - 9 * 3600, "alarmed": now - 9 * 3600, "seen": {}}
-        for name in ("Sportsdaily", "SportsRu", "Sport24")}), encoding="utf-8")
+    source_watch.PATH.write_text(
+        json.dumps(
+            {
+                name: {"last_new_at": now - 9 * 3600, "alarmed": now - 9 * 3600, "seen": {}}
+                for name in ("Sportsdaily", "SportsRu", "Sport24")
+            }
+        ),
+        encoding="utf-8",
+    )
     source_watch.reset()
 
     class _Collector:
@@ -378,6 +401,7 @@ def test_setup_registers_only_the_watched_sources(monkeypatch):
         scheduler.scheduler = original
 
     assert source_watch.alarmed() == {"SportsRu"}, (
-        "тревоги — только у включённых охраняемых источников")
+        "тревоги — только у включённых охраняемых источников"
+    )
     on_disk = json.loads(source_watch.PATH.read_text(encoding="utf-8"))
     assert "Sport24" not in on_disk, "источник без порога остался в файле"

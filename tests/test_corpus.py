@@ -9,6 +9,7 @@
 Второе требование — сбор данных не должен мешать боту работать: любая ошибка
 записи гасится.
 """
+
 import json
 from datetime import datetime, timezone
 
@@ -30,7 +31,9 @@ def _rows(tmp_path):
     path = tmp_path / f"auto-{day}.jsonl"
     if not path.exists():
         return []
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    return [
+        json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
+    ]
 
 
 def test_records_a_headline(tmp_path):
@@ -97,6 +100,7 @@ def test_daily_cap_is_enforced(tmp_path, monkeypatch):
 
 def test_disabled_by_setting(tmp_path, monkeypatch):
     from app.core.config import settings
+
     monkeypatch.setattr(settings, "ENABLE_CORPUS_RECORDING", False)
     corpus.record("Championat", "https://example.com/1", "Зенит подписал контракт")
     assert _rows(tmp_path) == []
@@ -143,17 +147,25 @@ def test_the_corpus_keeps_what_the_filter_rejects(tmp_path, monkeypatch, run_wit
             return []
 
     recorded = []
-    monkeypatch.setattr(corpus_module, "record",
-                        lambda *a, **kw: recorded.append(a[2]))
+    monkeypatch.setattr(corpus_module, "record", lambda *a, **kw: recorded.append(a[2]))
     monkeypatch.setattr(base_module, "corpus", corpus_module)
 
-    run_with_db(lambda maker: _Parser().save_items("Championat", [
-        ("https://a.test/1", "Теннисистка Соболенко вышла в четвертьфинал", datetime.now(timezone.utc)),
-    ]))
+    run_with_db(
+        lambda maker: _Parser().save_items(
+            "Championat",
+            [
+                (
+                    "https://a.test/1",
+                    "Теннисистка Соболенко вышла в четвертьфинал",
+                    datetime.now(timezone.utc),
+                ),
+            ],
+        )
+    )
 
     assert recorded == ["Теннисистка Соболенко вышла в четвертьфинал"], (
-        "отклонённый фильтром заголовок обязан попасть в корпус — "
-        f"записано: {recorded}")
+        f"отклонённый фильтром заголовок обязан попасть в корпус — записано: {recorded}"
+    )
 
 
 def test_the_daily_rollover_resets_the_counter(tmp_path, monkeypatch):
@@ -178,11 +190,13 @@ def test_the_daily_rollover_resets_the_counter(tmp_path, monkeypatch):
     written = (tmp_path / f"auto-{today}.jsonl").read_text(encoding="utf-8").splitlines()
     assert len(written) == 1, (
         "после смены суток запись обязана пройти: иначе дневной предел "
-        "становится пожизненным и сбор молча умирает навсегда")
+        "становится пожизненным и сбор молча умирает навсегда"
+    )
     assert corpus_module._records_today == 1
 
 
 # ---------- чтение размеченных выборок ----------
+
 
 def test_one_news_item_is_one_vote(tmp_path):
     """
@@ -200,14 +214,33 @@ def test_one_news_item_is_one_vote(tmp_path):
     from app.services import corpus as corpus_module
 
     path = tmp_path / "feedback-2026-09-12.jsonl"
-    path.write_text("\n".join(_json.dumps(r, ensure_ascii=False) for r in [
-        {"url": "https://a.test/1", "title": "Первая", "important": True,
-         "labeled_at": "2026-09-12T10:00:00+00:00"},
-        {"url": "https://a.test/1", "title": "Первая", "important": True,
-         "labeled_at": "2026-09-12T11:00:00+00:00"},
-        {"url": "https://a.test/2", "title": "Вторая", "important": False,
-         "labeled_at": "2026-09-12T10:30:00+00:00"},
-    ]) + "\n", encoding="utf-8")
+    path.write_text(
+        "\n".join(
+            _json.dumps(r, ensure_ascii=False)
+            for r in [
+                {
+                    "url": "https://a.test/1",
+                    "title": "Первая",
+                    "important": True,
+                    "labeled_at": "2026-09-12T10:00:00+00:00",
+                },
+                {
+                    "url": "https://a.test/1",
+                    "title": "Первая",
+                    "important": True,
+                    "labeled_at": "2026-09-12T11:00:00+00:00",
+                },
+                {
+                    "url": "https://a.test/2",
+                    "title": "Вторая",
+                    "important": False,
+                    "labeled_at": "2026-09-12T10:30:00+00:00",
+                },
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
     rows = corpus_module.load_labelled([str(path)])
     assert len(rows) == 2, f"одна новость — один голос, а получено {len(rows)}"
@@ -221,12 +254,27 @@ def test_the_last_verdict_wins(tmp_path):
     from app.services import corpus as corpus_module
 
     path = tmp_path / "feedback-2026-09-12.jsonl"
-    path.write_text("\n".join(_json.dumps(r, ensure_ascii=False) for r in [
-        {"url": "https://a.test/1", "title": "Новость", "important": True,
-         "labeled_at": "2026-09-12T10:00:00+00:00"},
-        {"url": "https://a.test/1", "title": "Новость", "important": False,
-         "labeled_at": "2026-09-12T12:00:00+00:00"},
-    ]) + "\n", encoding="utf-8")
+    path.write_text(
+        "\n".join(
+            _json.dumps(r, ensure_ascii=False)
+            for r in [
+                {
+                    "url": "https://a.test/1",
+                    "title": "Новость",
+                    "important": True,
+                    "labeled_at": "2026-09-12T10:00:00+00:00",
+                },
+                {
+                    "url": "https://a.test/1",
+                    "title": "Новость",
+                    "important": False,
+                    "labeled_at": "2026-09-12T12:00:00+00:00",
+                },
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
     rows = corpus_module.load_labelled([str(path)])
     assert len(rows) == 1
@@ -240,9 +288,16 @@ def test_rows_without_a_url_survive(tmp_path):
     from app.services import corpus as corpus_module
 
     path = tmp_path / "labeled-2026-09-12.jsonl"
-    path.write_text("\n".join(_json.dumps(r, ensure_ascii=False) for r in [
-        {"title": "Раз", "important": True},
-        {"title": "Два", "important": False},
-    ]) + "\n", encoding="utf-8")
+    path.write_text(
+        "\n".join(
+            _json.dumps(r, ensure_ascii=False)
+            for r in [
+                {"title": "Раз", "important": True},
+                {"title": "Два", "important": False},
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
     assert len(corpus_module.load_labelled([str(path)])) == 2

@@ -15,6 +15,7 @@
   отсутствию записи об успехе;
 * отказ одного адресата не останавливает рассылку остальным.
 """
+
 import asyncio
 import logging
 import time
@@ -90,8 +91,10 @@ async def deliver_pending() -> int:
         except Exception as e:
             # Последняя линия: что бы ни случилось с одним адресатом,
             # остальные обязаны получить своё.
-            log.error(f"Delivery of news={item['id']} to {user_id} raised: "
-                      f"{type(e).__name__}: {e}", exc_info=True)
+            log.error(
+                f"Delivery of news={item['id']} to {user_id} raised: {type(e).__name__}: {e}",
+                exc_info=True,
+            )
         await asyncio.sleep(SEND_PAUSE)
 
     # Подавление списывается ПОСЛЕ отправки и только за тем близнецом, который
@@ -105,8 +108,9 @@ async def deliver_pending() -> int:
         await _record_duplicates(confirmed)
     deferred = len(duplicates) - len(confirmed)
     if deferred:
-        log.info(f"{deferred} duplicate(s) left pending: their twin has not reached "
-                 f"the subscriber yet")
+        log.info(
+            f"{deferred} duplicate(s) left pending: their twin has not reached the subscriber yet"
+        )
 
     if delivered:
         log.info(f"Delivered {delivered} items to subscribers")
@@ -154,40 +158,59 @@ async def _collect(now: float):
             # оставалась одна строка, которую никто не читает.
             done = select(Delivery.news_id).where(
                 Delivery.subscriber_id == sub.id,
-                or_(Delivery.state == "sent",
+                or_(
+                    Delivery.state == "sent",
                     Delivery.state == DUPLICATE,
-                    Delivery.attempts >= settings.DELIVERY_MAX_ATTEMPTS),
+                    Delivery.attempts >= settings.DELIVERY_MAX_ATTEMPTS,
+                ),
             )
-            stmt = (select(NewsItem)
-                    .where(*subscriptions.deliverable(sub, now))
-                    .where(NewsItem.id.notin_(done))
-                    .order_by(NewsItem.dt_detect_utc)
-                    .limit(BATCH_PER_SUBSCRIBER))
+            stmt = (
+                select(NewsItem)
+                .where(*subscriptions.deliverable(sub, now))
+                .where(NewsItem.id.notin_(done))
+                .order_by(NewsItem.dt_detect_utc)
+                .limit(BATCH_PER_SUBSCRIBER)
+            )
             candidates = (await session.execute(stmt)).scalars().all()
 
             seen = await _already_seen(session, sub.id, now) if collapsing else []
             for item in candidates:
                 if collapsing:
                     bag = dedup.tokens(item.title)
-                    twin = next((t for t in seen
-                                 if dedup.similarity(bag, t[0], idf, cutoff)
-                                 >= dedup.DEFAULT_THRESHOLD), None)
+                    twin = next(
+                        (
+                            t
+                            for t in seen
+                            if dedup.similarity(bag, t[0], idf, cutoff) >= dedup.DEFAULT_THRESHOLD
+                        ),
+                        None,
+                    )
                     if twin is not None:
                         # Поимённо, как просроченный долг по алерту: это
                         # единственный след того, почему подписчик новости не
                         # увидел, и на его вопрос отвечать придётся по нему.
-                        log.info(f"Duplicate for {sub.user_id}: news={item.id} "
-                                 f"repeats news={twin[1]}")
+                        log.info(
+                            f"Duplicate for {sub.user_id}: news={item.id} repeats news={twin[1]}"
+                        )
                         duplicates.append((sub.id, item.id, twin[1], twin[2]))
                         continue
                     # Сравниваем и внутри пачки тоже: шесть копий события могут
                     # приехать одним прогоном. Близнец из пачки помечается как
                     # ЕЩЁ НЕ отправленный: списывать копию за него рано.
                     seen.append((bag, item.id, False))
-                work.append((sub.id, sub.user_id, {
-                    "id": item.id, "source": item.source, "title": item.title,
-                    "url": item.url, "dt_pub_utc": item.dt_pub_utc,
-                }))
+                work.append(
+                    (
+                        sub.id,
+                        sub.user_id,
+                        {
+                            "id": item.id,
+                            "source": item.source,
+                            "title": item.title,
+                            "url": item.url,
+                            "dt_pub_utc": item.dt_pub_utc,
+                        },
+                    )
+                )
     return work, duplicates
 
 
@@ -203,11 +226,15 @@ async def _already_seen(session, sub_id: int, now: float):
     Окно то же, что у права на доставку: позже него новость всё равно не
     отправят, и держать её здесь незачем.
     """
-    stmt = (select(NewsItem.id, NewsItem.title)
-            .join(Delivery, Delivery.news_id == NewsItem.id)
-            .where(Delivery.subscriber_id == sub_id,
-                   Delivery.state == "sent",
-                   NewsItem.dt_detect_utc > now - settings.DELIVERY_WINDOW_HOURS * 3600))
+    stmt = (
+        select(NewsItem.id, NewsItem.title)
+        .join(Delivery, Delivery.news_id == NewsItem.id)
+        .where(
+            Delivery.subscriber_id == sub_id,
+            Delivery.state == "sent",
+            NewsItem.dt_detect_utc > now - settings.DELIVERY_WINDOW_HOURS * 3600,
+        )
+    )
     rows = (await session.execute(stmt)).all()
     # True — «подписчик это уже видел»: за таким близнецом копию можно
     # списывать сразу, доказательство доставки уже в базе.
@@ -231,9 +258,13 @@ async def _record_duplicates(duplicates):
             # весь список, поэтому одна отравленная пара откатывала и здоровые:
             # запись дублей выключалась разом для ВСЕХ подписчиков, и каждый
             # прогон писал ошибку в лог.
-            row = (await session.execute(
-                select(Delivery).where(Delivery.news_id == news_id,
-                                       Delivery.subscriber_id == sub_id))).scalar_one_or_none()
+            row = (
+                await session.execute(
+                    select(Delivery).where(
+                        Delivery.news_id == news_id, Delivery.subscriber_id == sub_id
+                    )
+                )
+            ).scalar_one_or_none()
             if row is None:
                 row = Delivery(news_id=news_id, subscriber_id=sub_id, attempts=0)
                 session.add(row)
@@ -253,9 +284,15 @@ def post_keyboard(news_id: int) -> InlineKeyboardMarkup:
     В callback_data только id: у Telegram на неё 64 байта, и заголовок туда не
     влезет даже обрезанный. Всё остальное берётся из базы при нажатии.
     """
-    return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="📝 Сделать пост", callback_data=f"{POST_PREFIX}{news_id}"),
-    ]])
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="📝 Сделать пост", callback_data=f"{POST_PREFIX}{news_id}"
+                ),
+            ]
+        ]
+    )
 
 
 async def _commit_quietly(session, what: str) -> bool:
@@ -296,9 +333,13 @@ async def _deliver_one(sub_id: int, user_id: int, item: dict, alerts) -> bool:
     async with async_session() as session:
         # Строка может уже существовать — это повторная попытка после неудачи.
         # Создавать вторую нельзя: пара уникальна в базе, и вставка упала бы.
-        row = (await session.execute(
-            select(Delivery).where(Delivery.news_id == item["id"],
-                                   Delivery.subscriber_id == sub_id))).scalar_one_or_none()
+        row = (
+            await session.execute(
+                select(Delivery).where(
+                    Delivery.news_id == item["id"], Delivery.subscriber_id == sub_id
+                )
+            )
+        ).scalar_one_or_none()
         if row is None:
             row = Delivery(news_id=item["id"], subscriber_id=sub_id)
             session.add(row)
@@ -317,8 +358,7 @@ async def _deliver_one(sub_id: int, user_id: int, item: dict, alerts) -> bool:
         try:
             await bot.send_message(
                 chat_id=user_id,
-                text=alerts.render(item["source"], item["title"], item["url"],
-                                   item["dt_pub_utc"]),
+                text=alerts.render(item["source"], item["title"], item["url"], item["dt_pub_utc"]),
                 reply_markup=post_keyboard(item["id"]),
                 disable_web_page_preview=False,
             )
@@ -339,11 +379,15 @@ async def _deliver_one(sub_id: int, user_id: int, item: dict, alerts) -> bool:
                 # Списываем поимённо, а не молча: то же решение, что у
                 # просроченного долга по алерту. Строка в логе — единственный
                 # след того, что подписчик этой новости не увидит.
-                log.error(f"Giving up on news={item['id']} for {user_id} after "
-                          f"{attempts} attempts: {type(e).__name__}: {e}")
+                log.error(
+                    f"Giving up on news={item['id']} for {user_id} after "
+                    f"{attempts} attempts: {type(e).__name__}: {e}"
+                )
             else:
-                log.warning(f"Failed to deliver news={item['id']} to {user_id} "
-                            f"(attempt {attempts}): {type(e).__name__}: {e}")
+                log.warning(
+                    f"Failed to deliver news={item['id']} to {user_id} "
+                    f"(attempt {attempts}): {type(e).__name__}: {e}"
+                )
             return False
 
         row.state, row.sent_at = "sent", time.time()

@@ -17,15 +17,13 @@ ENV_FILE = os.getenv("ENV_FILE", ".env")
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=ENV_FILE, env_file_encoding='utf-8', extra='ignore')
+    model_config = SettingsConfigDict(env_file=ENV_FILE, env_file_encoding="utf-8", extra="ignore")
 
     # Telegram
     BOT_TOKEN: str
     TELEGRAM_CHANNEL: str
 
     # X (Twitter)
-
-
 
     # Sources
     ENABLE_CHAMPIONAT: bool = True
@@ -90,8 +88,8 @@ class Settings(BaseSettings):
     #
     # Пульс в data/alive.json это НЕ заменяет: он говорит «процесс жив и пишет
     # на диск», а живой процесс — ещё не работающий бот.
-    PING_DIGEST_URL: str = ""      # утренний выпуск отработал
-    PING_SOURCES_URL: str = ""     # все источники отвечают
+    PING_DIGEST_URL: str = ""  # утренний выпуск отработал
+    PING_SOURCES_URL: str = ""  # все источники отвечают
 
     # Instant Alerts
     ENABLE_INSTANT_ALERTS: bool = True
@@ -159,7 +157,10 @@ class Settings(BaseSettings):
     # настройка: это замер, а не выбор, и переопределять его из .env незачем.
     # Перемерили — правим здесь, и панель напечатает новое.
     ALERT_FALSE_POSITIVES_PER_DAY: ClassVar[dict[int, float]] = {
-        4: 3.3, 3: 5.0, 2: 7.7, 1: 38.0,
+        4: 3.3,
+        3: 5.0,
+        2: 7.7,
+        1: 38.0,
     }
 
     # Сколько минут после обнаружения имеет смысл досылать сорвавшийся алерт.
@@ -230,5 +231,6 @@ class Settings(BaseSettings):
     # Misc
     TZ: str = "Europe/Moscow"
     LOG_LEVEL: str = "INFO"
+
 
 settings = Settings()

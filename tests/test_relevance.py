@@ -5,12 +5,14 @@
 calculate_importance/should_alert — уйдёт ли мгновенный алерт в канал.
 Регрессия здесь либо заваливает канал спамом, либо молча теряет новости.
 """
+
 import pytest
 
 from app.core.config import settings
 from app.services import relevance
 
 # ---------- is_zenit_relevant ----------
+
 
 @pytest.mark.parametrize(
     "title",
@@ -50,9 +52,9 @@ def test_blocklist_wins_over_zenit_keyword():
 @pytest.mark.parametrize(
     "title",
     [
-        "Зенит по хоккею проиграл матч",   # хоккей -> хоккею
-        "Зенит в баскетболе уступил",      # баскетбол -> баскетболе
-        "Зенит по волейболу выиграл",      # волейбол -> волейболу
+        "Зенит по хоккею проиграл матч",  # хоккей -> хоккею
+        "Зенит в баскетболе уступил",  # баскетбол -> баскетболе
+        "Зенит по волейболу выиграл",  # волейбол -> волейболу
     ],
 )
 def test_blocklist_catches_inflected_forms(title):
@@ -64,6 +66,7 @@ def test_blocklist_catches_inflected_forms(title):
 
 
 # ---------- calculate_importance ----------
+
 
 def test_routine_zenit_news_is_not_important():
     """
@@ -126,6 +129,7 @@ def test_should_alert_matches_threshold():
 
 # ---------- загрузка ключевиков ----------
 
+
 def test_keyword_loaders_are_non_empty():
     """Пустой набор ключевиков = бот молча не сохраняет ничего."""
     assert relevance.get_club_markers()
@@ -141,13 +145,17 @@ def test_keyword_loaders_are_non_empty():
 # чужими людьми и обычными словами. Такие засчитываются только вместе с клубным
 # маркером. Список — data/players_ambiguous.txt.
 
-@pytest.mark.parametrize("title", [
-    "Наумов: «Локомотив» провалил трансферное окно, Мостовой – единственное светлое пятно",
-    "Мостовой о подготовке Овечкина к 22-му сезону в НХЛ",
-    "Жоао Педро впервые стал игроком месяца в АПЛ",
-    "Андреева упустила шанс обыграть сильнейшую американку",
-    "Экс-совладелец «Торпедо» Соболев рассказал о планах построить базу",
-])
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Наумов: «Локомотив» провалил трансферное окно, Мостовой – единственное светлое пятно",
+        "Мостовой о подготовке Овечкина к 22-му сезону в НХЛ",
+        "Жоао Педро впервые стал игроком месяца в АПЛ",
+        "Андреева упустила шанс обыграть сильнейшую американку",
+        "Экс-совладелец «Торпедо» Соболев рассказал о планах построить базу",
+    ],
+)
 def test_ambiguous_surname_alone_is_not_enough(title):
     """
     Александр Мостовой — эксперт, Жоао Педро играет за «Челси», Андреева — из
@@ -156,20 +164,26 @@ def test_ambiguous_surname_alone_is_not_enough(title):
     assert relevance.is_zenit_relevant(title) is False
 
 
-@pytest.mark.parametrize("title", [
-    "Андрей Мостовой продлил контракт с «Зенитом»",
-    "Педро забил за «Зенит» в матче с «Локомотивом»",
-    "Соболев вышел в стартовом составе «Зенита»",
-])
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Андрей Мостовой продлил контракт с «Зенитом»",
+        "Педро забил за «Зенит» в матче с «Локомотивом»",
+        "Соболев вышел в стартовом составе «Зенита»",
+    ],
+)
 def test_ambiguous_surname_with_a_club_marker_counts(title):
     """Рядом с клубным маркером неоднозначность исчезает."""
     assert relevance.is_zenit_relevant(title) is True
 
 
-@pytest.mark.parametrize("title", [
-    "Глушенков признан лучшим нападающим месяца",
-    "Кассьерра оформил дубль",
-])
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Глушенков признан лучшим нападающим месяца",
+        "Кассьерра оформил дубль",
+    ],
+)
 def test_unambiguous_surname_is_enough_on_its_own(title):
     """
     Полноту это правило снижать не должно: фамилии, которых нет в списке
@@ -187,12 +201,15 @@ def test_ambiguous_list_matches_the_roster():
     assert not extra, f"нет в ростере: {sorted(extra)}"
 
 
-@pytest.mark.parametrize("cyrillic, latin", [
-    ("мостовой", "mostovoy"),
-    ("соболев", "sobolev"),
-    ("педро", "pedro"),
-    ("жерсон", "gerson"),
-])
+@pytest.mark.parametrize(
+    "cyrillic, latin",
+    [
+        ("мостовой", "mostovoy"),
+        ("соболев", "sobolev"),
+        ("педро", "pedro"),
+        ("жерсон", "gerson"),
+    ],
+)
 def test_both_spellings_of_an_ambiguous_name_are_weak(cyrillic, latin):
     """
     Ростер хранит каждую фамилию дважды — кириллицей и латиницей. Первая
@@ -215,12 +232,16 @@ def test_a_foreign_club_does_not_make_a_roster_name_irrelevant():
 
 # ---------- экс-игроки и воспитанники ----------
 
-@pytest.mark.parametrize("title", [
-    "Бывший полузащитник «Зенита» Виктор Файзулин стал миллиардером",
-    "Экс-хавбек «Зенита» Ахметов вернётся в «Крылья Советов»",
-    "У воспитанника «Зенита» Столбова первый гол в РПЛ",
-    "Антон Заболотный — о самых больших премиальных в «Зените»",
-])
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Бывший полузащитник «Зенита» Виктор Файзулин стал миллиардером",
+        "Экс-хавбек «Зенита» Ахметов вернётся в «Крылья Советов»",
+        "У воспитанника «Зенита» Столбова первый гол в РПЛ",
+        "Антон Заболотный — о самых больших премиальных в «Зените»",
+    ],
+)
 def test_former_players_are_relevant(title):
     """
     Решение P-19: новости про ушедших из клуба и про воспитанников академии
@@ -234,18 +255,23 @@ def test_former_players_are_relevant(title):
     assert relevance.is_zenit_relevant(title) is True
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "Известный пробел: сравнение с клубом принимается за новость о нём. "
-    "Единственное ложное срабатывание релевантности на обоих корпусах. "
-    "Чинить узким правилом на «уровня» — подгонка под один пример, поэтому "
-    "ждём второго случая. Тест строгий: начнёт проходить — скажет об этом."
-))
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "Известный пробел: сравнение с клубом принимается за новость о нём. "
+        "Единственное ложное срабатывание релевантности на обоих корпусах. "
+        "Чинить узким правилом на «уровня» — подгонка под один пример, поэтому "
+        "ждём второго случая. Тест строгий: начнёт проходить — скажет об этом."
+    ),
+)
 def test_a_comparison_with_the_club_is_not_news_about_it():
     """
     Граница решения: «клуб уровня «Зенита»» — новость про ЦСКА, а не про нас.
     Упоминание ради сравнения должно оставаться нерелевантным.
     """
-    title = "Слуцкий раскрыл, что необходимо ЦСКА, чтобы претендовать на статус клуба уровня «Зенита»"
+    title = (
+        "Слуцкий раскрыл, что необходимо ЦСКА, чтобы претендовать на статус клуба уровня «Зенита»"
+    )
     assert relevance.is_zenit_relevant(title) is False
 
 
@@ -262,10 +288,12 @@ def test_a_missing_dictionary_is_loud(caplog, tmp_path):
         result = relevance._load_from_files([str(tmp_path / "нет-такого.txt")])
 
     assert result == set()
-    assert any("not found" in r.message for r in caplog.records), \
+    assert any("not found" in r.message for r in caplog.records), (
         "отсутствие словаря обязано попасть в лог"
-    assert any("cwd=" in r.message for r in caplog.records), \
+    )
+    assert any("cwd=" in r.message for r in caplog.records), (
         "без рабочего каталога причину не найти"
+    )
 
 
 def test_an_existing_dictionary_is_quiet(caplog):
@@ -287,9 +315,12 @@ def test_a_strong_surname_loses_to_a_rival_club():
     были зелёными по неверной причине, а само правило удалялось незаметно.
     """
     strong = relevance.get_strong_player_names()
-    assert "глушенков" in strong, "образец должен быть сильной фамилией, иначе проверяется не та ветка"
-    assert "глушенков" not in relevance.get_ambiguous_players(), \
+    assert "глушенков" in strong, (
+        "образец должен быть сильной фамилией, иначе проверяется не та ветка"
+    )
+    assert "глушенков" not in relevance.get_ambiguous_players(), (
         "образец не должен быть в списке неоднозначных"
+    )
 
     assert relevance.is_zenit_relevant("Глушенков перешёл в «Спартак»") is False
     # И обратное: без чужого клуба сильная фамилия проходит.
@@ -307,11 +338,15 @@ def test_a_rival_club_does_not_veto_when_zenit_is_named():
 # падеж от мужской «Хохлов». Из-за совпадения новость про поиск тренера в «Локо»
 # 25 сентября 2026 попала в канал как новость о «Зените».
 
-@pytest.mark.parametrize("title", [
-    "«Локо» рассматривает Хохлова на замену Галактионову",
-    "Сорокина вызвали в сборную России",
-    "Трофимова назначили спортивным директором клуба",
-])
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "«Локо» рассматривает Хохлова на замену Галактионову",
+        "Сорокина вызвали в сборную России",
+        "Трофимова назначили спортивным директором клуба",
+    ],
+)
 def test_a_male_surname_in_an_oblique_case_is_not_a_zenit_player(title):
     """
     Склонение мужской фамилии не должно выглядеть женской из ростера.
@@ -371,4 +406,5 @@ def test_every_roster_surname_of_the_colliding_shape_is_ambiguous():
     leaked = sorted(n for n in risky if n in strong)
     assert not leaked, (
         "фамилии совпадают с родительным падежом мужских, но засчитываются "
-        f"без клубного маркера: {leaked}. Добавить в data/players_ambiguous.txt")
+        f"без клубного маркера: {leaked}. Добавить в data/players_ambiguous.txt"
+    )

@@ -3,6 +3,7 @@
 url помечен unique, и любая ошибка нормализации либо плодит дубли в канале,
 либо, наоборот, склеивает разные статьи.
 """
+
 import pytest
 
 from app.core.utils import normalize_url

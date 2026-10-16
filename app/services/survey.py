@@ -32,6 +32,7 @@
 кнопочную, и разметку чтением. Кнопочные счётчики — `feedback.stats`,
 `count_between`, вечерняя карточка — такие файлы не видят по построению.
 """
+
 import hashlib
 import json
 import logging
@@ -68,14 +69,20 @@ CODES = {"y": "important", "n": "not_important", "x": "not_zenit", "s": "skip"}
 SKIP = "skip"
 # Вердикт → (important, relevant). «Не про „Зенит“» — это «алерт не нужен»:
 # модель P-17 работает после фильтра, и с null строка выпала бы из обучения.
-LABELS = {"important": (True, True), "not_important": (False, True),
-          "not_zenit": (False, False)}
+LABELS = {"important": (True, True), "not_important": (False, True), "not_zenit": (False, False)}
 MARKS = {"important": "✅", "not_important": "❌", "not_zenit": "🚫", "skip": "🤷"}
 
 TITLE_LIMIT = 300
 
-_COLUMNS = (NewsItem.id, NewsItem.url, NewsItem.title, NewsItem.source,
-            NewsItem.importance_level, NewsItem.dt_pub_utc, NewsItem.dt_detect_utc)
+_COLUMNS = (
+    NewsItem.id,
+    NewsItem.url,
+    NewsItem.title,
+    NewsItem.source,
+    NewsItem.importance_level,
+    NewsItem.dt_pub_utc,
+    NewsItem.dt_detect_utc,
+)
 
 
 @dataclass(frozen=True)
@@ -86,6 +93,7 @@ class Card:
     Сессия закрывается до разбора и до любого похода в Telegram; дальше по
     коду ходит простое значение, за которым не тянется ни сессия, ни база.
     """
+
     id: int
     url: str
     title: str
@@ -162,9 +170,11 @@ async def next_card() -> Card | None:
     выборки зависел бы от правил, которые она и проверяет.
     """
     async with async_session() as session:
-        rows = (await session.execute(
-            select(*_COLUMNS).where(NewsItem.dt_detect_utc >= WINDOW_START_UTC.timestamp())
-        )).all()
+        rows = (
+            await session.execute(
+                select(*_COLUMNS).where(NewsItem.dt_detect_utc >= WINDOW_START_UTC.timestamp())
+            )
+        ).all()
     done = answered()
     fresh = [Card(*row) for row in rows if row.url not in done]
     return min(fresh, key=lambda card: order_key(card.url), default=None)
@@ -172,8 +182,7 @@ async def next_card() -> Card | None:
 
 async def lookup(news_id: int) -> Card | None:
     async with async_session() as session:
-        row = (await session.execute(
-            select(*_COLUMNS).where(NewsItem.id == news_id))).first()
+        row = (await session.execute(select(*_COLUMNS).where(NewsItem.id == news_id))).first()
     return Card(*row) if row else None
 
 
@@ -192,7 +201,9 @@ def _row(card: Card, verdict: str, now: datetime) -> dict:
         important, relevant = LABELS[verdict]
         row.update(url=card.url, title=card.title, important=important, relevant=relevant)
     row.update(
-        verdict=verdict, origin=ORIGIN, scheme=SCHEME,
+        verdict=verdict,
+        origin=ORIGIN,
+        scheme=SCHEME,
         # Страта на момент сохранения, а рядом — что скажут одни правила
         # сейчас. Когда выкатят модель P-17, она не протечёт в страту.
         level=card.level,
@@ -255,8 +266,11 @@ def stats() -> dict:
     return {
         "rated": len(rated),
         "important": len(important),
-        "important_low": sum(1 for r in important if isinstance(r.get("level"), int)
-                             and r["level"] < settings.ALERT_MIN_LEVEL),
+        "important_low": sum(
+            1
+            for r in important
+            if isinstance(r.get("level"), int) and r["level"] < settings.ALERT_MIN_LEVEL
+        ),
         "not_zenit": sum(1 for r in rated if r.get("verdict") == "not_zenit"),
         "skipped": sum(1 for r in rows if r.get("verdict") == SKIP),
     }
@@ -276,12 +290,15 @@ def render_card(card: Card, number: int) -> str:
     Нет и «осталось N»: новости приходят весь день, и финиш отъезжал бы.
     """
     published = datetime.fromtimestamp(card.dt_pub_utc, timezone.utc).astimezone(
-        pytz.timezone(settings.TZ))
-    return (f"🎯 Вслепую · №{number}\n"
-            f"{get_source_emoji(card.source)} {escape_html(card.source)} · "
-            f"{published:%d.%m %H:%M} · <a href='{escape_attr(card.url)}'>статья ↗</a>\n\n"
-            f"<b>{_title(card)}</b>\n\n"
-            f"Нужен был бы мгновенный алерт?")
+        pytz.timezone(settings.TZ)
+    )
+    return (
+        f"🎯 Вслепую · №{number}\n"
+        f"{get_source_emoji(card.source)} {escape_html(card.source)} · "
+        f"{published:%d.%m %H:%M} · <a href='{escape_attr(card.url)}'>статья ↗</a>\n\n"
+        f"<b>{_title(card)}</b>\n\n"
+        f"Нужен был бы мгновенный алерт?"
+    )
 
 
 def render_done(card: Card, verdict: str) -> str:
@@ -295,11 +312,15 @@ def card_keyboard(card: Card) -> InlineKeyboardMarkup:
 
     В callback_data только id и отпечаток ссылки: у Telegram на неё 64 байта.
     """
-    def button(text: str, code: str) -> InlineKeyboardButton:
-        return InlineKeyboardButton(text=text,
-                                    callback_data=f"{PREFIX}{code}:{card.id}:{tag(card.url)}")
 
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [button("🚫 Не про «Зенит»", "x"), button("🤷 Не знаю", "s")],
-        [button("✅ Важно", "y"), button("❌ Не важно", "n")],
-    ])
+    def button(text: str, code: str) -> InlineKeyboardButton:
+        return InlineKeyboardButton(
+            text=text, callback_data=f"{PREFIX}{code}:{card.id}:{tag(card.url)}"
+        )
+
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [button("🚫 Не про «Зенит»", "x"), button("🤷 Не знаю", "s")],
+            [button("✅ Важно", "y"), button("❌ Не важно", "n")],
+        ]
+    )

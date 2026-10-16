@@ -12,6 +12,7 @@
 Печатает precision / recall / F1 отдельно для релевантности и важности, а
 также сами ошибки — по ним видно, что чинить.
 """
+
 import argparse
 import os
 import sys
@@ -99,10 +100,16 @@ def score(rows, label_key, predict):
     recall = tp / (tp + fn) if tp + fn else 0.0
     f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
     return {
-        "labeled": len(labeled), "positives": tp + fn,
+        "labeled": len(labeled),
+        "positives": tp + fn,
         "weighted": any(r.get("weight", 1.0) != 1.0 for r in labeled),
-        "tp": tp, "fp": fp, "fn": fn, "tn": tn,
-        "precision": precision, "recall": recall, "f1": f1,
+        "tp": tp,
+        "fp": fp,
+        "fn": fn,
+        "tn": tn,
+        "precision": precision,
+        "recall": recall,
+        "f1": f1,
         "errors": errors,
     }
 
@@ -123,8 +130,10 @@ def report(name, s, show_errors):
     else:
         print(f"  precision {s['precision']:.3f}   recall {s['recall']:.3f}   F1 {s['f1']:.3f}")
 
-    for kind, title in (("fp", "Ложные срабатывания (лишнее пропустили)"),
-                        ("fn", "Пропуски (нужное отбросили)")):
+    for kind, title in (
+        ("fp", "Ложные срабатывания (лишнее пропустили)"),
+        ("fn", "Пропуски (нужное отбросили)"),
+    ):
         rows = s["errors"][kind]
         if not rows:
             continue
@@ -138,7 +147,9 @@ def report(name, s, show_errors):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("corpus", nargs="+", help="файлы .jsonl (можно с масками)")
-    ap.add_argument("--errors", type=int, default=10, help="сколько ошибок печатать (по умолчанию 10)")
+    ap.add_argument(
+        "--errors", type=int, default=10, help="сколько ошибок печатать (по умолчанию 10)"
+    )
     args = ap.parse_args()
 
     rows = load(args.corpus)
@@ -155,34 +166,53 @@ def main():
     print("Состав по происхождению: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items())))
     mixed = BLIND_ORIGIN in counts and len(counts) > 1
     if mixed:
-        print(f"⚠️  смесь схем отбора, это не замер: слепые строки ({BLIND_ORIGIN}) "
-              f"смешаны с метками другого происхождения")
+        print(
+            f"⚠️  смесь схем отбора, это не замер: слепые строки ({BLIND_ORIGIN}) "
+            f"смешаны с метками другого происхождения"
+        )
 
-    report("РЕЛЕВАНТНОСТЬ (про Зенит?)", score(rows, "relevant", relevance.is_zenit_relevant), args.errors)
-    report("ВАЖНОСТЬ (слать алерт?)", score(rows, "important", alerts_as_the_bot_sends_them), args.errors)
+    report(
+        "РЕЛЕВАНТНОСТЬ (про Зенит?)",
+        score(rows, "relevant", relevance.is_zenit_relevant),
+        args.errors,
+    )
+    report(
+        "ВАЖНОСТЬ (слать алерт?)",
+        score(rows, "important", alerts_as_the_bot_sends_them),
+        args.errors,
+    )
 
     # Та же важность, но в отрыве от фильтра: полезно при разборе словаря
     # важности, вредно как итоговая цифра. Печатается одной строкой, чтобы её
     # нельзя было принять за главную.
     isolated = score(rows, "important", importance.should_alert)
-    print(f"\n  справочно, важность без фильтра релевантности: "
-          f"precision {isolated['precision']:.3f}  recall {isolated['recall']:.3f}  "
-          f"F1 {isolated['f1']:.3f}")
+    print(
+        f"\n  справочно, важность без фильтра релевантности: "
+        f"precision {isolated['precision']:.3f}  recall {isolated['recall']:.3f}  "
+        f"F1 {isolated['f1']:.3f}"
+    )
     print("  (эта цифра ниже: в неё попадают заголовки, которые бот и так не сохраняет)")
 
     if mixed:
-        blind = score([r for r in rows if r.get("origin") == BLIND_ORIGIN],
-                      "important", alerts_as_the_bot_sends_them)
-        head = (f"\n  важность, только слепые ({BLIND_ORIGIN}): размечено {blind['labeled']}, "
-                f"положительных {blind['positives']:.0f}, ")
+        blind = score(
+            [r for r in rows if r.get("origin") == BLIND_ORIGIN],
+            "important",
+            alerts_as_the_bot_sends_them,
+        )
+        head = (
+            f"\n  важность, только слепые ({BLIND_ORIGIN}): размечено {blind['labeled']}, "
+            f"положительных {blind['positives']:.0f}, "
+        )
         # То же правило, что в report(): без положительных метрика не
         # определена, а не равна нулю. В первые дни слепой разметки это
         # обычный случай, и «F1 0.000» читалось бы как приговор правилам.
         if not blind["positives"]:
             print(head + "precision/recall/F1 не определены")
         else:
-            print(head + f"precision {blind['precision']:.3f}  "
-                  f"recall {blind['recall']:.3f}  F1 {blind['f1']:.3f}")
+            print(
+                head + f"precision {blind['precision']:.3f}  "
+                f"recall {blind['recall']:.3f}  F1 {blind['f1']:.3f}"
+            )
 
     print("\nЭто бейзлайн правил. Любая модель должна сравниваться с ним,")
     print("а не с ощущением «стало лучше».")

@@ -6,6 +6,7 @@
 тестом с самого начала, для кнопок под карточкой дня не была: класс ошибки был
 закрыт наполовину.
 """
+
 import asyncio
 
 import pytest
@@ -53,6 +54,7 @@ def _card(date="2026-09-12", message_id=777, chat_id=-100):
 
 # ---------- права ----------
 
+
 def test_a_stranger_cannot_score_the_day(monkeypatch):
     """
     Клавиатура путешествует вместе с сообщением: кто видит карточку, тот может
@@ -75,8 +77,9 @@ def test_the_owner_can_score_the_day(monkeypatch):
 
     assert daily_review.find_by_date("2026-09-12")["score"] == 8
     assert callback.message.edits, "балл должен остаться виден в тексте"
-    assert callback.message.markups[-1] is not None, \
+    assert callback.message.markups[-1] is not None, (
         "клавиатура остаётся: переоценка обещана и должна быть возможна"
+    )
 
 
 @pytest.mark.parametrize("raw", ["0", "11", "-1", "99"])
@@ -99,6 +102,7 @@ def test_a_malformed_button_is_refused(monkeypatch):
 
 
 # ---------- комментарий ----------
+
 
 def test_a_comment_is_recorded(monkeypatch):
     _card()

@@ -2,6 +2,7 @@
 Мгновенные алерты — важные новости уходят в канал, не дожидаясь дайджеста.
 Логику оценки держит importance, здесь только подача и учёт доставки.
 """
+
 import logging
 import time
 from datetime import datetime, timezone
@@ -43,13 +44,18 @@ class AlertService:
         ADMIN_IDS: клавиатура путешествует вместе с сообщением, и доверять ей
         самой нельзя.
         """
-        return InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="✅ Важно", callback_data=f"fb:1:{news_id}"),
-            InlineKeyboardButton(text="❌ Не важно", callback_data=f"fb:0:{news_id}"),
-        ]])
+        return InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(text="✅ Важно", callback_data=f"fb:1:{news_id}"),
+                    InlineKeyboardButton(text="❌ Не важно", callback_data=f"fb:0:{news_id}"),
+                ]
+            ]
+        )
 
-    def render(self, source: str, title: str, url: str, published: float | None = None,
-               author: str = "") -> str:
+    def render(
+        self, source: str, title: str, url: str, published: float | None = None, author: str = ""
+    ) -> str:
         """
         Текст алерта. Вынесен из отправки, чтобы его можно было проверить
         тестом, не поднимая бота.
@@ -79,13 +85,15 @@ class AlertService:
             # засыпает, и разрыв между этими двумя моментами доходит до
             # получаса. Читателю важно, когда случилось, а не когда мы узнали.
             local = datetime.fromtimestamp(published, tz=timezone.utc).astimezone(
-                pytz.timezone(settings.TZ))
+                pytz.timezone(settings.TZ)
+            )
             footer += f" · {local:%H:%M}"
 
         return f"{header}\n\n<a href='{escape_attr(url)}'>{clean_title}</a>\n\n{footer}"
 
-    async def send_alert(self, source: str, title: str, url: str, news_id: int = None,
-                         published: float | None = None) -> bool:
+    async def send_alert(
+        self, source: str, title: str, url: str, news_id: int = None, published: float | None = None
+    ) -> bool:
         """
         Отправить мгновенный алерт в канал. Возвращает, удалась ли отправка.
 
@@ -100,7 +108,7 @@ class AlertService:
                 chat_id=settings.TELEGRAM_CHANNEL,
                 text=self.render(source, title, url, published),
                 reply_markup=self.feedback_keyboard(news_id) if news_id else None,
-                disable_web_page_preview=False
+                disable_web_page_preview=False,
             )
             self.log.info(f"Alert sent: {title[:50]}...")
             return True
@@ -119,13 +127,15 @@ class AlertService:
         try:
             async with async_session() as session:
                 await session.execute(
-                    update(NewsItem).where(NewsItem.id == news_id).values(alert_pending=False))
+                    update(NewsItem).where(NewsItem.id == news_id).values(alert_pending=False)
+                )
                 await session.commit()
             return True
         except Exception as e:
             self.log.error(
                 f"Alert for news {news_id} was delivered but the debt could not be "
-                f"cleared ({type(e).__name__}: {e}); a duplicate is possible on retry")
+                f"cleared ({type(e).__name__}: {e}); a duplicate is possible on retry"
+            )
             return False
 
     # Страховка от гонки с циклом парсера: он коммитит пачку и лишь потом
@@ -161,8 +171,10 @@ class AlertService:
             # включения и вывалится в канал залпом.
             async with async_session() as session:
                 dropped = await session.execute(
-                    update(NewsItem).where(NewsItem.alert_pending == True)  # noqa: E712
-                    .values(alert_pending=False))
+                    update(NewsItem)
+                    .where(NewsItem.alert_pending == True)  # noqa: E712
+                    .values(alert_pending=False)
+                )
                 await session.commit()
             if dropped.rowcount:
                 self.log.info(f"Instant alerts are off: dropped {dropped.rowcount} pending debt(s)")
@@ -170,23 +182,33 @@ class AlertService:
 
         async with async_session() as session:
             result = await session.execute(
-                select(NewsItem).where(
+                select(NewsItem)
+                .where(
                     NewsItem.alert_pending == True,  # noqa: E712 — SQL, не Python
                     NewsItem.dt_detect_utc <= now - self.RETRY_GRACE_SECONDS,
                     NewsItem.dt_detect_utc >= now - window,
-                ).order_by(NewsItem.dt_detect_utc).limit(self.RETRY_BATCH)
+                )
+                .order_by(NewsItem.dt_detect_utc)
+                .limit(self.RETRY_BATCH)
             )
             due = list(result.scalars())
 
-            doomed = list((await session.execute(
-                select(NewsItem).where(
-                    NewsItem.alert_pending == True,  # noqa: E712
-                    NewsItem.dt_detect_utc < now - window)
-            )).scalars())
+            doomed = list(
+                (
+                    await session.execute(
+                        select(NewsItem).where(
+                            NewsItem.alert_pending == True,  # noqa: E712
+                            NewsItem.dt_detect_utc < now - window,
+                        )
+                    )
+                ).scalars()
+            )
             expired = await session.execute(
                 update(NewsItem)
-                .where(NewsItem.alert_pending == True,  # noqa: E712
-                       NewsItem.dt_detect_utc < now - window)
+                .where(
+                    NewsItem.alert_pending == True,  # noqa: E712
+                    NewsItem.dt_detect_utc < now - window,
+                )
                 .values(alert_pending=False)
             )
             await session.commit()
@@ -200,12 +222,14 @@ class AlertService:
             self.log.error(
                 f"{abandoned} alert(s) were never delivered and are now past the "
                 f"{settings.ALERT_RETRY_WINDOW_MINUTES}-minute retry window; "
-                f"giving up on them: {listed}{more}")
+                f"giving up on them: {listed}{more}"
+            )
 
         resent = 0
         for item in due:
-            if await self.send_alert(item.source, item.title, item.url,
-                                     news_id=item.id, published=item.dt_pub_utc):
+            if await self.send_alert(
+                item.source, item.title, item.url, news_id=item.id, published=item.dt_pub_utc
+            ):
                 await self.clear_debt(item.id)
                 resent += 1
             else:  # noqa: RET508

@@ -5,6 +5,7 @@
 MAX_NEWS_AGE_HOURS перестаёт отсекать старьё, а окно времени в шапке дайджеста
 показывает момент обнаружения вместо публикации.
 """
+
 from datetime import datetime, timezone
 
 import pytest
@@ -25,6 +26,7 @@ def _msk(*args):
 
 # ---------- полный формат: 17:30 · 07.09.2026 ----------
 
+
 def test_full_format():
     got = dates.parse_russian_datetime("17:30 · 07.09.2026Футбол", TZ, NOW)
     assert got == _msk(2026, 9, 7, 17, 30)
@@ -42,6 +44,7 @@ def test_full_format_ignores_the_reference_moment():
 
 
 # ---------- месяц словом: 18:00, 08 сентября ----------
+
 
 def test_month_name_format():
     got = dates.parse_russian_datetime("18:00, 08 сентябряФутбол", TZ, NOW)
@@ -73,6 +76,7 @@ def test_unknown_month_word_is_rejected():
 
 
 # ---------- только время: 09:04 ----------
+
 
 def test_time_only_means_today():
     got = dates.parse_russian_datetime("09:04ФутболЗаголовок", TZ, NOW)
@@ -121,6 +125,7 @@ def test_today_with_a_later_time_does_not_jump_a_year_back():
 
 # ---------- время в теле заголовка — не дата публикации ----------
 
+
 def test_time_inside_a_headline_is_not_a_date():
     """
     Регрессия: разбор искал время по всему тексту, поэтому «трансляция
@@ -144,6 +149,7 @@ def test_future_year_in_markup_is_rejected():
 
 # ---------- мусор на входе ----------
 
+
 @pytest.mark.parametrize("text", ["", None, "Футбол", "Зенит подписал контракт"])
 def test_garbage_returns_none(text):
     assert dates.parse_russian_datetime(text, TZ, NOW) is None
@@ -156,15 +162,19 @@ def test_impossible_date_returns_none():
 
 # ---------- очистка заголовка ----------
 
+
 @pytest.mark.parametrize(
     "raw, expected",
     [
-        ("20:10, 06 сентябряФутболКарседо разгадали, «Динамо» в топ-3",
-         "Карседо разгадали, «Динамо» в топ-3"),
-        ("09:04ФутболПолузащитник перешёл в «Локомотив»",
-         "Полузащитник перешёл в «Локомотив»"),
-        ("Трансфер Головина: что известно\n17:30 · 07.09.2026Футбол",
-         "Трансфер Головина: что известно"),
+        (
+            "20:10, 06 сентябряФутболКарседо разгадали, «Динамо» в топ-3",
+            "Карседо разгадали, «Динамо» в топ-3",
+        ),
+        ("09:04ФутболПолузащитник перешёл в «Локомотив»", "Полузащитник перешёл в «Локомотив»"),
+        (
+            "Трансфер Головина: что известно\n17:30 · 07.09.2026Футбол",
+            "Трансфер Головина: что известно",
+        ),
     ],
 )
 def test_strip_date_prefix(raw, expected):
@@ -206,8 +216,10 @@ def test_strip_handles_a_bullet_between_the_date_and_the_section():
     рубрика оставалась приклеенной к заголовку и шла в дайджест и в матчинг
     ключевиков. Заголовок взят из корпуса дословно.
     """
-    raw = ("21:00, 08 сентября · ФутболОлейников – недооценённая угроза. "
-           "ЦСКА получает топ-игрока в атаку")
+    raw = (
+        "21:00, 08 сентября · ФутболОлейников – недооценённая угроза. "
+        "ЦСКА получает топ-игрока в атаку"
+    )
     assert dates.strip_date_prefix(raw) == (
         "Олейников – недооценённая угроза. ЦСКА получает топ-игрока в атаку"
     )
@@ -219,9 +231,10 @@ def test_strip_understands_a_capitalised_month():
     .pattern в re.sub без флагов — и функции расходились: parse разбирал
     «08 Сентября», а strip оставлял дату в заголовке.
     """
-    assert dates.strip_date_prefix(
-        "18:00, 08 СентябряФутболОлейников – недооценённая угроза"
-    ) == "Олейников – недооценённая угроза"
+    assert (
+        dates.strip_date_prefix("18:00, 08 СентябряФутболОлейников – недооценённая угроза")
+        == "Олейников – недооценённая угроза"
+    )
 
 
 def test_strip_keeps_time_inside_the_title():

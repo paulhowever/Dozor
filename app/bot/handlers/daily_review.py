@@ -11,6 +11,7 @@
 
 Зачем всё это — в app/services/daily_review.py.
 """
+
 import logging
 
 from aiogram import F, Router
@@ -27,6 +28,7 @@ def card_counters(date: str) -> dict:
     """Счётчики дня из журнала — чтобы перерисовать карточку, не потеряв их."""
     card = daily_review.find_by_date(date)
     return (card or {}).get("counters", {})
+
 
 router = Router()
 
@@ -107,8 +109,10 @@ async def on_comment(message: Message):
     # если бот когда-нибудь окажется в другом канале с тем же @username.
     known_chat = card.get("chat_id")
     if known_chat is not None and known_chat != message.chat.id:
-        log.warning(f"Daily review {card['date']}: reply came from chat {message.chat.id}, "
-                    f"card belongs to {known_chat}; ignoring")
+        log.warning(
+            f"Daily review {card['date']}: reply came from chat {message.chat.id}, "
+            f"card belongs to {known_chat}; ignoring"
+        )
         return
 
     text = (message.text or message.caption or "").strip()[:COMMENT_LIMIT]

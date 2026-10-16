@@ -23,6 +23,7 @@ SILENCE_HOURS у класса парсера; цифры, метод и огов
 из-за него опрос, мы поменяли бы тихий отказ на громкий, но настоящий. Тот же
 принцип, что у heartbeat и ping.
 """
+
 import json
 import logging
 import os
@@ -80,7 +81,7 @@ JOURNAL = Path(settings.DATA_DIR) / "source_watch.jsonl"
 # текст «вернулся». Гонок нет: asyncio однопоточен, а опрос одного источника
 # сам с собой не пересекается (max_instances=1).
 _state: dict | None = None
-_started_at: float | None = None   # первый observe этого процесса
+_started_at: float | None = None  # первый observe этого процесса
 _saved_at: float | None = None
 _retry_at: dict[str, float] = {}
 # Источники, за которыми этот процесс действительно следит, и те из них, что
@@ -115,8 +116,11 @@ def alarmed() -> set[str]:
     if not _recipients():
         return set()
     state = _ensure_loaded(time.time())
-    return {source for source, entry in state.items()
-            if entry["alarmed"] is not None and source in _guarded}
+    return {
+        source
+        for source, entry in state.items()
+        if entry["alarmed"] is not None and source in _guarded
+    }
 
 
 def watch(source: str, silence_hours) -> None:
@@ -171,8 +175,9 @@ async def observe(source: str, items, silence_hours, now: float | None = None) -
             return
         await _observe(source, items, silence_hours, moment)
     except Exception as e:
-        log.error(f"{source}: сторож источника сломался, опрос идёт дальше: "
-                  f"{type(e).__name__}: {e}")
+        log.error(
+            f"{source}: сторож источника сломался, опрос идёт дальше: {type(e).__name__}: {e}"
+        )
 
 
 async def _observe(source: str, items, silence_hours: float, now: float) -> None:
@@ -212,14 +217,24 @@ async def _observe(source: str, items, silence_hours: float, now: float) -> None
     # Возврат: тревога доставлена, и с тех пор пришло новое. Условие по
     # last_new_at, а не по «новое в этом опросе»: сорвавшийся «вернулся»
     # повторится и без следующего нового адреса.
-    if (entry["alarmed"] is not None and entry["last_new_at"] > entry["alarmed"]
-            and now >= _retry_at.get(source, 0)):
+    if (
+        entry["alarmed"] is not None
+        and entry["last_new_at"] > entry["alarmed"]
+        and now >= _retry_at.get(source, 0)
+    ):
         since = entry["alarmed"]
         if await _notify(_back_text(source, since, now), silent=True):
             entry["alarmed"] = None
             changed = True
-            _journal({"event": "back", "source": source, "since": _iso(since),
-                      "at": _iso(now), "hours": round((now - since) / 3600, 2)})
+            _journal(
+                {
+                    "event": "back",
+                    "source": source,
+                    "since": _iso(since),
+                    "at": _iso(now),
+                    "hours": round((now - since) / 3600, 2),
+                }
+            )
         else:
             _retry_at[source] = now + RETRY_AFTER
 
@@ -231,17 +246,24 @@ async def _observe(source: str, items, silence_hours: float, now: float) -> None
     # не было и за простой: тогда отсчёт от последнего нового, как обычно.
     start = since if source in _confirmed else max(since, _started_at)
     counted = counted_hours(start, now)
-    if (entry["alarmed"] is None and counted >= silence_hours
-            and now >= _retry_at.get(source, 0)):
+    if entry["alarmed"] is None and counted >= silence_hours and now >= _retry_at.get(source, 0):
         text = _alarm_text(source, since, counted, items, now, state)
         # Отметка только после доставки: недоставленная тревога, помеченная
         # отправленной, не пришла бы уже никогда.
         if await _notify(text, silent=False):
             entry["alarmed"] = since
             changed = True
-            _journal({"event": "alarm", "source": source, "since": _iso(since),
-                      "at": _iso(now), "hours": round((now - since) / 3600, 2),
-                      "counted": round(counted, 2), "empty": not items})
+            _journal(
+                {
+                    "event": "alarm",
+                    "source": source,
+                    "since": _iso(since),
+                    "at": _iso(now),
+                    "hours": round((now - since) / 3600, 2),
+                    "counted": round(counted, 2),
+                    "empty": not items,
+                }
+            )
         else:
             _retry_at[source] = now + RETRY_AFTER
 
@@ -267,34 +289,46 @@ def _forget(seen: dict, now: float) -> None:
         del seen[url]
 
 
-def _alarm_text(source: str, since: float, counted: float, items, now: float,
-                state: dict) -> str:
+def _alarm_text(source: str, since: float, counted: float, items, now: float, state: dict) -> str:
     """
     Причина — по последнему опросу. При чередовании ответов у Sportsdaily она
     может сказать «пусто», хотя соседний опрос отдал замёрзшую ленту; для
     решения «идти смотреть» этого хватает.
     """
-    text = (f"{source} молчит: нового нет с {_when(since)} — "
-            f"{_hours(now - since)} ч по часам, {counted:.0f} ч без ночи. ")
+    text = (
+        f"{source} молчит: нового нет с {_when(since)} — "
+        f"{_hours(now - since)} ч по часам, {counted:.0f} ч без ночи. "
+    )
     if items:
-        text += (f"Лента отвечает ({len(items)} {_materials(len(items))}), "
-                 f"но все уже виденные — похоже, замёрзла у них. ")
+        text += (
+            f"Лента отвечает ({len(items)} {_materials(len(items))}), "
+            f"но все уже виденные — похоже, замёрзла у них. "
+        )
     else:
-        text += ("Последний опрос не вернул ни одного материала — ошибка ответа "
-                 "или сломанная вёрстка, подробности в docker compose logs. ")
+        text += (
+            "Последний опрос не вернул ни одного материала — ошибка ответа "
+            "или сломанная вёрстка, подробности в docker compose logs. "
+        )
     text += "Напишу, когда появится новое."
-    others = [(name, entry["alarmed"]) for name, entry in sorted(state.items())
-              if name != source and entry["alarmed"] is not None and name in _guarded]
+    others = [
+        (name, entry["alarmed"])
+        for name, entry in sorted(state.items())
+        if name != source and entry["alarmed"] is not None and name in _guarded
+    ]
     if others:
         named = ", ".join(f"{name} (с {_when(start, now)})" for name, start in others)
-        text += (f"\nМолчат и: {named}. Если молчат почти все — вероятнее, дело в "
-                 f"нашем сервере, а не в сайтах.")
+        text += (
+            f"\nМолчат и: {named}. Если молчат почти все — вероятнее, дело в "
+            f"нашем сервере, а не в сайтах."
+        )
     return text
 
 
 def _back_text(source: str, since: float, now: float) -> str:
-    return (f"{source} вернулся: первый новый материал после тишины с {_when(since)} "
-            f"({_hours(now - since)} ч).")
+    return (
+        f"{source} вернулся: первый новый материал после тишины с {_when(since)} "
+        f"({_hours(now - since)} ч)."
+    )
 
 
 def _when(moment: float, today: float | None = None) -> str:
@@ -349,7 +383,8 @@ async def _notify(text: str, silent: bool) -> bool:
     for admin in _recipients():
         try:
             await bot.send_message(
-                admin, body,
+                admin,
+                body,
                 parse_mode=None,
                 disable_web_page_preview=True,
                 disable_notification=silent,
@@ -357,8 +392,9 @@ async def _notify(text: str, silent: bool) -> bool:
             )
             delivered = True
         except Exception as e:
-            log.error(f"Не удалось написать админу {admin} о молчащем источнике: "
-                      f"{type(e).__name__}: {e}")
+            log.error(
+                f"Не удалось написать админу {admin} о молчащем источнике: {type(e).__name__}: {e}"
+            )
     return delivered
 
 
@@ -376,10 +412,17 @@ def _pause_closed(source: str, since: float, now: float) -> None:
     """
     if now - since < JOURNAL_MIN_PAUSE:
         return
-    _journal({"event": "pause", "source": source, "from": _iso(since), "to": _iso(now),
-              "hours": round((now - since) / 3600, 2),
-              "counted": round(counted_hours(since, now), 2),
-              "restart_inside": _started_at is not None and since <= _started_at})
+    _journal(
+        {
+            "event": "pause",
+            "source": source,
+            "from": _iso(since),
+            "to": _iso(now),
+            "hours": round((now - since) / 3600, 2),
+            "counted": round(counted_hours(since, now), 2),
+            "restart_inside": _started_at is not None and since <= _started_at,
+        }
+    )
 
 
 def _journal(row: dict) -> None:

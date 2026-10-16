@@ -6,6 +6,7 @@ ADMIN_IDS. Здесь кнопку жмёт подписчик, который �
 по ADMIN_IDS ответила бы ему «недостаточно прав» на кнопку, за которую он
 заплатил. Это первый баг, который случился бы в день запуска.
 """
+
 import time
 
 from sqlalchemy import select
@@ -38,16 +39,29 @@ class _Callback:
 
 def _news(session, title="Гурцкая назвал Семака главной проблемой «Зенита»"):
     now = time.time()
-    session.add(NewsItem(url="https://a.test/post-1", source="Championat", title=title,
-                         dt_pub_utc=now - 300, dt_detect_utc=now - 300,
-                         importance_level=3, is_strict=True))
+    session.add(
+        NewsItem(
+            url="https://a.test/post-1",
+            source="Championat",
+            title=title,
+            dt_pub_utc=now - 300,
+            dt_detect_utc=now - 300,
+            importance_level=3,
+            is_strict=True,
+        )
+    )
 
 
 def _subscriber(session, user_id=1001, paid=True):
     now = time.time()
-    session.add(Subscriber(user_id=user_id, min_level=0,
-                           paid_until=now + 30 * 24 * HOUR if paid else 0,
-                           created_at=now - HOUR))
+    session.add(
+        Subscriber(
+            user_id=user_id,
+            min_level=0,
+            paid_until=now + 30 * 24 * HOUR if paid else 0,
+            created_at=now - HOUR,
+        )
+    )
 
 
 def test_a_paying_subscriber_gets_the_post(run_with_db):
@@ -68,6 +82,7 @@ def test_a_paying_subscriber_gets_the_post(run_with_db):
 
 def test_a_stranger_is_refused(run_with_db):
     """Не подписчик пост не получает — иначе кнопка раздаёт продукт даром."""
+
     async def scenario(maker):
         async with maker() as session:
             _news(session)
@@ -103,6 +118,7 @@ def test_a_deleted_news_item_does_not_crash_the_button(run_with_db):
     Нажатие на пропавшую новость обязано вежливо ответить, а не уронить
     обработчик: упавший обработчик оставляет кнопку крутиться без ответа.
     """
+
     async def scenario(maker):
         async with maker() as session:
             _subscriber(session)
@@ -117,11 +133,13 @@ def test_a_deleted_news_item_does_not_crash_the_button(run_with_db):
     # Ответ именно про пропавшую новость, а не общее «не получилось»: разницу
     # видит подписчик, и по ней он поймёт, ждать ему или нет.
     assert "недоступна" in cb.answers[0], (
-        f"ответ не говорит, что новость пропала: {cb.answers[0]!r}")
+        f"ответ не говорит, что новость пропала: {cb.answers[0]!r}"
+    )
 
 
 def test_a_broken_callback_does_not_crash(run_with_db):
     """Битая кнопка из старой переписки не должна ронять обработчик."""
+
     async def scenario(maker):
         async with maker() as session:
             _subscriber(session)
@@ -162,7 +180,8 @@ def test_the_button_handler_is_actually_registered():
     finally:
         cfg.ENABLE_SUBSCRIPTIONS = cfg_before
     assert post_handler.router in registered, (
-        "роутер кнопки «сделать пост» не подключён — нажатие уйдёт в никуда")
+        "роутер кнопки «сделать пост» не подключён — нажатие уйдёт в никуда"
+    )
 
 
 def test_a_subscriber_cannot_fetch_a_post_above_his_tariff(run_with_db):
@@ -178,17 +197,29 @@ def test_a_subscriber_cannot_fetch_a_post_above_his_tariff(run_with_db):
     что и «всё подряд», если перебирать номера. Тарифная сетка держалась только
     в рассылке — а продукт продаётся именно через кнопку.
     """
+
     async def scenario(maker):
         async with maker() as session:
             # Тариф «только срочное»: уровень 4 и выше.
-            session.add(Subscriber(user_id=1001, min_level=4,
-                                   paid_until=time.time() + 30 * HOUR * 24,
-                                   created_at=time.time() - HOUR))
+            session.add(
+                Subscriber(
+                    user_id=1001,
+                    min_level=4,
+                    paid_until=time.time() + 30 * HOUR * 24,
+                    created_at=time.time() - HOUR,
+                )
+            )
             now = time.time()
-            session.add(NewsItem(url="https://a.test/cheap", source="Championat",
-                                 title="Орлов оценил игру защитника «Зенита»",
-                                 dt_pub_utc=now - 300, dt_detect_utc=now - 300,
-                                 importance_level=1))
+            session.add(
+                NewsItem(
+                    url="https://a.test/cheap",
+                    source="Championat",
+                    title="Орлов оценил игру защитника «Зенита»",
+                    dt_pub_utc=now - 300,
+                    dt_detect_utc=now - 300,
+                    importance_level=1,
+                )
+            )
             await session.commit()
             news_id = (await session.execute(select(NewsItem))).scalars().one().id
         cb = _Callback(1001, f"post:{news_id}")
@@ -198,7 +229,8 @@ def test_a_subscriber_cannot_fetch_a_post_above_his_tariff(run_with_db):
     cb = run_with_db(scenario)
     assert cb.sent == [], (
         "тариф «только срочное» получил пост по новости первого уровня — "
-        "кнопка обходит тарифную сетку")
+        "кнопка обходит тарифную сетку"
+    )
     assert cb.answers, "отказ без ответа оставит кнопку крутиться"
 
 
@@ -210,15 +242,23 @@ def test_a_post_carries_the_author(run_with_db):
     и лицензии CC BY у Sovsport. А в пост, который подписчик копирует в ЧУЖОЙ
     паблик, не попал — то есть отсутствовал ровно там, где нужен юридически.
     """
+
     async def scenario(maker):
         async with maker() as session:
             _subscriber(session)
             now = time.time()
-            session.add(NewsItem(url="https://a.test/authored", source="Championat",
-                                 title="Зенит объявил о продлении контракта",
-                                 dt_pub_utc=now - 300, dt_detect_utc=now - 300,
-                                 importance_level=3, is_strict=True,
-                                 author="Иван Петров"))
+            session.add(
+                NewsItem(
+                    url="https://a.test/authored",
+                    source="Championat",
+                    title="Зенит объявил о продлении контракта",
+                    dt_pub_utc=now - 300,
+                    dt_detect_utc=now - 300,
+                    importance_level=3,
+                    is_strict=True,
+                    author="Иван Петров",
+                )
+            )
             await session.commit()
             news_id = (await session.execute(select(NewsItem))).scalars().one().id
         cb = _Callback(1001, f"post:{news_id}")
@@ -227,5 +267,4 @@ def test_a_post_carries_the_author(run_with_db):
 
     cb = run_with_db(scenario)
     assert cb.sent, "пост не пришёл"
-    assert "Иван Петров" in cb.sent[0], (
-        f"в готовом посте нет автора: {cb.sent[0][:140]}")
+    assert "Иван Петров" in cb.sent[0], f"в готовом посте нет автора: {cb.sent[0][:140]}"

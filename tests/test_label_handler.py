@@ -6,6 +6,7 @@
 ту же личку, а настоящий `bot` во всех модулях подменён двойником, который
 громко падает.
 """
+
 import asyncio
 import json
 
@@ -90,8 +91,11 @@ class _Callback:
 def _journal():
     rows = []
     for path in sorted(feedback.FEEDBACK_DIR.glob("survey-*.jsonl")):
-        rows += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
-                 if line.strip()]
+        rows += [
+            json.loads(line)
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
     return rows
 
 
@@ -109,9 +113,16 @@ async def _seed(maker, n=2, prefix="label"):
     async with maker() as session:
         for i in range(n):
             when = WINDOW + DAY + i * 3600
-            session.add(NewsItem(url=f"https://a.test/{prefix}-{i}", source="Championat",
-                                 title=f"Зенит провёл тренировку номер {i}",
-                                 dt_pub_utc=when - 60, dt_detect_utc=when, importance_level=1))
+            session.add(
+                NewsItem(
+                    url=f"https://a.test/{prefix}-{i}",
+                    source="Championat",
+                    title=f"Зенит провёл тренировку номер {i}",
+                    dt_pub_utc=when - 60,
+                    dt_detect_utc=when,
+                    importance_level=1,
+                )
+            )
         await session.commit()
     cards = [await survey.lookup(news_id) for news_id in range(1, n + 1)]
     return sorted(cards, key=lambda card: survey.order_key(card.url))
@@ -119,11 +130,13 @@ async def _seed(maker, n=2, prefix="label"):
 
 # ---------- права и место ----------
 
+
 def test_a_stranger_gets_nothing(run_with_db):
     """
     Постороннему /label не отвечает ничего, как и /admin. Кнопка — «Недостаточно
     прав.», и оценка постороннего не попадает в журнал: это отравило бы P-17.
     """
+
     async def scenario(maker):
         first, _ = await _seed(maker)
         command = _Msg(user_id=STRANGER)
@@ -146,6 +159,7 @@ def test_labelling_only_in_private(run_with_db):
     """
     В группе карточку увидели бы все: и её, и кнопки. Поэтому только личка.
     """
+
     async def scenario(maker):
         await _seed(maker)
         in_group = _Msg(chat="group")
@@ -169,6 +183,7 @@ def test_labelling_only_in_private(run_with_db):
 
 # ---------- карточка ----------
 
+
 def test_the_card_hides_the_verdict_and_escapes():
     """
     В карточке нет вердикта правил ни в каком виде: ни значка уровня, ни
@@ -178,8 +193,15 @@ def test_the_card_hides_the_verdict_and_escapes():
     title = "«Зенит» объявил о переходе <Иванова> & Ко"
     assert relevance.calculate_importance(title)[0] == 4, "образец обязан быть срочным"
     url = "https://a.test/it's-a-deal/" + "very-long-path-segment-" * 3
-    card = survey.Card(id=2**31 - 1, url=url, title=title, source="Championat", level=4,
-                       dt_pub_utc=WINDOW + DAY, dt_detect_utc=WINDOW + DAY)
+    card = survey.Card(
+        id=2**31 - 1,
+        url=url,
+        title=title,
+        source="Championat",
+        level=4,
+        dt_pub_utc=WINDOW + DAY,
+        dt_detect_utc=WINDOW + DAY,
+    )
 
     text = survey.render_card(card, 215)
     for level in (1, 2, 3, 4):
@@ -198,11 +220,13 @@ def test_the_card_hides_the_verdict_and_escapes():
 
 # ---------- нажатие ----------
 
+
 def test_a_press_writes_collapses_and_shows_the_next(run_with_db):
     """
     Нажатие: одна строка в журнале, карточка свёрнута без кнопок, ниже —
     следующая новость. Следующая считается после записи, иначе пришла бы та же.
     """
+
     async def scenario(maker):
         first, second = await _seed(maker)
         cb = _press(first, "y")
@@ -237,6 +261,7 @@ def test_a_double_press_writes_once(run_with_db, monkeypatch):
     новости и входят в запись вместе. Без этого второе отставало на поиске в
     базе, и await между проверкой и записью тест не замечал — проверено.
     """
+
     async def scenario(maker):
         first, second = await _seed(maker)
         msg = _Msg()
@@ -269,7 +294,8 @@ def test_a_double_press_writes_once(run_with_db, monkeypatch):
     assert no.answers == ["Уже записано"]
     assert len(_cards_sent(msg)) == 1, "следующая карточка ушла дважды"
     assert len([r for r in rows if r["url"] == second.url]) == 1, (
-        "два одновременных нажатия записали две строки")
+        "два одновременных нажатия записали две строки"
+    )
 
 
 def test_a_deleted_or_reused_id_writes_nothing(run_with_db):
@@ -279,6 +305,7 @@ def test_a_deleted_or_reused_id_writes_nothing(run_with_db):
     новости. Старая кнопка несёт отпечаток старой ссылки и обязана не лечь на
     чужой заголовок.
     """
+
     async def scenario(maker):
         await _seed(maker, n=3)
 
@@ -290,10 +317,14 @@ def test_a_deleted_or_reused_id_writes_nothing(run_with_db):
         async with maker() as session:
             await session.execute(delete(NewsItem).where(NewsItem.id == top))
             await session.commit()
-            fresh = NewsItem(url="https://a.test/reused", source="Championat",
-                             title="Зенит провёл открытую тренировку",
-                             dt_pub_utc=WINDOW + DAY, dt_detect_utc=WINDOW + DAY,
-                             importance_level=1)
+            fresh = NewsItem(
+                url="https://a.test/reused",
+                source="Championat",
+                title="Зенит провёл открытую тренировку",
+                dt_pub_utc=WINDOW + DAY,
+                dt_detect_utc=WINDOW + DAY,
+                importance_level=1,
+            )
             session.add(fresh)
             await session.commit()
             reused_id = fresh.id
@@ -318,7 +349,8 @@ def test_a_deleted_or_reused_id_writes_nothing(run_with_db):
 
     assert "нет в базе" in stale.answers[0]
     assert [r for r in _journal() if r.get("url") == "https://a.test/reused"] == [], (
-        "оценка старой кнопки легла на новую новость с тем же id")
+        "оценка старой кнопки легла на новую новость с тем же id"
+    )
     assert _journal() == []
 
 
@@ -328,6 +360,7 @@ def test_telegram_failures_after_the_write_lose_nothing(run_with_db):
     теряет: «query is too old» после простоя, правка устаревшего сообщения,
     сообщение без правки вовсе.
     """
+
     class _BrokenCallback(_Callback):
         async def answer(self, text=None, show_alert=False, **kwargs):
             self.answers.append(text)
@@ -339,8 +372,9 @@ def test_telegram_failures_after_the_write_lose_nothing(run_with_db):
 
     async def scenario(maker):
         cards = await _seed(maker, n=4)
-        broken = _BrokenCallback(f"lbl:y:{cards[0].id}:{survey.tag(cards[0].url)}",
-                                 message=_BrokenMsg())
+        broken = _BrokenCallback(
+            f"lbl:y:{cards[0].id}:{survey.tag(cards[0].url)}", message=_BrokenMsg()
+        )
         await label.cb_label(broken)
 
         lost = _press(cards[1], message=None)
@@ -355,7 +389,9 @@ def test_telegram_failures_after_the_write_lose_nothing(run_with_db):
     assert written == {cards[0].url, cards[1].url, cards[2].url}, written
 
     assert _cards_sent(broken.message), "после сбоя Telegram не пришла следующая"
-    assert "/label" in (lost.answers[0] or ""), f"без сообщения не сказано, где следующая: {lost.answers}"
+    assert "/label" in (lost.answers[0] or ""), (
+        f"без сообщения не сказано, где следующая: {lost.answers}"
+    )
     assert _cards_sent(gone.message), "у сообщения без правки не пришла следующая"
 
 
@@ -382,20 +418,35 @@ def test_a_failed_write_keeps_the_card(run_with_db, monkeypatch, tmp_path):
 
 # ---------- ровно один ответ ----------
 
+
 class _DownSession:
     def __call__(self, *args, **kwargs):
         raise OSError("database is locked")
 
 
-@pytest.mark.parametrize("branch", [
-    "stranger", "garbage", "not_private", "deleted", "foreign_tag", "db_down",
-    "journal_unreadable", "write_failed", "already", "success", "go", "empty_queue",
-])
+@pytest.mark.parametrize(
+    "branch",
+    [
+        "stranger",
+        "garbage",
+        "not_private",
+        "deleted",
+        "foreign_tag",
+        "db_down",
+        "journal_unreadable",
+        "write_failed",
+        "already",
+        "success",
+        "go",
+        "empty_queue",
+    ],
+)
 def test_every_press_is_answered(branch, run_with_db, monkeypatch, tmp_path):
     """
     Нажатие без ответа Telegram показывает бесконечным вращением, а второй
     ответ на то же нажатие он отвергает. Поэтому в каждой ветке — ровно один.
     """
+
     async def scenario(maker):
         cards = [] if branch == "empty_queue" else await _seed(maker)
         first = cards[0] if cards else None

@@ -15,6 +15,7 @@
 включается правкой .env, а не кода, и по умолчанию выключена — на машине
 разработчика и в тестах наружу не стучимся.
 """
+
 import logging
 
 import httpx
@@ -47,6 +48,5 @@ async def report(url: str, what: str) -> bool:
             response.raise_for_status()
         return True
     except Exception as e:
-        log.warning(f"Не удалось отчитаться о том, что отработал {what}: "
-                    f"{type(e).__name__}: {e}")
+        log.warning(f"Не удалось отчитаться о том, что отработал {what}: {type(e).__name__}: {e}")
         return False

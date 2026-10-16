@@ -5,6 +5,7 @@ Settings требует BOT_TOKEN и TELEGRAM_CHANNEL, иначе импорт �
 падает с ValidationError. Подставляем заглушки до первого импорта app.*.
 Сеть и Telegram при этом не задействуются: тесты покрывают только чистую логику.
 """
+
 import asyncio
 import os
 import sys
@@ -26,6 +27,7 @@ os.environ["ADMIN_IDS"] = ""
 
 sys.path.insert(0, str(REPO_ROOT))
 
+
 @pytest.fixture(autouse=True)
 def _run_from_repo_root(monkeypatch):
     """relevance.py читает data/*.txt по путям относительно CWD."""
@@ -44,12 +46,12 @@ def _reset_parser_state():
 
     for cls in (SportsdailyParser, SovsportParser):
         cls._last_undated = None
-        if hasattr(cls, '_last_titled'):
+        if hasattr(cls, "_last_titled"):
             cls._last_titled = None
     yield
     for cls in (SportsdailyParser, SovsportParser):
         cls._last_undated = None
-        if hasattr(cls, '_last_titled'):
+        if hasattr(cls, "_last_titled"):
             cls._last_titled = None
 
 
@@ -85,8 +87,7 @@ def _reset_relevance_caches():
 
 def _app_modules():
     """Уже импортированные модули приложения."""
-    return [m for name, m in list(sys.modules.items())
-            if name.startswith("app.") and m is not None]
+    return [m for name, m in list(sys.modules.items()) if name.startswith("app.") and m is not None]
 
 
 @pytest.fixture
@@ -100,6 +101,7 @@ def patch_everywhere(monkeypatch):
     работающий с базой или с ботом, требовал ручной правки здесь, а забытая
     правка означала поход в боевую базу или в живой канал.
     """
+
     def patch(name, value):
         for module in _app_modules():
             if hasattr(module, name):
@@ -159,7 +161,9 @@ class _NoNetworkBot:
         async def _refuse(*args, **kwargs):
             raise AssertionError(
                 f"тест пытается сходить в Telegram: bot.{name}(). Подмените bot или "
-                f"сервис отправки в самом тесте.")
+                f"сервис отправки в самом тесте."
+            )
+
         return _refuse
 
 
@@ -197,7 +201,8 @@ class _NoRealDB:
     def __call__(self, *args, **kwargs):
         raise AssertionError(
             "тест обращается к боевой БД: async_session(). Запросите фикстуру "
-            "run_with_db или подмените async_session в самом тесте.")
+            "run_with_db или подмените async_session в самом тесте."
+        )
 
 
 @pytest.fixture(autouse=True)
@@ -237,8 +242,9 @@ def _no_importance_model(tmp_path, monkeypatch):
     """
     from app.services import importance
 
-    monkeypatch.setattr(importance, "MODEL_PATH",
-                        str(tmp_path / "no-such-model.json"), raising=False)
+    monkeypatch.setattr(
+        importance, "MODEL_PATH", str(tmp_path / "no-such-model.json"), raising=False
+    )
     importance.reset_model_cache()
     yield
     importance.reset_model_cache()
@@ -269,13 +275,11 @@ def _no_writes_to_real_data(tmp_path, monkeypatch):
     sandbox = tmp_path / "data-guard"
     sandbox.mkdir(exist_ok=True)
     monkeypatch.setattr(feedback, "FEEDBACK_DIR", sandbox, raising=False)
-    monkeypatch.setattr(daily_review, "REVIEW_PATH", sandbox / "daily-review.jsonl",
-                        raising=False)
+    monkeypatch.setattr(daily_review, "REVIEW_PATH", sandbox / "daily-review.jsonl", raising=False)
     monkeypatch.setattr(corpus, "CORPUS_DIR", str(sandbox), raising=False)
     monkeypatch.setattr(heartbeat, "PATH", sandbox / "alive.json", raising=False)
     monkeypatch.setattr(source_watch, "PATH", sandbox / "source_watch.json", raising=False)
-    monkeypatch.setattr(source_watch, "JOURNAL", sandbox / "source_watch.jsonl",
-                        raising=False)
+    monkeypatch.setattr(source_watch, "JOURNAL", sandbox / "source_watch.jsonl", raising=False)
     source_watch.reset()
     yield
     source_watch.reset()

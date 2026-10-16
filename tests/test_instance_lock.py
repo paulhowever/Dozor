@@ -6,6 +6,7 @@
 новостей. Защита обязана отпускать блокировку со смертью процесса, иначе
 после kill -9 или OOM законный перезапуск не поднимется вовсе.
 """
+
 import asyncio
 import os
 import signal
@@ -20,14 +21,18 @@ from app.core import instance_lock
 def _hold_in_child(path):
     """Чужой процесс держит блокировку, пока его не убьют."""
     child = subprocess.Popen(
-        [sys.executable, "-c",
-         "import fcntl, sys, time\n"
-         "f = open(sys.argv[1], 'a+')\n"
-         "fcntl.flock(f, fcntl.LOCK_EX)\n"
-         "print('held', flush=True)\n"
-         "time.sleep(60)\n",
-         str(path)],
-        stdout=subprocess.PIPE, text=True,
+        [
+            sys.executable,
+            "-c",
+            "import fcntl, sys, time\n"
+            "f = open(sys.argv[1], 'a+')\n"
+            "fcntl.flock(f, fcntl.LOCK_EX)\n"
+            "print('held', flush=True)\n"
+            "time.sleep(60)\n",
+            str(path),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
     )
     assert child.stdout.readline().strip() == "held"
     return child

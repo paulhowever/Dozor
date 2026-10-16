@@ -5,6 +5,7 @@
 выдают следующей, что лежит в строке журнала и кто из загрузчиков что видит.
 Ожидаемый порядок считается той же функцией `order_key`, что и в коде.
 """
+
 import importlib.util
 import json
 import sys
@@ -24,7 +25,8 @@ DAY = 86400
 
 def _load_train_script():
     spec = importlib.util.spec_from_file_location(
-        "train_importance", REPO / "scripts" / "train_importance.py")
+        "train_importance", REPO / "scripts" / "train_importance.py"
+    )
     module = importlib.util.module_from_spec(spec)
     sys.modules["train_importance"] = module
     spec.loader.exec_module(module)
@@ -36,21 +38,37 @@ train_importance = _load_train_script()
 
 def _news(url, *, level=1, title="Зенит провёл открытую тренировку", detected=None):
     when = detected if detected is not None else WINDOW + 3 * DAY
-    return NewsItem(url=url, source="Championat", title=title, dt_pub_utc=when - 60,
-                    dt_detect_utc=when, importance_level=level)
+    return NewsItem(
+        url=url,
+        source="Championat",
+        title=title,
+        dt_pub_utc=when - 60,
+        dt_detect_utc=when,
+        importance_level=level,
+    )
 
 
 def _card(url, *, level=1, title="Зенит провёл открытую тренировку", news_id=1):
     when = WINDOW + 3 * DAY
-    return survey.Card(id=news_id, url=url, title=title, source="Championat", level=level,
-                       dt_pub_utc=when - 60, dt_detect_utc=when)
+    return survey.Card(
+        id=news_id,
+        url=url,
+        title=title,
+        source="Championat",
+        level=level,
+        dt_pub_utc=when - 60,
+        dt_detect_utc=when,
+    )
 
 
 def _journal(directory=None):
     rows = []
     for path in sorted((directory or feedback.FEEDBACK_DIR).glob("survey-*.jsonl")):
-        rows += [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
-                 if line.strip()]
+        rows += [
+            json.loads(line)
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
     return rows
 
 
@@ -71,6 +89,7 @@ async def _drain():
 
 # ---------- схема ----------
 
+
 def test_the_scheme_is_frozen():
     """
     Схема, соль и окно — часть данных, а не кода.
@@ -86,6 +105,7 @@ def test_the_scheme_is_frozen():
 
 
 # ---------- отбор ----------
+
 
 def test_order_ignores_the_rules_level(run_with_db, monkeypatch):
     """
@@ -136,8 +156,9 @@ def test_next_card_respects_window_and_journal(run_with_db):
             await session.commit()
         assert survey.record_once(_card(a), "important") == "written"
         assert survey.record_once(_card(b), "skip") == "written"
-        assert feedback.record("Championat", c, "Зенит провёл открытую тренировку", True,
-                               origin="alert", level=1)
+        assert feedback.record(
+            "Championat", c, "Зенит провёл открытую тренировку", True, origin="alert", level=1
+        )
         card = await survey.next_card()
         return card.url if card else None
 
@@ -147,6 +168,7 @@ def test_next_card_respects_window_and_journal(run_with_db):
 
 
 # ---------- журнал ----------
+
 
 def test_one_row_per_url():
     """Повторное нажатие не пишет вторую строку и не меняет первую."""
@@ -211,8 +233,9 @@ def test_a_skip_is_neither_a_label_nor_an_eraser(run_with_db):
         async with maker() as session:
             session.add(_news(u, level=4))
             await session.commit()
-        assert feedback.record("Championat", u, "Зенит провёл открытую тренировку", True,
-                               origin="alert", level=4)
+        assert feedback.record(
+            "Championat", u, "Зенит провёл открытую тренировку", True, origin="alert", level=4
+        )
         assert survey.record_once(_card(u, level=4), "skip") == "written"
         return await survey.next_card()
 
@@ -221,10 +244,12 @@ def test_a_skip_is_neither_a_label_nor_an_eraser(run_with_db):
     pattern = [str(feedback.FEEDBACK_DIR / "*.jsonl")]
     labelled = {r.get("url"): r for r in corpus.load_labelled(pattern)}
     assert labelled.get(u, {}).get("important") is True, (
-        f"пропуск стёр метку под алертом: {labelled.get(u)}")
+        f"пропуск стёр метку под алертом: {labelled.get(u)}"
+    )
     trained = {r["url"]: r for r in train_importance.load(pattern)}
     assert trained.get(u, {}).get("important") is True, (
-        "обучение не видит метку, которую стёр пропуск")
+        "обучение не видит метку, которую стёр пропуск"
+    )
 
 
 def test_the_blind_mark_wins_a_naive_glob():
@@ -237,8 +262,7 @@ def test_the_blind_mark_wins_a_naive_glob():
     directory.mkdir(parents=True, exist_ok=True)
 
     def put(name, row):
-        (directory / name).write_text(json.dumps(row, ensure_ascii=False) + "\n",
-                                      encoding="utf-8")
+        (directory / name).write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
 
     base = {"source": "Championat", "url": url, "title": "Зенит провёл открытую тренировку"}
     put("feedback-2026-10-05.jsonl", {**base, "important": False, "origin": "alert"})
@@ -285,7 +309,8 @@ def test_a_torn_tail_does_not_swallow_the_next_mark():
     # файле склеиваться было бы не с чем, и проверка ничего бы не проверяла.
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     (directory / f"survey-{today}.jsonl").write_text(
-        '{"source": "Championat", "url": "https://a.test/torn", "tit', encoding="utf-8")
+        '{"source": "Championat", "url": "https://a.test/torn", "tit', encoding="utf-8"
+    )
     card = _card("https://a.test/after-torn")
 
     assert survey.record_once(card, "important") == "written"
@@ -333,9 +358,20 @@ def test_a_tail_torn_inside_a_letter_does_not_lock_the_journal():
     directory = feedback.FEEDBACK_DIR
     directory.mkdir(parents=True, exist_ok=True)
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    whole = json.dumps({"source": "Championat", "url": "https://a.test/whole",
-                        "title": "Зенит провёл тренировку", "important": True,
-                        "verdict": "important", "origin": "survey"}, ensure_ascii=False) + "\n"
+    whole = (
+        json.dumps(
+            {
+                "source": "Championat",
+                "url": "https://a.test/whole",
+                "title": "Зенит провёл тренировку",
+                "important": True,
+                "verdict": "important",
+                "origin": "survey",
+            },
+            ensure_ascii=False,
+        )
+        + "\n"
+    )
     torn = '{"source": "Championat", "url": "https://a.test/torn", "title": "Зенит'.encode()[:-1]
     with pytest.raises(UnicodeDecodeError):
         torn.decode("utf-8")  # предусловие: обрыв действительно внутри буквы
@@ -360,11 +396,22 @@ def test_stats_counts_each_verdict_and_what_the_rules_missed(monkeypatch):
     from app.core.config import settings
 
     monkeypatch.setattr(settings, "ALERT_MIN_LEVEL", 3)
-    entries = [("important", 1), ("important", 2), ("important", 4),
-               ("not_important", 2), ("not_zenit", 1), ("skip", 1)]
+    entries = [
+        ("important", 1),
+        ("important", 2),
+        ("important", 4),
+        ("not_important", 2),
+        ("not_zenit", 1),
+        ("skip", 1),
+    ]
     for i, (verdict, level) in enumerate(entries):
         card = _card(f"https://a.test/stats-{i}", level=level, news_id=i + 1)
         assert survey.record_once(card, verdict) == "written"
 
-    assert survey.stats() == {"rated": 5, "important": 3, "important_low": 2,
-                              "not_zenit": 1, "skipped": 1}
+    assert survey.stats() == {
+        "rated": 5,
+        "important": 3,
+        "important_low": 2,
+        "not_zenit": 1,
+        "skipped": 1,
+    }

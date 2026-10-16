@@ -12,6 +12,7 @@
 без года сделали бы результат зависящим от дня и часа прогона: «06 сентября»,
 разобранное в августе, уедет на год назад.
 """
+
 import asyncio
 
 import pytest
@@ -31,6 +32,7 @@ def _anchor(html):
 
 
 # ---------- дата ----------
+
 
 def test_date_is_read_from_the_card_container(parser):
     """Время лежит не в ссылке, а в контейнере карточки — на уровень выше."""
@@ -86,6 +88,7 @@ def test_lookup_does_not_climb_past_the_card(parser):
 
 # ---------- заголовок ----------
 
+
 def test_glued_date_is_stripped_from_the_title():
     """
     Текст ссылки у части карточек склеен с датой и рубрикой. Такая строка
@@ -104,6 +107,7 @@ def test_clean_title_survives_untouched():
 
 
 # ---------- заголовок и лид ----------
+
 
 def test_lead_is_not_glued_to_the_title(parser):
     """
@@ -170,12 +174,19 @@ def test_a_broken_selector_is_reported(parser, caplog, monkeypatch):
 
     class _Response:
         text = html
-        def raise_for_status(self): pass
+
+        def raise_for_status(self):
+            pass
 
     class _Client:
-        async def __aenter__(self): return self
-        async def __aexit__(self, *a): return False
-        async def get(self, url, headers=None): return _Response()
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get(self, url, headers=None):
+            return _Response()
 
     monkeypatch.setattr(mod.httpx, "AsyncClient", lambda **kw: _Client())
     monkeypatch.setattr(type(parser), "URLS", ["https://example.test/football/"])
@@ -184,19 +195,28 @@ def test_a_broken_selector_is_reported(parser, caplog, monkeypatch):
     with caplog.at_level(logging.WARNING):
         asyncio.run(parser.poll())
 
-    assert any("markup has probably changed" in r.message for r in caplog.records), \
+    assert any("markup has probably changed" in r.message for r in caplog.records), (
         "исчезновение узла заголовка должно попадать в лог"
+    )
 
 
 # ---------- раздел ----------
 
-@pytest.mark.parametrize("href, ok, note", [
-    ("https://www.sovsport.ru/football/news/zenit-nashel-zamenu", True,  "новость"),
-    ("https://www.sovsport.ru/football/articles/itogi-tura",      True,  "статья"),
-    ("https://www.sovsport.ru/predictions/football/rpl",          False, "раздел ставок"),
-    ("https://www.sovsport.ru/predictions/football/rpl/zenit-lokomotiv", False, "прогноз на матч"),
-    ("https://www.sovsport.ru/hockey/news/ska-vyigral",           False, "чужой вид спорта"),
-])
+
+@pytest.mark.parametrize(
+    "href, ok, note",
+    [
+        ("https://www.sovsport.ru/football/news/zenit-nashel-zamenu", True, "новость"),
+        ("https://www.sovsport.ru/football/articles/itogi-tura", True, "статья"),
+        ("https://www.sovsport.ru/predictions/football/rpl", False, "раздел ставок"),
+        (
+            "https://www.sovsport.ru/predictions/football/rpl/zenit-lokomotiv",
+            False,
+            "прогноз на матч",
+        ),
+        ("https://www.sovsport.ru/hockey/news/ska-vyigral", False, "чужой вид спорта"),
+    ],
+)
 def test_only_the_football_section_is_news(parser, href, ok, note):
     """
     Прогноз на ставку — не футбольная новость, даже если адрес похож.
@@ -236,10 +256,12 @@ def test_the_date_is_read_from_json_ld(parser):
     разбор по регулярке значило бы поверить в непроверенное.
     """
     from datetime import timezone
+
     got = parser.parse_published(ARTICLE_HTML)
     assert got is not None, "дата не найдена в JSON-LD"
     assert got.astimezone(timezone.utc).isoformat() == "2026-09-15T14:30:00+00:00", (
-        f"разобрано не то время: {got}")
+        f"разобрано не то время: {got}"
+    )
 
 
 def test_a_page_without_json_ld_gives_none(parser):
@@ -265,7 +287,9 @@ def test_an_undated_card_reports_no_date_instead_of_now(parser):
     Теперь неизвестность доезжает до save_items, и решение принимается там,
     где известно, поедет ли карточка в ленту вообще.
     """
-    html = '<div class="card"><a href="/football/news/x">«Зенит» объявил о переходе игрока</a></div>'
+    html = (
+        '<div class="card"><a href="/football/news/x">«Зенит» объявил о переходе игрока</a></div>'
+    )
     anchor = _anchor(html)
     assert parser._find_published(anchor) is None
 
@@ -299,6 +323,7 @@ def test_the_date_is_found_inside_a_graph(parser):
     того рода, от которого защищается остальной код.
     """
     from datetime import timezone
+
     got = parser.parse_published(GRAPH_HTML)
     assert got is not None, "дата внутри @graph не найдена"
     assert got.astimezone(timezone.utc).isoformat() == "2026-09-15T14:30:00+00:00"
@@ -313,10 +338,10 @@ def test_a_foreign_block_does_not_supply_the_date(parser):
     BreadcrumbList. Обещание в докстринге — такое же обязательство, как код.
     """
     from datetime import timezone
+
     got = parser.parse_published(FOREIGN_HTML)
     assert got is not None
-    assert got.astimezone(timezone.utc).year == 2026, (
-        f"взята дата из чужого блока: {got}")
+    assert got.astimezone(timezone.utc).year == 2026, f"взята дата из чужого блока: {got}"
 
 
 def test_a_failed_article_page_is_not_read_as_missing_date(parser, monkeypatch):
@@ -337,6 +362,7 @@ def test_a_failed_article_page_is_not_read_as_missing_date(parser, monkeypatch):
     class _Resp:
         status_code = 503
         text = "<html>Service Unavailable</html>"
+
         def raise_for_status(self):
             raise httpx.HTTPStatusError("503", request=None, response=None)
 
@@ -375,6 +401,7 @@ def test_an_undated_card_leaves_poll_with_no_date(parser, monkeypatch):
     class _Resp:
         status_code = 200
         text = listing
+
         def raise_for_status(self):
             return None
 
@@ -387,12 +414,15 @@ def test_an_undated_card_leaves_poll_with_no_date(parser, monkeypatch):
     by_url = {u: d for u, _, d in items}
     undated = [u for u, d in by_url.items() if d is None]
     assert any("undated" in u for u in undated), (
-        f"карточка без даты вышла из poll() не с None: {by_url}")
+        f"карточка без даты вышла из poll() не с None: {by_url}"
+    )
     assert all(d is not None for u, d in by_url.items() if "/dated" in u), (
-        "датированная карточка потеряла дату")
+        "датированная карточка потеряла дату"
+    )
 
 
 # ---------- отказ одного адреса из нескольких ----------
+
 
 def test_one_dead_listing_does_not_take_the_other_down(parser, monkeypatch):
     """
@@ -431,7 +461,8 @@ def test_one_dead_listing_does_not_take_the_other_down(parser, monkeypatch):
         return _Resp(ok=url.endswith("/live/"))
 
     monkeypatch.setattr(httpx.AsyncClient, "get", fake_get)
-    monkeypatch.setattr(SovsportParser, "URLS",
-                        ["https://www.sovsport.ru/dead/", "https://www.sovsport.ru/live/"])
+    monkeypatch.setattr(
+        SovsportParser, "URLS", ["https://www.sovsport.ru/dead/", "https://www.sovsport.ru/live/"]
+    )
     items = asyncio.run(parser.poll())
     assert items, "мёртвый первый адрес унёс с собой живой второй"

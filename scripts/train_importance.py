@@ -29,6 +29,7 @@
 ворота на этих перекошенных данных, записывая модель прямо в путь, который
 читает бот. Учится скрипт по-прежнему на всём, что ему передали.
 """
+
 import argparse
 import json
 import math
@@ -62,8 +63,7 @@ def load(patterns):
     два-три голоса при обучении. Перекос не случайный: лишний вес получали
     именно важные — класс, который модель и должна научиться отличать.
     """
-    return [r for r in corpus.load_labelled(patterns)
-            if isinstance(r.get("important"), bool)]
+    return [r for r in corpus.load_labelled(patterns) if isinstance(r.get("important"), bool)]
 
 
 def composition(rows) -> str:
@@ -133,8 +133,10 @@ def main(argv=None):
 
     blind = [r for r in rows if r.get("origin") == BLIND_ORIGIN]
     blind_positives = sum(1 for r in blind if r["important"])
-    print(f"В воротах (только слепые): {len(blind)}/{MIN_EXAMPLES}, "
-          f"важных {blind_positives}/{MIN_POSITIVES}")
+    print(
+        f"В воротах (только слепые): {len(blind)}/{MIN_EXAMPLES}, "
+        f"важных {blind_positives}/{MIN_POSITIVES}"
+    )
 
     if (blind_positives < MIN_POSITIVES or len(blind) < MIN_EXAMPLES) and not args.force:
         print(
@@ -153,9 +155,11 @@ def main(argv=None):
 
     weights, bias = train(rows)
     model = {
-        "weights": weights, "bias": bias,
+        "weights": weights,
+        "bias": bias,
         "threshold": importance.DEFAULT_PROBABILITY,
-        "trained_on": len(rows), "positives": positives,
+        "trained_on": len(rows),
+        "positives": positives,
     }
     os.makedirs(os.path.dirname(args.out) or ".", exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as f:
@@ -164,7 +168,9 @@ def main(argv=None):
     importance.MODEL_PATH = args.out
     importance.reset_model_cache()
     model_scores = evaluate(rows, importance.should_alert)
-    print(f"С моделью: precision {model_scores[0]:.3f}  recall {model_scores[1]:.3f}  F1 {model_scores[2]:.3f}")
+    print(
+        f"С моделью: precision {model_scores[0]:.3f}  recall {model_scores[1]:.3f}  F1 {model_scores[2]:.3f}"
+    )
     print(f"\nМодель сохранена: {args.out} ({len(weights)} признаков)")
     print("ВНИМАНИЕ: метрики выше посчитаны на обучающей выборке и завышены.")
     print("Настоящую оценку даст свежий корпус, собранный после обучения.")

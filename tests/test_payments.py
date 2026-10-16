@@ -10,6 +10,7 @@
 * оплата поверх действующей подписки ПРИБАВЛЯЕТ дни, а не сдвигает конец от
   сегодня: иначе заплативший заранее теряет оплаченное.
 """
+
 import time
 
 from sqlalchemy import select
@@ -21,8 +22,11 @@ DAY = 86400
 
 
 def _sub(session, user_id=1001, paid_until=0.0):
-    session.add(Subscriber(user_id=user_id, min_level=3,
-                           paid_until=paid_until, created_at=time.time() - DAY))
+    session.add(
+        Subscriber(
+            user_id=user_id, min_level=3, paid_until=paid_until, created_at=time.time() - DAY
+        )
+    )
 
 
 def test_a_payment_starts_a_subscription(run_with_db):
@@ -50,6 +54,7 @@ def test_the_same_charge_does_not_pay_twice(run_with_db):
     исключение, а штатный случай. Без защиты повтор дарит подписчику лишний
     месяц, а при внешнем провайдере — наоборот, скрывает недоплату.
     """
+
     async def scenario(maker):
         async with maker() as session:
             _sub(session)
@@ -90,8 +95,7 @@ def test_paying_early_adds_days_instead_of_losing_them(run_with_db):
 
     sub = run_with_db(scenario)
     left = (sub.paid_until - time.time()) / DAY
-    assert 39 < left <= 40, (
-        f"осталось {left:.1f} дней вместо сорока — оплаченное сгорело")
+    assert 39 < left <= 40, f"осталось {left:.1f} дней вместо сорока — оплаченное сгорело"
 
 
 def test_paying_after_a_lapse_starts_from_today(run_with_db):
@@ -125,6 +129,7 @@ def test_a_payment_from_an_unknown_user_creates_a_subscriber(run_with_db):
     Требовать предварительной регистрации значило бы терять деньги на ровном
     месте — человек заплатил, а доступа нет.
     """
+
     async def scenario(maker):
         async with maker() as session:
             await payments.grant(session, 5005, charge_id="c4", source="stars", stars=100)
@@ -145,6 +150,7 @@ def test_an_external_payment_uses_the_same_field(run_with_db):
     ведущие в два разных поля, рано или поздно разойдутся, и подписчик окажется
     одновременно оплаченным и нет.
     """
+
     async def scenario(maker):
         async with maker() as session:
             _sub(session)
@@ -164,10 +170,12 @@ def test_an_external_payment_uses_the_same_field(run_with_db):
 
 def test_the_tariff_sets_what_the_subscriber_receives(run_with_db):
     """Оплата тарифа задаёт уровень, с которого приходят новости."""
+
     async def scenario(maker):
         async with maker() as session:
-            await payments.grant(session, 7007, charge_id="c5", source="stars",
-                                 stars=100, min_level=4)
+            await payments.grant(
+                session, 7007, charge_id="c5", source="stars", stars=100, min_level=4
+            )
             await session.commit()
         async with maker() as session:
             return (await session.execute(select(Subscriber))).scalars().one()
@@ -183,6 +191,7 @@ def test_a_known_charge_is_reported_as_already_applied(run_with_db):
     получивший два «спасибо за оплату» на один платёж, идёт проверять, не
     списали ли с него дважды.
     """
+
     async def scenario(maker):
         async with maker() as session:
             _sub(session)
@@ -190,8 +199,9 @@ def test_a_known_charge_is_reported_as_already_applied(run_with_db):
         out = []
         for _ in range(2):
             async with maker() as session:
-                out.append(await payments.grant(session, 1001, charge_id="c6",
-                                                source="stars", stars=100))
+                out.append(
+                    await payments.grant(session, 1001, charge_id="c6", source="stars", stars=100)
+                )
                 await session.commit()
         return out
 
@@ -224,10 +234,12 @@ def test_the_database_itself_refuses_a_duplicate_charge(run_with_db):
             return "ПРОШЛО"
 
     assert run_with_db(scenario) == "отклонено", (
-        "база приняла второй платёж с тем же идентификатором")
+        "база приняла второй платёж с тем же идентификатором"
+    )
 
 
 # ---------- истечение ----------
+
 
 def test_an_expired_subscriber_simply_stops_receiving(run_with_db, monkeypatch):
     """
@@ -248,21 +260,28 @@ def test_an_expired_subscriber_simply_stops_receiving(run_with_db, monkeypatch):
 
         async def send_message(self, chat_id, **kw):
             self.sent.append(chat_id)
-            return type("M", (), {"message_id": 1,
-                                  "chat": type("C", (), {"id": chat_id})()})()
+            return type("M", (), {"message_id": 1, "chat": type("C", (), {"id": chat_id})()})()
 
     bot = _Bot()
     monkeypatch.setattr(delivery_module, "bot", bot)
 
     async def scenario(maker):
         from app.core.database import NewsItem
+
         now = time.time()
         async with maker() as session:
             _sub(session, paid_until=now - DAY)
-            session.add(NewsItem(url="https://a.test/exp", source="Championat",
-                                 title="Зенит объявил о продлении контракта",
-                                 dt_pub_utc=now - 300, dt_detect_utc=now - 300,
-                                 importance_level=4, is_strict=True))
+            session.add(
+                NewsItem(
+                    url="https://a.test/exp",
+                    source="Championat",
+                    title="Зенит объявил о продлении контракта",
+                    dt_pub_utc=now - 300,
+                    dt_detect_utc=now - 300,
+                    importance_level=4,
+                    is_strict=True,
+                )
+            )
             await session.commit()
         await delivery_module.deliver_pending()
         async with maker() as session:
@@ -288,8 +307,7 @@ def test_a_renewal_resumes_delivery(run_with_db, monkeypatch):
 
         async def send_message(self, chat_id, **kw):
             self.sent.append(chat_id)
-            return type("M", (), {"message_id": 1,
-                                  "chat": type("C", (), {"id": chat_id})()})()
+            return type("M", (), {"message_id": 1, "chat": type("C", (), {"id": chat_id})()})()
 
     bot = _Bot()
     monkeypatch.setattr(delivery_module, "bot", bot)
@@ -298,10 +316,17 @@ def test_a_renewal_resumes_delivery(run_with_db, monkeypatch):
         now = time.time()
         async with maker() as session:
             _sub(session, paid_until=now - DAY)
-            session.add(NewsItem(url="https://a.test/renew", source="Championat",
-                                 title="Зенит объявил о продлении контракта",
-                                 dt_pub_utc=now - 300, dt_detect_utc=now - 300,
-                                 importance_level=4, is_strict=True))
+            session.add(
+                NewsItem(
+                    url="https://a.test/renew",
+                    source="Championat",
+                    title="Зенит объявил о продлении контракта",
+                    dt_pub_utc=now - 300,
+                    dt_detect_utc=now - 300,
+                    importance_level=4,
+                    is_strict=True,
+                )
+            )
             await session.commit()
         await delivery_module.deliver_pending()
         assert bot.sent == [], "истёкший получил новость до оплаты"
@@ -406,8 +431,7 @@ def test_renewing_re_arms_the_expiry_notice(run_with_db, monkeypatch):
         await pay.notify_expired()
 
     run_with_db(scenario)
-    assert sent == [1001, 1001], (
-        f"о втором истечении не сообщили: отправок {len(sent)}")
+    assert sent == [1001, 1001], f"о втором истечении не сообщили: отправок {len(sent)}"
 
 
 def test_expiry_notices_are_silent_while_the_switch_is_off(run_with_db, monkeypatch):
@@ -498,22 +522,26 @@ def test_an_undelivered_expiry_notice_is_retried(run_with_db, monkeypatch):
             await session.commit()
         await pay.notify_expired()
         async with maker() as session:
-            after_failure = (await session.execute(
-                select(Subscriber))).scalars().one().expiry_notified
+            after_failure = (
+                (await session.execute(select(Subscriber))).scalars().one().expiry_notified
+            )
         await pay.notify_expired()
         async with maker() as session:
-            after_success = (await session.execute(
-                select(Subscriber))).scalars().one().expiry_notified
+            after_success = (
+                (await session.execute(select(Subscriber))).scalars().one().expiry_notified
+            )
         return after_failure, after_success
 
     after_failure, after_success = run_with_db(scenario)
     assert after_failure is False, (
-        "недошедшее уведомление помечено доставленным — второй попытки не будет")
+        "недошедшее уведомление помечено доставленным — второй попытки не будет"
+    )
     assert after_success is True
     assert len(attempts) == 2, f"повторной попытки не было: {attempts}"
 
 
 # ---------- находки ревью перед выкаткой ----------
+
 
 def test_two_payments_at_once_do_not_lose_a_month(run_with_db):
     """
@@ -534,8 +562,7 @@ def test_two_payments_at_once_do_not_lose_a_month(run_with_db):
 
         async def pay(charge):
             async with maker() as session:
-                await payments.grant(session, 222, charge_id=charge,
-                                     source="stars", stars=250)
+                await payments.grant(session, 222, charge_id=charge, source="stars", stars=250)
                 await session.commit()
 
         await _asyncio.gather(pay("p1"), pay("p2"))
@@ -544,8 +571,7 @@ def test_two_payments_at_once_do_not_lose_a_month(run_with_db):
 
     sub = run_with_db(scenario)
     days = (sub.paid_until - time.time()) / DAY
-    assert 59 < days <= 60, (
-        f"два оплаченных месяца превратились в {days:.0f} дней — платёж потерян")
+    assert 59 < days <= 60, f"два оплаченных месяца превратились в {days:.0f} дней — платёж потерян"
 
 
 def test_a_payment_without_a_tariff_does_not_grant_the_widest(run_with_db):
@@ -559,10 +585,12 @@ def test_a_payment_without_a_tariff_does_not_grant_the_widest(run_with_db):
     Такой платёж возможен не только от злого умысла: тариф мог исчезнуть из
     настроек между выставлением счёта и оплатой.
     """
+
     async def scenario(maker):
         async with maker() as session:
-            granted = await payments.grant(session, 333, charge_id="junk",
-                                           source="stars", stars=1, min_level=None)
+            granted = await payments.grant(
+                session, 333, charge_id="junk", source="stars", stars=1, min_level=None
+            )
             await session.commit()
         async with maker() as session:
             return granted, (await session.execute(select(Subscriber))).scalars().one()
@@ -570,7 +598,8 @@ def test_a_payment_without_a_tariff_does_not_grant_the_widest(run_with_db):
     granted, sub = run_with_db(scenario)
     assert sub.min_level == 4, (
         f"без понятного тарифа выдан уровень {sub.min_level}; "
-        f"безопасное умолчание — самый УЗКИЙ доступ, а не самый широкий")
+        f"безопасное умолчание — самый УЗКИЙ доступ, а не самый широкий"
+    )
 
 
 def test_the_payment_source_is_recorded_on_the_subscriber(run_with_db):
@@ -581,6 +610,7 @@ def test_the_payment_source_is_recorded_on_the_subscriber(run_with_db):
     её не заполнял никто: она всегда была пустой. Утверждение в комментарии —
     такое же обязательство, как код.
     """
+
     async def scenario(maker):
         async with maker() as session:
             await payments.grant(session, 444, charge_id="s1", source="sbp", stars=0)
@@ -616,9 +646,13 @@ def test_a_returning_subscriber_is_unblocked_by_any_command(run_with_db):
 
     async def scenario(maker):
         async with maker() as session:
-            sub = Subscriber(user_id=1001, min_level=3,
-                             paid_until=time.time() + 10 * DAY,
-                             created_at=time.time() - DAY, blocked=True)
+            sub = Subscriber(
+                user_id=1001,
+                min_level=3,
+                paid_until=time.time() + 10 * DAY,
+                created_at=time.time() - DAY,
+                blocked=True,
+            )
             session.add(sub)
             await session.commit()
         await ph.cmd_status(_Msg(1001))
@@ -626,11 +660,11 @@ def test_a_returning_subscriber_is_unblocked_by_any_command(run_with_db):
             return (await session.execute(select(Subscriber))).scalars().one()
 
     sub = run_with_db(scenario)
-    assert sub.blocked is False, (
-        "подписчик написал боту, значит не блокирует его — а флаг остался")
+    assert sub.blocked is False, "подписчик написал боту, значит не блокирует его — а флаг остался"
 
 
 # ---------- возвраты ----------
+
 
 def test_a_refund_takes_the_days_back(run_with_db):
     """
@@ -640,6 +674,7 @@ def test_a_refund_takes_the_days_back(run_with_db):
     заплатил, получил месяц, попросил деньги назад через поддержку Telegram,
     доступ остался. Наше согласие на возврат при этом не требуется.
     """
+
     async def scenario(maker):
         async with maker() as session:
             _sub(session, paid_until=0.0)
@@ -657,7 +692,8 @@ def test_a_refund_takes_the_days_back(run_with_db):
     assert taken is True
     assert not subscriptions.is_active(sub), (
         f"после возврата подписка ещё жива: осталось "
-        f"{(sub.paid_until - time.time())/DAY:.1f} дней")
+        f"{(sub.paid_until - time.time()) / DAY:.1f} дней"
+    )
 
 
 def test_a_refund_only_takes_back_what_that_payment_gave(run_with_db):
@@ -667,6 +703,7 @@ def test_a_refund_only_takes_back_what_that_payment_gave(run_with_db):
     Подписчик мог платить дважды; вернуть ему второй платёж — не повод
     аннулировать первый.
     """
+
     async def scenario(maker):
         async with maker() as session:
             _sub(session, paid_until=0.0)
@@ -685,7 +722,8 @@ def test_a_refund_only_takes_back_what_that_payment_gave(run_with_db):
     left = (sub.paid_until - time.time()) / DAY
     assert 29 < left <= 30, (
         f"возврат второго платежа оставил {left:.1f} дней, а должен был оставить "
-        f"тридцать от первого")
+        f"тридцать от первого"
+    )
 
 
 def test_an_unknown_refund_changes_nothing(run_with_db):
@@ -694,6 +732,7 @@ def test_an_unknown_refund_changes_nothing(run_with_db):
 
     Иначе подделанное или запоздавшее событие могло бы срезать оплаченное.
     """
+
     async def scenario(maker):
         async with maker() as session:
             _sub(session, paid_until=time.time() + 10 * DAY)
@@ -711,6 +750,7 @@ def test_an_unknown_refund_changes_nothing(run_with_db):
 
 def test_the_same_refund_does_not_take_days_twice(run_with_db):
     """Повтор события о возврате не отбирает дни второй раз."""
+
     async def scenario(maker):
         async with maker() as session:
             _sub(session, paid_until=0.0)

@@ -9,6 +9,7 @@
 Главный инвариант: пинг НИКОГДА не ломает работу, о которой отчитывается.
 Мониторинг, способный уронить дайджест, хуже отсутствующего.
 """
+
 import asyncio
 import logging
 
@@ -31,8 +32,7 @@ class _Recorder:
         self.urls.append(url)
         if self.fail:
             raise httpx.ConnectTimeout("сеть недоступна")
-        return type("R", (), {"status_code": 200,
-                              "raise_for_status": lambda self: None})()
+        return type("R", (), {"status_code": 200, "raise_for_status": lambda self: None})()
 
 
 @pytest.fixture
@@ -43,6 +43,7 @@ def http(monkeypatch):
 
 
 # ---------- сам пинг ----------
+
 
 def test_an_empty_address_makes_no_request(http):
     """
@@ -75,10 +76,12 @@ def test_a_network_failure_never_reaches_the_caller(monkeypatch, caplog):
     with caplog.at_level(logging.WARNING):
         assert asyncio.run(ping.report("https://ping.test/x", "дайджест")) is False
     assert "дайджест" in caplog.text, (
-        f"о несостоявшемся пинге нигде не сказано: {caplog.text[:200]}")
+        f"о несостоявшемся пинге нигде не сказано: {caplog.text[:200]}"
+    )
 
 
 # ---------- монитор «утренний дайджест ушёл» ----------
+
 
 @pytest.fixture
 def _quiet_scheduler(monkeypatch):
@@ -93,18 +96,24 @@ def _quiet_scheduler(monkeypatch):
             if boom:
                 raise RuntimeError("канал недоступен")
             return outcome
+
         monkeypatch.setattr(digest_module.DigestService, "generate_digest", fake)
         return calls
+
     return make
 
 
-@pytest.mark.parametrize("outcome, should_ping, note", [
-    ("SENT", True, "выпуск ушёл"),
-    ("NOTHING", True, "ночь была пустой — это не отказ"),
-    ("FAILED", False, "отправка не удалась — отчитываться не о чем"),
-])
+@pytest.mark.parametrize(
+    "outcome, should_ping, note",
+    [
+        ("SENT", True, "выпуск ушёл"),
+        ("NOTHING", True, "ночь была пустой — это не отказ"),
+        ("FAILED", False, "отправка не удалась — отчитываться не о чем"),
+    ],
+)
 def test_the_morning_digest_reports_only_when_it_finished(
-        _quiet_scheduler, http, monkeypatch, outcome, should_ping, note):
+    _quiet_scheduler, http, monkeypatch, outcome, should_ping, note
+):
     """
     Отчитываемся о том, что джоба ОТРАБОТАЛА, а не что что-то отправлено.
 
@@ -141,6 +150,7 @@ def test_a_crashing_digest_does_not_report_success(_quiet_scheduler, http, monke
 
 
 # ---------- монитор «источники отвечают» ----------
+
 
 def test_sources_are_reported_while_they_all_answer(http, monkeypatch):
     """
@@ -202,8 +212,9 @@ def test_the_source_report_is_scheduled(monkeypatch):
     from app.services import scheduler as sched
 
     registered = []
-    monkeypatch.setattr(sched.scheduler, "add_job",
-                        lambda *a, **kw: registered.append(kw.get("id")))
+    monkeypatch.setattr(
+        sched.scheduler, "add_job", lambda *a, **kw: registered.append(kw.get("id"))
+    )
     monkeypatch.setattr(sched.scheduler, "start", lambda: None)
     sched.setup_scheduler()
     assert "sources_report" in registered, f"джоба не заведена: {registered}"

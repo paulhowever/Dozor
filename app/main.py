@@ -34,7 +34,7 @@ def setup_logging():
         filename=os.path.join(log_dir, "zenit.log"),
         maxBytes=5 * 1024 * 1024,  # 5 MB
         backupCount=3,
-        encoding="utf-8"
+        encoding="utf-8",
     )
     file_handler.setFormatter(logging.Formatter(log_format))
     root_logger.addHandler(file_handler)
@@ -71,20 +71,25 @@ def check_tariffs():
     for problem in tariff_problems():
         logging.error(f"TARIFF_STARS: {problem}")
     if not tariffs():
-        logging.error("TARIFF_STARS: продавать нечего — ни одного исправного "
-                      "тарифа, /subscribe покажет пустой список")
+        logging.error(
+            "TARIFF_STARS: продавать нечего — ни одного исправного "
+            "тарифа, /subscribe покажет пустой список"
+        )
 
 
 async def on_startup():
     logging.info("Starting Zenit Watcher v2...")
     if not settings.ADMIN_IDS:
         lost = "" if settings.ALERT_CHAT_ID else ", и тревоги о молчащих источниках не придут"
-        logging.warning(f"ADMIN_IDS пуст — /admin не работает{lost}. "
-                        f"Задайте ADMIN_IDS в .env (например, 123456789).")
+        logging.warning(
+            f"ADMIN_IDS пуст — /admin не работает{lost}. "
+            f"Задайте ADMIN_IDS в .env (например, 123456789)."
+        )
     check_tariffs()
     await init_db()
     setup_scheduler()
     logging.info("Scheduler started.")
+
 
 async def on_shutdown():
     """
@@ -140,6 +145,7 @@ def register_handlers(dispatcher):
     # при выключенной функции, перехватывал бы нажатия и отвечал на них.
     if settings.ENABLE_SUBSCRIPTIONS:
         from app.bot.handlers import payment, post
+
         dispatcher.include_router(post.router)
         dispatcher.include_router(payment.router)
 
@@ -182,6 +188,7 @@ async def main():
         except asyncio.TimeoutError:
             logging.error("Shutdown timed out, exiting anyway.")
 
+
 if __name__ == "__main__":
     try:
         asyncio.run(main())
@@ -191,4 +198,3 @@ if __name__ == "__main__":
     except (KeyboardInterrupt, SystemExit):
         # aiogram гасит polling сам, здесь только глушим трейсбек.
         pass
-

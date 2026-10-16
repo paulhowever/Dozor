@@ -10,6 +10,7 @@
 их инварианты — `alert_pending`, `in_digest`, `RETRY_GRACE_SECONDS` — здесь не
 участвуют вовсе.
 """
+
 import time
 
 from app.core.config import settings

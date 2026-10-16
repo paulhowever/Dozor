@@ -14,6 +14,7 @@ docs/BASELINE.md, «Молчащий источник».
 Время передаётся через now=. Бот — записывающий двойник поверх падающего из
 конфтеста; пути состояния и журнала конфтест уже увёл в песочницу.
 """
+
 import asyncio
 import json
 import logging
@@ -74,6 +75,7 @@ class Sent:
 @dataclass
 class _Bot:
     """Двойник бота: помнит каждую попытку, первые `failures` отправок роняет."""
+
     failures: int = 0
     attempts: int = 0
     clock: float = 0.0
@@ -105,10 +107,12 @@ def _own_empty_poll_counter(monkeypatch):
 
 def play(bot, polls):
     """Прогнать опросы по порядку: (источник, выдача, порог, момент)."""
+
     async def main():
         for source, items, hours, now in polls:
             bot.clock = now
             await source_watch.observe(source, items, hours, now=now)
+
     asyncio.run(main())
 
 
@@ -129,6 +133,7 @@ FROZEN = [card(SD.format(i), at(10, 23, 30) - i * 600) for i in range(27)]
 
 # ---------- часы без ночи ----------
 
+
 def test_counted_hours_skips_the_night():
     hours = source_watch.counted_hours
     assert hours(at(9, 23, 0), at(10, 8, 45)) == pytest.approx(2.75)
@@ -140,6 +145,7 @@ def test_counted_hours_skips_the_night():
 
 
 # ---------- обе формы аварии 10–11.10 ----------
+
 
 def test_dead_feed_alarms_at_ten(bot):
     """
@@ -155,7 +161,8 @@ def test_dead_feed_alarms_at_ten(bot):
 
     assert [m.at for m in bot.sent] == [at(11, 10, 0)], (
         f"ждали одну тревогу в 10:00, пришло в "
-        f"{[datetime.fromtimestamp(m.at, MSK).strftime('%H:%M') for m in bot.sent]}")
+        f"{[datetime.fromtimestamp(m.at, MSK).strftime('%H:%M') for m in bot.sent]}"
+    )
     alarm = bot.sent[0]
     assert alarm.chat_id == 42
     assert alarm.text.startswith("SportsRu молчит")
@@ -182,7 +189,8 @@ def test_frozen_listing_alarms_at_the_measured_moment(bot):
 
     assert [m.at for m in bot.sent] == [at(11, 11, 30)], (
         f"ждали одну тревогу в 11:30, пришло в "
-        f"{[datetime.fromtimestamp(m.at, MSK).strftime('%d.%m %H:%M') for m in bot.sent]}")
+        f"{[datetime.fromtimestamp(m.at, MSK).strftime('%d.%m %H:%M') for m in bot.sent]}"
+    )
     alarm = bot.sent[0]
     assert alarm.chat_id == 42
     assert alarm.text.startswith("Sportsdaily молчит")
@@ -194,18 +202,21 @@ def test_frozen_listing_alarms_at_the_measured_moment(bot):
 
 WORST_PAUSES = [
     # Худшие дневные паузы октября по моментам обнаружения (det).
-    ("Championat", ChampionatParser, (3, 7, 24), (3, 9, 15)),     # сб, 1.84 ч днём
-    ("Championat", ChampionatParser, (4, 5, 6), (4, 7, 26)),      # вс, через утро
-    ("SportsRu", SportsRuParser, (8, 1, 3), (8, 7, 40)),          # чт, 6.62 ч по часам
+    ("Championat", ChampionatParser, (3, 7, 24), (3, 9, 15)),  # сб, 1.84 ч днём
+    ("Championat", ChampionatParser, (4, 5, 6), (4, 7, 26)),  # вс, через утро
+    ("SportsRu", SportsRuParser, (8, 1, 3), (8, 7, 40)),  # чт, 6.62 ч по часам
     ("SportExpress", SportExpressParser, (4, 7, 36), (4, 10, 0)),  # вс, 2.42 ч днём
-    ("Sportsdaily", SportsdailyParser, (9, 23, 0), (10, 8, 45)),   # пт–сб, 9.74 ч по часам
-    ("Sovsport", SovsportParser, (5, 23, 59), (6, 10, 56)),        # пн–вт, 10.94 ч по часам
-    ("Sovsport", SovsportParser, (6, 13, 34), (6, 17, 37)),        # вт, 4.05 ч днём
+    ("Sportsdaily", SportsdailyParser, (9, 23, 0), (10, 8, 45)),  # пт–сб, 9.74 ч по часам
+    ("Sovsport", SovsportParser, (5, 23, 59), (6, 10, 56)),  # пн–вт, 10.94 ч по часам
+    ("Sovsport", SovsportParser, (6, 13, 34), (6, 17, 37)),  # вт, 4.05 ч днём
 ]
 
 
-@pytest.mark.parametrize("source, parser, start, end", WORST_PAUSES,
-                         ids=[f"{p[0]}-{p[2][0]:02}.10-{p[2][1]:02}h" for p in WORST_PAUSES])
+@pytest.mark.parametrize(
+    "source, parser, start, end",
+    WORST_PAUSES,
+    ids=[f"{p[0]}-{p[2][0]:02}.10-{p[2][1]:02}h" for p in WORST_PAUSES],
+)
 def test_worst_measured_pauses_stay_silent(bot, source, parser, start, end):
     """
     Самые длинные законные паузы корпуса не будят владельца, и возврат после
@@ -226,6 +237,7 @@ def test_worst_measured_pauses_stay_silent(bot, source, parser, start, end):
 
 # ---------- возврат ----------
 
+
 def test_back_message_once_and_silent(bot):
     """
     «Вернулся» приходит один раз, без звука, с началом тишины в тексте. Новая
@@ -235,9 +247,11 @@ def test_back_message_once_and_silent(bot):
     a, b, c, d = (card(SD.format(n), at(10, 23, 30)) for n in "abcd")
     polls = [("Sportsdaily", [a], hours, at(10, 23, 30))]
     polls += [("Sportsdaily", [a], hours, t) for t in ticks(at(10, 23, 35), at(11, 11, 55))]
-    polls += [("Sportsdaily", [a, b], hours, at(11, 12, 0)),
-              ("Sportsdaily", [a, b, c], hours, at(11, 12, 5)),
-              ("Sportsdaily", [a, b, c, d], hours, at(11, 12, 10))]
+    polls += [
+        ("Sportsdaily", [a, b], hours, at(11, 12, 0)),
+        ("Sportsdaily", [a, b, c], hours, at(11, 12, 5)),
+        ("Sportsdaily", [a, b, c, d], hours, at(11, 12, 10)),
+    ]
     polls += [("Sportsdaily", [a, b, c, d], hours, t) for t in ticks(at(11, 12, 15), at(11, 18, 0))]
     play(bot, polls)
 
@@ -255,6 +269,7 @@ def test_back_message_once_and_silent(bot):
 
 # ---------- доставка ----------
 
+
 def test_alarm_is_marked_only_after_delivery(bot, caplog):
     """
     Сорвавшаяся тревога не помечается доставленной и повторяется не раньше
@@ -264,13 +279,19 @@ def test_alarm_is_marked_only_after_delivery(bot, caplog):
     hours = SportsRuParser.SILENCE_HOURS
     bot.failures = 1
     with caplog.at_level(logging.ERROR, logger="SourceWatch"):
-        play(bot, [("SportsRu", [card(SR.format(1), at(11, 1, 59))], hours, at(11, 1, 59)),
-                   ("SportsRu", [], hours, at(11, 10, 0))])
+        play(
+            bot,
+            [
+                ("SportsRu", [card(SR.format(1), at(11, 1, 59))], hours, at(11, 1, 59)),
+                ("SportsRu", [], hours, at(11, 10, 0)),
+            ],
+        )
     assert bot.attempts == 1 and bot.sent == []
     assert any(r.levelno >= logging.ERROR for r in caplog.records), "сбой отправки не в логе"
     entry = state().get("SportsRu")
-    assert entry is not None and entry["alarmed"] is None, \
+    assert entry is not None and entry["alarmed"] is None, (
         "недоставленная тревога помечена доставленной"
+    )
 
     play(bot, [("SportsRu", [], hours, at(11, 10, 1)), ("SportsRu", [], hours, at(11, 10, 14))])
     assert bot.attempts == 1, "повтор раньше 15 мин"
@@ -284,10 +305,13 @@ def test_alarm_is_marked_only_after_delivery(bot, caplog):
     hours = SportExpressParser.SILENCE_HOURS
     bot.failures, bot.attempts, bot.sent = 1, 0, []
     se = "https://www.sport-express.ru/football/{}.html"
-    play(bot, [("SportExpress", [card(se.format(1), at(11, 1, 0))], hours, at(11, 1, 0))]
-         + [("SportExpress", [], hours, t) for t in ticks(at(11, 10, 30), at(11, 11, 5))]
-         + [("SportExpress", [card(se.format(2), at(11, 11, 10))], hours, at(11, 11, 10))]
-         + [("SportExpress", [], hours, t) for t in ticks(at(11, 11, 15), at(11, 13, 0))])
+    play(
+        bot,
+        [("SportExpress", [card(se.format(1), at(11, 1, 0))], hours, at(11, 1, 0))]
+        + [("SportExpress", [], hours, t) for t in ticks(at(11, 10, 30), at(11, 11, 5))]
+        + [("SportExpress", [card(se.format(2), at(11, 11, 10))], hours, at(11, 11, 10))]
+        + [("SportExpress", [], hours, t) for t in ticks(at(11, 11, 15), at(11, 13, 0))],
+    )
     assert bot.attempts == 1, "контроль: тревога пыталась уйти в 11:00"
     assert bot.sent == [], f"тревога не дошла, а сообщения пришли: {bot.sent}"
 
@@ -299,8 +323,13 @@ def test_send_is_plain_and_bounded(bot):
     Telegram держит опрос и его save_items не дольше 10 с на админа.
     """
     hours = SportsRuParser.SILENCE_HOURS
-    play(bot, [("SportsRu", [card(SR.format(1), at(11, 1, 59))], hours, at(11, 1, 59)),
-               ("SportsRu", [], hours, at(11, 10, 0))])
+    play(
+        bot,
+        [
+            ("SportsRu", [card(SR.format(1), at(11, 1, 59))], hours, at(11, 1, 59)),
+            ("SportsRu", [], hours, at(11, 10, 0)),
+        ],
+    )
     assert len(bot.sent) == 1
     kwargs = bot.sent[0].kwargs
     assert "parse_mode" in kwargs and kwargs["parse_mode"] is None
@@ -315,13 +344,19 @@ def test_the_test_bot_marks_its_notices(bot, monkeypatch):
     """
     monkeypatch.setattr(settings, "NOTICE_PREFIX", "[ТЕСТ] ")
     hours = SportsRuParser.SILENCE_HOURS
-    play(bot, [("SportsRu", [card(SR.format(1), at(11, 1, 59))], hours, at(11, 1, 59)),
-               ("SportsRu", [], hours, at(11, 10, 0))])
+    play(
+        bot,
+        [
+            ("SportsRu", [card(SR.format(1), at(11, 1, 59))], hours, at(11, 1, 59)),
+            ("SportsRu", [], hours, at(11, 10, 0)),
+        ],
+    )
     assert len(bot.sent) == 1
     assert bot.sent[0].text.startswith("[ТЕСТ] SportsRu молчит")
 
 
 # ---------- рестарты ----------
+
 
 def test_restart_keeps_timer_and_memory(bot):
     """
@@ -345,12 +380,30 @@ def test_bot_downtime_is_not_an_alarm(bot):
     за простой, и сбрасывает таймер — ложной тревоги «10 ч» нет.
     """
     a, b = SR.format(1), SR.format(2)
-    source_watch.PATH.write_text(json.dumps({"SportsRu": {
-        "last_new_at": at(11, 10, 0), "alarmed": None, "seen": {a: at(11, 10, 0)}}}),
-        encoding="utf-8")
+    source_watch.PATH.write_text(
+        json.dumps(
+            {
+                "SportsRu": {
+                    "last_new_at": at(11, 10, 0),
+                    "alarmed": None,
+                    "seen": {a: at(11, 10, 0)},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
     source_watch.reset()
-    play(bot, [("SportsRu", [card(a, at(11, 10, 0)), card(b, at(11, 19, 30))],
-                SportsRuParser.SILENCE_HOURS, at(11, 20, 0))])
+    play(
+        bot,
+        [
+            (
+                "SportsRu",
+                [card(a, at(11, 10, 0)), card(b, at(11, 19, 30))],
+                SportsRuParser.SILENCE_HOURS,
+                at(11, 20, 0),
+            )
+        ],
+    )
     assert bot.sent == []
     assert state().get("SportsRu", {}).get("last_new_at") == at(11, 20, 0)
 
@@ -368,8 +421,17 @@ def test_a_broken_state_file_starts_over(bot, caplog):
     """Битый файл — пустое состояние и WARNING, а не упавший опрос."""
     source_watch.PATH.write_text("{ это не json", encoding="utf-8")
     with caplog.at_level(logging.WARNING, logger="SourceWatch"):
-        play(bot, [("SportsRu", [card(SR.format(1), at(11, 12, 0))],
-                    SportsRuParser.SILENCE_HOURS, at(11, 12, 0))])
+        play(
+            bot,
+            [
+                (
+                    "SportsRu",
+                    [card(SR.format(1), at(11, 12, 0))],
+                    SportsRuParser.SILENCE_HOURS,
+                    at(11, 12, 0),
+                )
+            ],
+        )
     assert any(r.levelno == logging.WARNING for r in caplog.records)
     assert state().get("SportsRu", {}).get("last_new_at") == at(11, 12, 0)
 
@@ -389,6 +451,7 @@ def test_memory_is_flushed_hourly_while_nothing_changes(bot):
 
 # ---------- что не охраняется и что не новое ----------
 
+
 def test_sport24_is_not_guarded(bot):
     """Норма Sport24 — 37.7 ч тишины: охранять его значит будить впустую."""
     polls = []
@@ -398,14 +461,19 @@ def test_sport24_is_not_guarded(bot):
     play(bot, polls)
 
     assert [m.text.split()[0] for m in bot.sent] == ["SportsRu"], (
-        "контроль SportsRu обязан поднять одну тревогу, Sport24 — ни одной")
+        "контроль SportsRu обязан поднять одну тревогу, Sport24 — ни одной"
+    )
     assert "Sport24" not in state()
 
 
-@pytest.mark.parametrize("source, parser, dated", [
-    ("Sportsdaily", SportsdailyParser, True),   # sportsdaily.poll ставит now()
-    ("Sovsport", SovsportParser, False),        # карточка Sovsport без даты
-], ids=["sportsdaily-now", "sovsport-none"])
+@pytest.mark.parametrize(
+    "source, parser, dated",
+    [
+        ("Sportsdaily", SportsdailyParser, True),  # sportsdaily.poll ставит now()
+        ("Sovsport", SovsportParser, False),  # карточка Sovsport без даты
+    ],
+    ids=["sportsdaily-now", "sovsport-none"],
+)
 def test_evergreen_undated_card_never_becomes_new(bot, source, parser, dated):
     """
     Вечная карточка в замёрзшей ленте свежа всегда: у Sportsdaily ей ставится
@@ -416,8 +484,10 @@ def test_evergreen_undated_card_never_becomes_new(bot, source, parser, dated):
     url = f"https://example.com/{source}/transfers-table"
     hours = parser.SILENCE_HOURS
     start = at(10, 23, 0)
-    polls = [(source, [card(url, t if dated else None)], hours, t)
-             for t in ticks(start, start + 66 * 3600, 60)]
+    polls = [
+        (source, [card(url, t if dated else None)], hours, t)
+        for t in ticks(start, start + 66 * 3600, 60)
+    ]
     play(bot, polls)
     assert [m.kind for m in bot.sent] == ["alarm"]
 
@@ -435,18 +505,30 @@ def test_stale_item_is_not_new(bot):
 
 def test_other_silent_sources_are_named(bot):
     """Если молчат почти все — дело вероятнее в нашем сервере, а не в сайтах."""
-    polls = [(at(10, 23, 30), "Sportsdaily", FROZEN, SportsdailyParser.SILENCE_HOURS),
-             (at(11, 1, 59), "SportsRu", [card(SR.format(1), at(11, 1, 59))],
-              SportsRuParser.SILENCE_HOURS)]
-    polls += [(t, "Sportsdaily", FROZEN, SportsdailyParser.SILENCE_HOURS)
-              for t in ticks(at(10, 23, 40), at(11, 12, 0), 10)]
-    polls += [(t, "SportsRu", [], SportsRuParser.SILENCE_HOURS)
-              for t in ticks(at(11, 2, 0), at(11, 12, 0), 10)]
+    polls = [
+        (at(10, 23, 30), "Sportsdaily", FROZEN, SportsdailyParser.SILENCE_HOURS),
+        (
+            at(11, 1, 59),
+            "SportsRu",
+            [card(SR.format(1), at(11, 1, 59))],
+            SportsRuParser.SILENCE_HOURS,
+        ),
+    ]
+    polls += [
+        (t, "Sportsdaily", FROZEN, SportsdailyParser.SILENCE_HOURS)
+        for t in ticks(at(10, 23, 40), at(11, 12, 0), 10)
+    ]
+    polls += [
+        (t, "SportsRu", [], SportsRuParser.SILENCE_HOURS)
+        for t in ticks(at(11, 2, 0), at(11, 12, 0), 10)
+    ]
     polls.sort(key=lambda p: p[0])
     play(bot, [(source, items, hours, t) for t, source, items, hours in polls])
 
     assert [(m.text.split()[0], m.at) for m in bot.sent] == [
-        ("SportsRu", at(11, 10, 0)), ("Sportsdaily", at(11, 11, 30))]
+        ("SportsRu", at(11, 10, 0)),
+        ("Sportsdaily", at(11, 11, 30)),
+    ]
     first, second = bot.sent
     assert "Молчат и" not in first.text
     assert "Молчат и: SportsRu (с 01:59)" in second.text
@@ -469,6 +551,7 @@ def test_no_admins_no_watch(bot, monkeypatch):
 
 # ---------- журнал пауз ----------
 
+
 def test_pause_journal_records_detection_moments(bot):
     """
     Пауза от 1 ч, закрытая новым адресом, пишется в журнал с моментами
@@ -479,13 +562,18 @@ def test_pause_journal_records_detection_moments(bot):
     a, b, c, d = (card(SR.format(n), at(11, 12, 0)) for n in "abcd")
     polls = [("SportsRu", [a], hours, at(11, 12, 0))]
     polls += [("SportsRu", [a], hours, t) for t in ticks(at(11, 12, 5), at(11, 12, 25))]
-    polls += [("SportsRu", [a, b], hours, at(11, 12, 30))]          # пауза 30 мин — не пишется
+    polls += [("SportsRu", [a, b], hours, at(11, 12, 30))]  # пауза 30 мин — не пишется
     polls += [("SportsRu", [a, b], hours, t) for t in ticks(at(11, 12, 35), at(11, 14, 25))]
-    polls += [("SportsRu", [a, b, c], hours, at(11, 14, 30))]       # пауза 2 ч
+    polls += [("SportsRu", [a, b, c], hours, at(11, 14, 30))]  # пауза 2 ч
     play(bot, polls)
-    source_watch.reset()                                          # процесс стартует в 15:30
-    play(bot, [("SportsRu", [a, b, c], hours, at(11, 15, 30)),
-               ("SportsRu", [a, b, c, d], hours, at(11, 16, 30))])  # пауза 2 ч через рестарт
+    source_watch.reset()  # процесс стартует в 15:30
+    play(
+        bot,
+        [
+            ("SportsRu", [a, b, c], hours, at(11, 15, 30)),
+            ("SportsRu", [a, b, c, d], hours, at(11, 16, 30)),
+        ],
+    )  # пауза 2 ч через рестарт
 
     journal = source_watch.JOURNAL
     lines = journal.read_text(encoding="utf-8").splitlines() if journal.exists() else []
@@ -504,6 +592,7 @@ def test_pause_journal_records_detection_moments(bot):
 
 
 # ---------- подключение к опросу ----------
+
 
 def test_poll_feeds_the_watch_before_saving(monkeypatch):
     """
@@ -536,6 +625,7 @@ def test_poll_feeds_the_watch_before_saving(monkeypatch):
 
 def test_watch_never_breaks_the_poll(monkeypatch, tmp_path, caplog):
     """Сломанный сторож пишет ERROR, но опрос доходит до save_items."""
+
     class _Refusing:
         async def send_message(self, *args, **kwargs):
             raise RuntimeError("Telegram не ответил")
@@ -560,11 +650,13 @@ def test_watch_never_breaks_the_poll(monkeypatch, tmp_path, caplog):
     with caplog.at_level(logging.ERROR, logger="SourceWatch"):
         asyncio.run(scheduler.run_parser(_Parser, "Probe"))
     assert saved == ["Probe"]
-    assert any(r.name == "SourceWatch" and r.levelno >= logging.ERROR
-               for r in caplog.records), "сломанный сторож промолчал"
+    assert any(r.name == "SourceWatch" and r.levelno >= logging.ERROR for r in caplog.records), (
+        "сломанный сторож промолчал"
+    )
 
 
 # ---------- правки по ревью ----------
+
 
 def test_an_empty_first_poll_after_restart_does_not_count_the_downtime(bot):
     """
@@ -576,16 +668,26 @@ def test_an_empty_first_poll_after_restart_does_not_count_the_downtime(bot):
     отсчёт идёт от старта; дальше пустые опросы копят тишину как обычно.
     """
     a = SR.format(1)
-    source_watch.PATH.write_text(json.dumps({"SportsRu": {
-        "last_new_at": at(11, 12, 0), "alarmed": None, "seen": {a: at(11, 12, 0)}}}),
-        encoding="utf-8")
+    source_watch.PATH.write_text(
+        json.dumps(
+            {
+                "SportsRu": {
+                    "last_new_at": at(11, 12, 0),
+                    "alarmed": None,
+                    "seen": {a: at(11, 12, 0)},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
     source_watch.reset()
     hours = SportsRuParser.SILENCE_HOURS
     play(bot, [("SportsRu", [], hours, t) for t in ticks(at(11, 17, 0), at(11, 19, 55))])
     assert bot.sent == [], "простой бота засчитан в тишину источника"
     play(bot, [("SportsRu", [], hours, at(11, 20, 0))])
     assert [(m.kind, m.at) for m in bot.sent] == [("alarm", at(11, 20, 0))], (
-        "после старта три дневных часа пустых опросов — это уже авария")
+        "после старта три дневных часа пустых опросов — это уже авария"
+    )
 
 
 def test_a_frozen_listing_after_restart_still_counts_from_the_last_new(bot):
@@ -595,12 +697,23 @@ def test_a_frozen_listing_after_restart_still_counts_from_the_last_new(bot):
     от последнего нового, как и было.
     """
     a = SD.format("a")
-    source_watch.PATH.write_text(json.dumps({"Sportsdaily": {
-        "last_new_at": at(11, 12, 0), "alarmed": None, "seen": {a: at(11, 12, 0)}}}),
-        encoding="utf-8")
+    source_watch.PATH.write_text(
+        json.dumps(
+            {
+                "Sportsdaily": {
+                    "last_new_at": at(11, 12, 0),
+                    "alarmed": None,
+                    "seen": {a: at(11, 12, 0)},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
     source_watch.reset()
-    play(bot, [("Sportsdaily", [card(a, at(11, 12, 0))], SportsdailyParser.SILENCE_HOURS,
-                at(11, 17, 0))])
+    play(
+        bot,
+        [("Sportsdaily", [card(a, at(11, 12, 0))], SportsdailyParser.SILENCE_HOURS, at(11, 17, 0))],
+    )
     assert [m.kind for m in bot.sent] == ["alarm"]
 
 
@@ -612,12 +725,17 @@ def test_an_alarm_on_an_unwatched_source_does_not_hang_forever(bot):
     Тревогой считается только то, за чем этот процесс действительно следит.
     """
     hours = SportsdailyParser.SILENCE_HOURS
-    play(bot, [("Sportsdaily", [card(SD.format("a"), at(11, 8, 0))], hours, at(11, 8, 0)),
-               ("Sportsdaily", [], hours, at(11, 13, 0))])
+    play(
+        bot,
+        [
+            ("Sportsdaily", [card(SD.format("a"), at(11, 8, 0))], hours, at(11, 8, 0)),
+            ("Sportsdaily", [], hours, at(11, 13, 0)),
+        ],
+    )
     assert [m.kind for m in bot.sent] == ["alarm"]
     assert source_watch.alarmed() == {"Sportsdaily"}
 
-    source_watch.reset()   # рестарт: Sportsdaily выключен и больше не опрашивается
+    source_watch.reset()  # рестарт: Sportsdaily выключен и больше не опрашивается
     sr = SportsRuParser.SILENCE_HOURS
     play(bot, [("SportsRu", [card(SR.format(1), at(11, 14, 0))], sr, at(11, 14, 0))])
     assert source_watch.alarmed() == set(), "тревога выключенного источника висит"
@@ -651,8 +769,13 @@ def test_seen_addresses_are_forgotten_after_two_days(bot):
 # Пороги из замера, docs/BASELINE.md «Молчащий источник». Литералами, а не
 # с класса: ожидание, взятое из того же числа, которое проверяется, не
 # покраснело бы ни на какой правке порога.
-MEASURED_THRESHOLDS = [(ChampionatParser, 3), (SportsRuParser, 3), (SportExpressParser, 4),
-                       (SportsdailyParser, 5), (SovsportParser, 6)]
+MEASURED_THRESHOLDS = [
+    (ChampionatParser, 3),
+    (SportsRuParser, 3),
+    (SportExpressParser, 4),
+    (SportsdailyParser, 5),
+    (SovsportParser, 6),
+]
 
 
 @pytest.mark.parametrize("parser, expected_hours", MEASURED_THRESHOLDS)
@@ -674,7 +797,8 @@ def test_each_threshold_fires_exactly_on_time(bot, parser, expected_hours):
     due = start + expected_hours * 3600
     assert [m.at for m in bot.sent] == [due], (
         f"{source}: по замеру порог {expected_hours} ч — тревога ждалась в "
-        f"{datetime.fromtimestamp(due, MSK):%H:%M}, у класса стоит {hours}")
+        f"{datetime.fromtimestamp(due, MSK):%H:%M}, у класса стоит {hours}"
+    )
 
 
 @pytest.mark.parametrize("raw", ["[ТЕСТ]", "[ТЕСТ] ", "[ТЕСТ]   "])
@@ -687,8 +811,13 @@ def test_the_prefix_is_separated_by_exactly_one_space(bot, monkeypatch, raw):
     """
     monkeypatch.setattr(settings, "NOTICE_PREFIX", raw)
     hours = SportsRuParser.SILENCE_HOURS
-    play(bot, [("SportsRu", [card(SR.format(1), at(11, 1, 59))], hours, at(11, 1, 59)),
-               ("SportsRu", [], hours, at(11, 10, 0))])
+    play(
+        bot,
+        [
+            ("SportsRu", [card(SR.format(1), at(11, 1, 59))], hours, at(11, 1, 59)),
+            ("SportsRu", [], hours, at(11, 10, 0)),
+        ],
+    )
     assert bot.sent[0].text.startswith("[ТЕСТ] SportsRu молчит"), bot.sent[0].text
 
 
@@ -726,8 +855,13 @@ def test_a_naive_publication_time_is_utc(bot):
     hours = SportsRuParser.SILENCE_HOURS
     now = at(12, 10, 0)
     naive = (datetime.fromtimestamp(now - 23 * 3600, timezone.utc)).replace(tzinfo=None)
-    play(bot, [("SportsRu", [card(SR.format(1), at(12, 8, 0))], hours, at(12, 8, 0)),
-               ("SportsRu", [(SR.format(2), "Заголовок карточки", naive)], hours, now)])
+    play(
+        bot,
+        [
+            ("SportsRu", [card(SR.format(1), at(12, 8, 0))], hours, at(12, 8, 0)),
+            ("SportsRu", [(SR.format(2), "Заголовок карточки", naive)], hours, now),
+        ],
+    )
     assert state()["SportsRu"]["last_new_at"] == now
 
 
@@ -737,15 +871,27 @@ def test_a_failed_back_message_is_retried_without_new_news(bot):
     нет: иначе он ждал бы следующего нового адреса и мог потеряться.
     """
     hours = SportsRuParser.SILENCE_HOURS
-    play(bot, [("SportsRu", [card(SR.format(1), at(11, 1, 59))], hours, at(11, 1, 59)),
-               ("SportsRu", [], hours, at(11, 10, 0))])
+    play(
+        bot,
+        [
+            ("SportsRu", [card(SR.format(1), at(11, 1, 59))], hours, at(11, 1, 59)),
+            ("SportsRu", [], hours, at(11, 10, 0)),
+        ],
+    )
     assert [m.kind for m in bot.sent] == ["alarm"]
     bot.failures = 1
-    play(bot, [("SportsRu", [card(SR.format(2), at(11, 11, 0))], hours, at(11, 11, 0)),
-               ("SportsRu", [card(SR.format(2), at(11, 11, 0))], hours, at(11, 11, 5)),
-               ("SportsRu", [card(SR.format(2), at(11, 11, 0))], hours, at(11, 11, 15))])
-    assert [(m.kind, m.at) for m in bot.sent] == [("alarm", at(11, 10, 0)),
-                                                  ("back", at(11, 11, 15))]
+    play(
+        bot,
+        [
+            ("SportsRu", [card(SR.format(2), at(11, 11, 0))], hours, at(11, 11, 0)),
+            ("SportsRu", [card(SR.format(2), at(11, 11, 0))], hours, at(11, 11, 5)),
+            ("SportsRu", [card(SR.format(2), at(11, 11, 0))], hours, at(11, 11, 15)),
+        ],
+    )
+    assert [(m.kind, m.at) for m in bot.sent] == [
+        ("alarm", at(11, 10, 0)),
+        ("back", at(11, 11, 15)),
+    ]
 
 
 def test_the_state_file_is_not_rewritten_on_every_poll(bot, monkeypatch):
@@ -765,6 +911,7 @@ def test_the_state_file_is_not_rewritten_on_every_poll(bot, monkeypatch):
 
 # ---------- беседа вместо лички ----------
 
+
 def test_alerts_go_to_the_group_once_when_it_is_set(bot, monkeypatch):
     """
     Тревога уходит в служебную беседу одним сообщением, а не каждому админу в
@@ -774,8 +921,13 @@ def test_alerts_go_to_the_group_once_when_it_is_set(bot, monkeypatch):
     monkeypatch.setattr(settings, "ADMIN_IDS_STR", "42,43")
     monkeypatch.setattr(settings, "ALERT_CHAT_ID", -4012345678, raising=False)
     hours = SportsRuParser.SILENCE_HOURS
-    play(bot, [("SportsRu", [card(SR.format(1), at(11, 1, 59))], hours, at(11, 1, 59)),
-               ("SportsRu", [], hours, at(11, 10, 0))])
+    play(
+        bot,
+        [
+            ("SportsRu", [card(SR.format(1), at(11, 1, 59))], hours, at(11, 1, 59)),
+            ("SportsRu", [], hours, at(11, 10, 0)),
+        ],
+    )
     assert [(m.chat_id, m.kind) for m in bot.sent] == [(-4012345678, "alarm")]
 
 
@@ -784,6 +936,11 @@ def test_the_group_alone_switches_the_watch_on(bot, monkeypatch):
     monkeypatch.setattr(settings, "ADMIN_IDS_STR", "")
     monkeypatch.setattr(settings, "ALERT_CHAT_ID", -4012345678, raising=False)
     hours = SportsRuParser.SILENCE_HOURS
-    play(bot, [("SportsRu", [card(SR.format(1), at(11, 1, 59))], hours, at(11, 1, 59)),
-               ("SportsRu", [], hours, at(11, 10, 0))])
+    play(
+        bot,
+        [
+            ("SportsRu", [card(SR.format(1), at(11, 1, 59))], hours, at(11, 1, 59)),
+            ("SportsRu", [], hours, at(11, 10, 0)),
+        ],
+    )
     assert [m.chat_id for m in bot.sent] == [-4012345678]

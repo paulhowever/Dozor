@@ -9,6 +9,7 @@
 
 Право здесь одно — оплаченная подписка.
 """
+
 import logging
 
 from aiogram import F, Router
@@ -33,7 +34,7 @@ async def cb_make_post(callback: CallbackQuery):
     вернуться.
     """
     try:
-        news_id = int(callback.data[len(POST_PREFIX):])
+        news_id = int(callback.data[len(POST_PREFIX) :])
     except (TypeError, ValueError):
         # Кнопка из старой переписки или подделка. Отвечаем, чтобы она не
         # крутилась вечно, но ничего не делаем.
@@ -41,9 +42,11 @@ async def cb_make_post(callback: CallbackQuery):
         return
 
     async with async_session() as session:
-        sub = (await session.execute(
-            select(Subscriber).where(
-                Subscriber.user_id == callback.from_user.id))).scalar_one_or_none()
+        sub = (
+            await session.execute(
+                select(Subscriber).where(Subscriber.user_id == callback.from_user.id)
+            )
+        ).scalar_one_or_none()
         if sub is None or not subscriptions.is_active(sub):
             # Неоплативший и посторонний отвечаются одинаково: кому-то из них
             # знать, что новость существует, незачем.
@@ -57,10 +60,13 @@ async def cb_make_post(callback: CallbackQuery):
         # окна доставки, старше момента подписки. То есть самый дорогой тариф
         # «только срочное» давал ровно то же, что «всё подряд», если перебирать
         # номера, — а продукт продаётся именно через эту кнопку.
-        item = (await session.execute(
-            select(NewsItem)
-            .where(NewsItem.id == news_id)
-            .where(*subscriptions.deliverable(sub)))).scalar_one_or_none()
+        item = (
+            await session.execute(
+                select(NewsItem)
+                .where(NewsItem.id == news_id)
+                .where(*subscriptions.deliverable(sub))
+            )
+        ).scalar_one_or_none()
         # Поля снимаем ВНУТРИ сессии: после её закрытия обращение к незагруженному
         # атрибуту уходит в ленивый догруз, который в async падает с
         # MissingGreenlet. Сегодня это работает по случайности — коммита здесь
@@ -76,11 +82,11 @@ async def cb_make_post(callback: CallbackQuery):
     try:
         post = rewrite.make_post(*fields)
     except Exception as e:
-        log.error(f"Failed to build post for news={news_id}: {type(e).__name__}: {e}",
-                  exc_info=True)
+        log.error(
+            f"Failed to build post for news={news_id}: {type(e).__name__}: {e}", exc_info=True
+        )
         await callback.answer("Не получилось собрать пост", show_alert=True)
         return
 
-    await callback.message.answer(post, parse_mode="HTML",
-                                  disable_web_page_preview=True)
+    await callback.message.answer(post, parse_mode="HTML", disable_web_page_preview=True)
     await callback.answer()

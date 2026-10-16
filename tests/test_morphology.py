@@ -7,11 +7,13 @@
                         «голосование»;
   пропуски            — «хоккей» из блоклиста не входит в «хоккею».
 """
+
 import pytest
 
 from app.services import relevance
 
 # ---------- лемматизация ----------
+
 
 def test_lemmatize_normalizes_inflections():
     """Каждая позиция — множество нормальных форм: разбор бывает неоднозначным."""
@@ -42,6 +44,7 @@ def test_lemmatize_handles_empty_input():
 
 # ---------- ложные срабатывания подстроки ----------
 
+
 @pytest.mark.parametrize(
     "title, note",
     [
@@ -56,9 +59,9 @@ def test_substring_false_positives_are_gone(title, note):
 @pytest.mark.parametrize(
     "title",
     [
-        "Зенит: прошло голосование болельщиков",   # «гол» внутри «голосование»
-        "Зенит: контрактник армии дал интервью",   # «контракт» внутри «контрактник»
-        "Зенит: дебютант шоу-бизнеса приехал",     # «дебют» внутри «дебютант»
+        "Зенит: прошло голосование болельщиков",  # «гол» внутри «голосование»
+        "Зенит: контрактник армии дал интервью",  # «контракт» внутри «контрактник»
+        "Зенит: дебютант шоу-бизнеса приехал",  # «дебют» внутри «дебютант»
     ],
 )
 def test_importance_is_not_triggered_by_word_fragments(title):
@@ -69,6 +72,7 @@ def test_importance_is_not_triggered_by_word_fragments(title):
 
 
 # ---------- склонения по-прежнему ловятся ----------
+
 
 @pytest.mark.parametrize(
     "title",
@@ -90,6 +94,7 @@ def test_inflected_importance_keyword_matches():
 
 
 # ---------- границы предложений ----------
+
 
 def test_multiword_phrase_does_not_span_a_sentence_break():
     """
@@ -118,6 +123,7 @@ def test_multiword_keyword_still_matches_inside_one_sentence():
 
 
 # ---------- сброс кэшей ----------
+
 
 def test_reset_caches_clears_derived_phrases():
     """Фразы выводятся из словарей — сброс обязан чистить и их."""
@@ -148,10 +154,14 @@ def test_reset_caches_returns_every_module_cache_to_its_start():
     not_vocabulary = {"_morph"}
 
     def caches():
-        return {name: value for name, value in vars(relevance).items()
-                if name.startswith("_") and name not in not_vocabulary
-                and not isinstance(value, (types.ModuleType, types.FunctionType, type))
-                and (value is None or (isinstance(value, (dict, set, list)) and not value))}
+        return {
+            name: value
+            for name, value in vars(relevance).items()
+            if name.startswith("_")
+            and name not in not_vocabulary
+            and not isinstance(value, (types.ModuleType, types.FunctionType, type))
+            and (value is None or (isinstance(value, (dict, set, list)) and not value))
+        }
 
     relevance.reset_caches()
     empty = set(caches())
@@ -160,8 +170,10 @@ def test_reset_caches_returns_every_module_cache_to_its_start():
     for name, func in vars(relevance).items():
         if name.startswith("get_") and callable(func):
             func()
-    for title in ("Зенит подписал контракт с нападающим",
-                  "Вендел получил травму на тренировке «Зенита»"):
+    for title in (
+        "Зенит подписал контракт с нападающим",
+        "Вендел получил травму на тренировке «Зенита»",
+    ):
         relevance.is_zenit_relevant(title)
         relevance.calculate_importance(title)
 
@@ -169,11 +181,11 @@ def test_reset_caches_returns_every_module_cache_to_its_start():
     assert not cold, f"прогрев не дошёл до {sorted(cold)} — тест их не проверяет"
 
     relevance.reset_caches()
-    assert set(caches()) == empty, \
-        f"reset_caches() не сбросил {sorted(empty - set(caches()))}"
+    assert set(caches()) == empty, f"reset_caches() не сбросил {sorted(empty - set(caches()))}"
 
 
 # ---------- омонимия фамилий ----------
+
 
 def test_player_surname_with_rival_club_is_rejected():
     """
@@ -210,6 +222,7 @@ def test_rival_clubs_are_loaded():
 
 # ---------- словарная форма, недостижимая из текста ----------
 
+
 def test_a_surname_is_matched_in_oblique_cases():
     """
     Фамилия из ростера обязана ловиться не только в именительном падеже.
@@ -245,7 +258,8 @@ def test_the_dictionary_form_of_a_surname_is_reachable_from_its_inflections():
     """
     for word in ("венделом", "венделу"):
         assert relevance._canonical("вендел") & relevance._lemma(word), (
-            f"словарная форма «Вендел» недостижима из «{word}»")
+            f"словарная форма «Вендел» недостижима из «{word}»"
+        )
 
 
 def test_an_ambiguous_surname_still_needs_a_club_marker():

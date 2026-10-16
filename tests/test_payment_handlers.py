@@ -9,6 +9,7 @@
 * бот обязан отвечать на /paysupport. Это прямое требование ToS для платных
   ботов, а не вежливость.
 """
+
 import asyncio
 import time
 
@@ -45,12 +46,16 @@ class _PreCheckout(_Answerable):
 class _PaidMessage(_Answerable):
     def __init__(self, user_id=1001, charge="ch-1", payload="tier:3", stars=100):
         super().__init__(user_id)
-        self.successful_payment = type("SP", (), {
-            "telegram_payment_charge_id": charge,
-            "invoice_payload": payload,
-            "total_amount": stars,
-            "currency": "XTR",
-        })()
+        self.successful_payment = type(
+            "SP",
+            (),
+            {
+                "telegram_payment_charge_id": charge,
+                "invoice_payload": payload,
+                "total_amount": stars,
+                "currency": "XTR",
+            },
+        )()
 
 
 def test_pre_checkout_is_always_answered(run_with_db):
@@ -60,6 +65,7 @@ def test_pre_checkout_is_always_answered(run_with_db):
     Причём выглядеть это будет как поломка бота, а не как наш отказ: подписчик
     увидит ошибку оплаты, деньги не спишутся, и он уйдёт.
     """
+
     async def scenario(maker):
         q = _PreCheckout()
         await handler.pre_checkout(q)
@@ -76,6 +82,7 @@ def test_a_broken_payload_is_rejected_not_ignored(run_with_db):
     Пропустить его значит взять деньги, не зная, за какой тариф, — и потом
     решать это вручную с подписчиком, у которого уже списали.
     """
+
     async def scenario(maker):
         q = _PreCheckout(payload="мусор")
         await handler.pre_checkout(q)
@@ -106,6 +113,7 @@ def test_a_repeated_payment_notification_thanks_only_once(run_with_db):
     списали ли с него дважды, — и это худшее, чем можно встретить нового
     клиента.
     """
+
     async def scenario(maker):
         first, second = _PaidMessage(), _PaidMessage()
         await handler.on_paid(first)
@@ -123,6 +131,7 @@ def test_a_repeated_payment_notification_thanks_only_once(run_with_db):
 
 def test_paysupport_answers(run_with_db):
     """Ответ на /paysupport — прямое требование ToS для платных ботов."""
+
     async def scenario(maker):
         msg = _Answerable()
         await handler.cmd_paysupport(msg)
@@ -145,9 +154,14 @@ def test_status_tells_an_unsubscribed_user_what_to_do(run_with_db):
 def test_status_shows_when_the_subscription_ends(run_with_db):
     async def scenario(maker):
         async with maker() as session:
-            session.add(Subscriber(user_id=1001, min_level=3,
-                                   paid_until=time.time() + 5 * DAY,
-                                   created_at=time.time() - DAY))
+            session.add(
+                Subscriber(
+                    user_id=1001,
+                    min_level=3,
+                    paid_until=time.time() + 5 * DAY,
+                    created_at=time.time() - DAY,
+                )
+            )
             await session.commit()
         msg = _Answerable()
         await handler.cmd_status(msg)
@@ -185,7 +199,8 @@ def test_the_payment_router_is_registered():
         cfg.ENABLE_SUBSCRIPTIONS = before
 
     assert handler.router in registered, (
-        "роутер оплаты не подключён — подтверждение платежа примет некому")
+        "роутер оплаты не подключён — подтверждение платежа примет некому"
+    )
 
 
 def test_the_shipped_tariffs_are_sane():
@@ -207,8 +222,7 @@ def test_the_shipped_tariffs_are_sane():
         handler.settings.TARIFF_STARS = before
 
     assert set(prices) == {0, 3, 4}, f"разобрано не то: {prices}"
-    assert prices[4] < prices[3] < prices[0], (
-        f"узкий тариф дороже широкого: {prices}")
+    assert prices[4] < prices[3] < prices[0], f"узкий тариф дороже широкого: {prices}"
 
 
 def test_the_external_button_is_not_shown_without_a_way_to_grant(run_with_db, monkeypatch):
@@ -241,8 +255,7 @@ def test_the_external_button_is_not_shown_without_a_way_to_grant(run_with_db, mo
 
     run_with_db(scenario)
     urls = [b.url for row in sent[0].inline_keyboard for b in row if b.url]
-    assert not urls, (
-        f"в меню оплаты есть внешняя ссылка, а пути начисления по ней нет: {urls}")
+    assert not urls, f"в меню оплаты есть внешняя ссылка, а пути начисления по ней нет: {urls}"
 
 
 def test_a_refund_event_revokes_access(run_with_db):
@@ -260,12 +273,16 @@ def test_a_refund_event_revokes_access(run_with_db):
         def __init__(self, charge="ch-1"):
             self.from_user = type("U", (), {"id": 1001})()
             self.replies = []
-            self.refunded_payment = type("RP", (), {
-                "telegram_payment_charge_id": charge,
-                "invoice_payload": "tier:3",
-                "total_amount": 250,
-                "currency": "XTR",
-            })()
+            self.refunded_payment = type(
+                "RP",
+                (),
+                {
+                    "telegram_payment_charge_id": charge,
+                    "invoice_payload": "tier:3",
+                    "total_amount": 250,
+                    "currency": "XTR",
+                },
+            )()
 
         async def answer(self, text, **kw):
             self.replies.append(text)
@@ -307,16 +324,14 @@ def test_the_refund_router_is_registered():
     # Проверки «функция есть в списке» недостаточно: подменённый фильтр
     # оставляет её на месте, а событие всё равно уходит в никуда — поймано
     # мутацией, которая заменила фильтр на команду и осталась зелёной.
-    registered = [h for h in handler.router.message.handlers
-                  if h.callback is handler.on_refunded]
+    registered = [h for h in handler.router.message.handlers if h.callback is handler.on_refunded]
     assert registered, "обработчик возврата не зарегистрирован вовсе"
 
     takes_refund, _ = asyncio.run(registered[0].check(_RefundShaped()))
     takes_plain, _ = asyncio.run(registered[0].check(_PlainShaped()))
 
     assert takes_refund, "сообщение о возврате не попадает в обработчик возврата"
-    assert not takes_plain, (
-        "обработчик возврата берёт и обычные сообщения — он перехватит чужое")
+    assert not takes_plain, "обработчик возврата берёт и обычные сообщения — он перехватит чужое"
 
 
 def test_the_owner_can_refund_a_payment(run_with_db, monkeypatch):
@@ -414,6 +429,7 @@ def test_an_unknown_tariff_is_rejected_before_the_money_moves(run_with_db):
     Проверялась только форма «мусор»; «tier:999» — другая ветка, и она про
     деньги.
     """
+
     async def scenario(maker):
         q = _PreCheckout(payload="tier:999")
         await handler.pre_checkout(q)
@@ -424,6 +440,7 @@ def test_an_unknown_tariff_is_rejected_before_the_money_moves(run_with_db):
 
 def test_a_payload_without_the_prefix_is_rejected(run_with_db):
     """Третья форма отказа: число без префикса."""
+
     async def scenario(maker):
         q = _PreCheckout(payload="3")
         await handler.pre_checkout(q)
@@ -467,7 +484,8 @@ def test_the_invoice_asks_for_stars_and_the_right_price(run_with_db, monkeypatch
     cb = run_with_db(scenario)
     assert sent.get("currency") == "XTR", f"счёт не в звёздах: {sent.get('currency')!r}"
     assert sent["prices"][0].amount == price, (
-        f"в счёте {sent['prices'][0].amount} вместо цены тарифа {price}")
+        f"в счёте {sent['prices'][0].amount} вместо цены тарифа {price}"
+    )
     assert sent.get("payload") == "tier:3", f"в заказе не тот тариф: {sent.get('payload')!r}"
     assert cb.answers, "кнопка осталась крутиться после выставления счёта"
 
@@ -497,9 +515,11 @@ def test_money_taken_but_not_granted_is_loud_and_apologised_for(run_with_db, mon
     msg = run_with_db(scenario)
     assert msg.replies, "подписчику не сказали, что доступ не выдан"
     assert "paysupport" in msg.replies[0].lower(), (
-        f"не сказано, куда идти за деньгами: {msg.replies[0]}")
+        f"не сказано, куда идти за деньгами: {msg.replies[0]}"
+    )
     assert any("PAID BUT NOT GRANTED" in r.message for r in caplog.records), (
-        "потеря денег нигде не записана")
+        "потеря денег нигде не записана"
+    )
 
 
 def test_every_router_is_registered():
@@ -538,18 +558,23 @@ def test_every_router_is_registered():
     finally:
         cfg.ENABLE_SUBSCRIPTIONS = before
 
-    modules = [importlib.import_module(f"{handlers_package.__name__}.{info.name}")
-               for info in pkgutil.iter_modules(handlers_package.__path__)]
+    modules = [
+        importlib.import_module(f"{handlers_package.__name__}.{info.name}")
+        for info in pkgutil.iter_modules(handlers_package.__path__)
+    ]
     with_router = [m for m in modules if hasattr(m, "router")]
     # Предохранитель самого обхода: пустой список прошёл бы проверку ниже.
     assert handler in with_router and len(with_router) >= 6, (
-        f"обход пакета не нашёл модули с роутерами: {[m.__name__ for m in with_router]}")
+        f"обход пакета не нашёл модули с роутерами: {[m.__name__ for m in with_router]}"
+    )
     for module in with_router:
         assert module.router in registered, (
-            f"роутер {module.__name__} не подключён — его обработчики молча мертвы")
+            f"роутер {module.__name__} не подключён — его обработчики молча мертвы"
+        )
 
 
 # ---------- разбор тарифов ----------
+
 
 def _with_tariffs(value):
     """Подменить строку тарифов на время одной проверки."""
@@ -563,6 +588,7 @@ def _with_tariffs(value):
             yield
         finally:
             handler.settings.TARIFF_STARS = before
+
     return cm()
 
 
@@ -581,7 +607,8 @@ def test_a_level_no_news_can_reach_is_not_sold():
         assert 9 not in prices, f"недостижимый уровень выставлен на продажу: {prices}"
         assert prices == {3: 250}, f"остальные тарифы пострадали: {prices}"
         assert handler._parse_payload("tier:9") is None, (
-            "заказ на недостижимый уровень обязан отклоняться до оплаты")
+            "заказ на недостижимый уровень обязан отклоняться до оплаты"
+        )
 
 
 def test_a_tariff_that_costs_nothing_is_not_sold():
@@ -699,4 +726,5 @@ def test_the_startup_check_is_actually_wired_in(caplog, monkeypatch):
         cfg.ENABLE_SUBSCRIPTIONS = before
 
     assert "4-150" in caplog.text, (
-        "on_startup не зовёт проверку тарифов — опечатку увидит клиент, не владелец")
+        "on_startup не зовёт проверку тарифов — опечатку увидит клиент, не владелец"
+    )

@@ -5,6 +5,7 @@
 вежливость, а защита работающего канала от модели, обученной на перекошенных
 данных.
 """
+
 import importlib.util
 import json
 import sys
@@ -15,7 +16,8 @@ REPO = Path(__file__).resolve().parent.parent
 
 def _load_script():
     spec = importlib.util.spec_from_file_location(
-        "train_importance", REPO / "scripts" / "train_importance.py")
+        "train_importance", REPO / "scripts" / "train_importance.py"
+    )
     module = importlib.util.module_from_spec(spec)
     sys.modules["train_importance"] = module
     spec.loader.exec_module(module)
@@ -35,11 +37,18 @@ def test_train_gate_counts_blind_rows_only(tmp_path, monkeypatch):
     будет на всём, что ему передали, — что брать в обучение, решает P-17.
     """
     corpus = tmp_path / "feedback-2026-10-05.jsonl"
-    rows = [{"source": "Championat", "url": f"https://a.test/gate-{i}",
-             "title": f"Зенит провёл тренировку {i}", "important": i < 80}
-            for i in range(400)]
-    corpus.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows),
-                      encoding="utf-8")
+    rows = [
+        {
+            "source": "Championat",
+            "url": f"https://a.test/gate-{i}",
+            "title": f"Зенит провёл тренировку {i}",
+            "important": i < 80,
+        }
+        for i in range(400)
+    ]
+    corpus.write_text(
+        "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8"
+    )
 
     # 300 эпох набору не нужны: проверяются ворота, а не обучение.
     trained = []
@@ -52,6 +61,7 @@ def test_train_gate_counts_blind_rows_only(tmp_path, monkeypatch):
     out = tmp_path / "model.json"
 
     assert train_importance.main([str(corpus), "--out", str(out)]) == 1, (
-        "обучение прошло ворота на одних кнопочных оценках")
+        "обучение прошло ворота на одних кнопочных оценках"
+    )
     assert not out.exists(), "модель записана, хотя слепых оценок нет"
     assert trained == []

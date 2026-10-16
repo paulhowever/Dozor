@@ -17,6 +17,7 @@
 лемм: чистый Python, никаких torch и sklearn, веса лежат в JSON. Для текстов
 такого объёма этого достаточно, а бот остаётся лёгким.
 """
+
 import json
 import logging
 import math
@@ -64,7 +65,10 @@ def _load_model():
         )
     except Exception as e:
         # Битая модель не должна ронять бота — правила работают всегда.
-        log.error(f"Failed to load importance model from {MODEL_PATH}: {type(e).__name__}: {e}", exc_info=True)
+        log.error(
+            f"Failed to load importance model from {MODEL_PATH}: {type(e).__name__}: {e}",
+            exc_info=True,
+        )
         _model = None
     return _model
 

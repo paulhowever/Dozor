@@ -16,6 +16,7 @@ relevant/important остаются пустыми, их проставляют 
 каждый цикл опроса. Без собственной дедупликации одна новость попала бы в файл
 больше тысячи раз за сутки и перекосила бы любую метрику.
 """
+
 import glob
 import json
 import logging
@@ -68,7 +69,10 @@ def _rollover(day: str):
                     _seen_urls.add(json.loads(line)["url"])
         _records_today = len(_seen_urls)
     except Exception as e:
-        log.error(f"Failed to read {path}, corpus may get duplicates: {type(e).__name__}: {e}", exc_info=True)
+        log.error(
+            f"Failed to read {path}, corpus may get duplicates: {type(e).__name__}: {e}",
+            exc_info=True,
+        )
 
 
 def reset():
@@ -108,14 +112,17 @@ def record(source: str, url: str, title: str, published: datetime = None):
                 log.warning(
                     f"Corpus for {day} reached the cap of {MAX_RECORDS_PER_DAY} records; "
                     f"the rest of the day is NOT collected — recall measured on this file "
-                    f"will be computed on a truncated sample")
+                    f"will be computed on a truncated sample"
+                )
             return
 
         row = {
             "source": source,
             "url": url,
             "title": title,
-            "published": (published or datetime.now(timezone.utc)).astimezone(timezone.utc).isoformat(),
+            "published": (published or datetime.now(timezone.utc))
+            .astimezone(timezone.utc)
+            .isoformat(),
             # Проставляются руками: true / false.
             "relevant": None,
             "important": None,

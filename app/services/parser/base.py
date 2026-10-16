@@ -2,6 +2,7 @@
 Base Parser - Abstract class for news parsers.
 Uses RelevanceService for Zenit filtering.
 """
+
 import logging
 from abc import ABC, abstractmethod
 from datetime import datetime, timedelta, timezone
@@ -47,6 +48,7 @@ def _remember(url: str, published):
 # listing page at once — that is a backlog, not breaking news.
 _seeded_sources: set[str] = set()
 
+
 class BaseParser(ABC):
     MAX_NEWS_AGE_HOURS = 24
 
@@ -89,8 +91,7 @@ class BaseParser(ABC):
     # источников ответили ровно так же, как под Chrome, — тот же код, тот же
     # объём. Ссылка в представлении нужна, чтобы источник мог узнать, кто к
     # нему ходит, и написать нам вместо того, чтобы блокировать молча.
-    USER_AGENT = ("ZenitWatcherBot/1.0 "
-                  "(+https://github.com/paulhowever/dozor)")
+    USER_AGENT = "ZenitWatcherBot/1.0 (+https://github.com/paulhowever/dozor)"
 
     HEADERS = {"User-Agent": USER_AGENT}
 
@@ -146,7 +147,7 @@ class BaseParser(ABC):
         """Check if news is too old (older than MAX_NEWS_AGE_HOURS)"""
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
-        
+
         cutoff = datetime.now(timezone.utc) - timedelta(hours=self.MAX_NEWS_AGE_HOURS)
         return dt < cutoff
 
@@ -196,15 +197,21 @@ class BaseParser(ABC):
             return items
 
         # Релевантность — чистая функция от заголовка: считаем до всякой базы.
-        wanted = {normalize_url(i[0]) for i in undated
-                  if relevance.is_zenit_relevant(self.clean_title(i[1]))}
+        wanted = {
+            normalize_url(i[0])
+            for i in undated
+            if relevance.is_zenit_relevant(self.clean_title(i[1]))
+        }
         wanted -= set(_resolved_dates)
 
         if wanted:
             # Короткая ЧИТАЮЩАЯ сессия: за уже сохранённым ходить незачем.
             async with async_session() as session:
-                known = (await session.execute(
-                    select(NewsItem.url).where(NewsItem.url.in_(wanted)))).scalars().all()
+                known = (
+                    (await session.execute(select(NewsItem.url).where(NewsItem.url.in_(wanted))))
+                    .scalars()
+                    .all()
+                )
             wanted -= set(known)
 
         spent = 0
@@ -212,7 +219,8 @@ class BaseParser(ABC):
             if spent >= self.MAX_DATE_FETCHES_PER_BATCH:
                 self.log.warning(
                     f"Date lookup limit of {self.MAX_DATE_FETCHES_PER_BATCH} reached; "
-                    f"{len(wanted) - spent} card(s) keep the now() fallback")
+                    f"{len(wanted) - spent} card(s) keep the now() fallback"
+                )
                 break
             spent += 1
             ok, published = await self._fetch_date(link)
@@ -226,8 +234,7 @@ class BaseParser(ABC):
                 # get() с двумя обращениями намеренно: закэшированный None —
                 # это «страницы даты нет», и он обязан давать СВЕЖИЙ фолбэк,
                 # а не замороженный момент первой попытки.
-                dt = (_resolved_dates.get(normalize_url(link))
-                      or datetime.now(timezone.utc))
+                dt = _resolved_dates.get(normalize_url(link)) or datetime.now(timezone.utc)
             out.append((link, title, dt) + tuple(item[3:]))
         return out
 
@@ -248,8 +255,9 @@ class BaseParser(ABC):
         try:
             found = await self.fetch_publication_date(url)
         except Exception as e:
-            self.log.warning(f"Could not read the publication date of {url}: "
-                             f"{type(e).__name__}: {e}")
+            self.log.warning(
+                f"Could not read the publication date of {url}: {type(e).__name__}: {e}"
+            )
             return False, None
         if found is not None and found.tzinfo is None:
             found = found.replace(tzinfo=timezone.utc)
@@ -264,8 +272,10 @@ class BaseParser(ABC):
             # Ответ получен, но доверять ему нечему: возвращаем «даты нет»,
             # чтобы сработал прежний фолбэк. Запоминается тоже как «нет» —
             # страница не исправится к следующему опросу.
-            self.log.warning(f"Publication date of {url} is in the future ({found}); "
-                             f"ignoring it and keeping the now() fallback")
+            self.log.warning(
+                f"Publication date of {url} is in the future ({found}); "
+                f"ignoring it and keeping the now() fallback"
+            )
             return True, None
         return True, found
 
@@ -381,8 +391,10 @@ class BaseParser(ABC):
                 await session.commit()
             except Exception as e:
                 await session.rollback()
-                self.log.error(f"Parser {source}: failed to save batch of {saved_count}, no alerts sent: "
-                    f"{type(e).__name__}: {e}")
+                self.log.error(
+                    f"Parser {source}: failed to save batch of {saved_count}, no alerts sent: "
+                    f"{type(e).__name__}: {e}"
+                )
                 return
 
             # Данные дошли до диска — и только если их ДЕЙСТВИТЕЛЬНО писали.
@@ -399,8 +411,7 @@ class BaseParser(ABC):
                 heartbeat.committed()
 
         await self._dispatch_alerts(source, pending_alerts)
-        self._log_batch(source, saved_count, skipped_old, skipped_irrelevant,
-                        skipped_duplicate)
+        self._log_batch(source, saved_count, skipped_old, skipped_irrelevant, skipped_duplicate)
 
     async def _cold_start(self, source: str) -> bool:
         """
@@ -443,8 +454,9 @@ class BaseParser(ABC):
         """
         delivered = 0
         for item, title, url in pending_alerts:
-            if not await alert_service.send_alert(source, title, url, news_id=item.id,
-                                                  published=item.dt_pub_utc):
+            if not await alert_service.send_alert(
+                source, title, url, news_id=item.id, published=item.dt_pub_utc
+            ):
                 # Дальше по очереди почти наверняка то же самое: смысла
                 # долбиться нет, долг остаётся, повтор заберёт остаток.
                 break
@@ -460,17 +472,25 @@ class BaseParser(ABC):
         undelivered = len(pending_alerts) - delivered
         if undelivered:
             self.log.warning(
-                f"Parser {source}: {undelivered} alert(s) not delivered, "
-                f"they stay queued for retry")
+                f"Parser {source}: {undelivered} alert(s) not delivered, they stay queued for retry"
+            )
 
-    def _log_batch(self, source: str, saved_count: int, skipped_old: int,
-                   skipped_irrelevant: int, skipped_duplicate: int) -> None:
+    def _log_batch(
+        self,
+        source: str,
+        saved_count: int,
+        skipped_old: int,
+        skipped_irrelevant: int,
+        skipped_duplicate: int,
+    ) -> None:
         """
         Итог цикла интересен, только когда что-то изменилось. «saved=0» шесть
         раз в минуту — это 8600 строк в сутки, в которых тонет всё остальное.
         """
-        summary = (f"Parser {source}: saved={saved_count}, old={skipped_old}, "
-                   f"irrelevant={skipped_irrelevant}, duplicates={skipped_duplicate}")
+        summary = (
+            f"Parser {source}: saved={saved_count}, old={skipped_old}, "
+            f"irrelevant={skipped_irrelevant}, duplicates={skipped_duplicate}"
+        )
         if saved_count:
             self.log.info(summary)
         else:

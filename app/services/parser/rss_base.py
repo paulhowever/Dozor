@@ -9,6 +9,7 @@ do its own HTTP means urllib without a User-Agent and without certifi, which
 fails on hosts behind a TLS-inspecting proxy. Parsing a string is pure CPU, so
 it goes to a thread only to keep the event loop free.
 """
+
 import asyncio
 import logging
 import re
@@ -118,7 +119,10 @@ class RssParser(BaseParser):
                         # имеет, и обращение к нему роняло сам обработчик —
                         # 3 октября 2026 опрос Sport24 унесла строка, написанная
                         # для сообщения о проблеме.
-                        why = getattr(feed, "bozo_exception", None) or "лента пуста, разбор прошёл без ошибок"
+                        why = (
+                            getattr(feed, "bozo_exception", None)
+                            or "лента пуста, разбор прошёл без ошибок"
+                        )
                         self.log.warning(f"No entries in {feed_url}: {why}")
                         continue
 
@@ -128,12 +132,15 @@ class RssParser(BaseParser):
                 except Exception as e:
                     streak = _fail_streak.get(feed_url, 0) + 1
                     _fail_streak[feed_url] = streak
-                    transient = isinstance(e, TRANSIENT) and streak < CONSECUTIVE_FAILURES_BEFORE_ERROR
+                    transient = (
+                        isinstance(e, TRANSIENT) and streak < CONSECUTIVE_FAILURES_BEFORE_ERROR
+                    )
                     say = self.log.warning if transient else self.log.error
                     say(
                         f"Error polling {self.__class__.__name__} ({feed_url}), "
                         f"подряд {streak}: {type(e).__name__}: {e}",
-                        exc_info=self.log.isEnabledFor(logging.DEBUG))
+                        exc_info=self.log.isEnabledFor(logging.DEBUG),
+                    )
 
         return self._dedupe(items)
 
@@ -154,8 +161,7 @@ class RssParser(BaseParser):
             # «Иван Петров», у Sport24 — «editor@example.com (Анна)», и
             # чистка приводит оба к имени. Половина лент автора не отдаёт
             # вовсе, и это нормально — «если он указан».
-            author = clean_author(
-                e.get("author") or (e.get("author_detail") or {}).get("name"))
+            author = clean_author(e.get("author") or (e.get("author_detail") or {}).get("name"))
             out.append((link, title, dt, author))
             if len(out) >= self.MAX_ENTRIES:
                 break

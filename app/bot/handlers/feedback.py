@@ -7,6 +7,7 @@
 
 Зачем это нужно — в app/services/feedback.py.
 """
+
 import logging
 
 from aiogram import F, Router
@@ -66,8 +67,15 @@ async def _rated_item(callback: CallbackQuery, log_prefix: str, origin: str):
         return None
 
     user_id = callback.from_user.id if callback.from_user else 0
-    if not feedback.record(item.source, item.url, item.title, important, user_id,
-                           origin=origin, level=item.importance_level):
+    if not feedback.record(
+        item.source,
+        item.url,
+        item.title,
+        important,
+        user_id,
+        origin=origin,
+        level=item.importance_level,
+    ):
         await callback.answer("Не удалось записать. Подробности в логе.", show_alert=True)
         return None
 
@@ -127,8 +135,11 @@ async def cb_digest_feedback(callback: CallbackQuery):
     if not msg or not markup:
         return
 
-    rows = [row for row in markup.inline_keyboard
-            if not any((b.callback_data or "").endswith(f":{item.id}") for b in row)]
+    rows = [
+        row
+        for row in markup.inline_keyboard
+        if not any((b.callback_data or "").endswith(f":{item.id}") for b in row)
+    ]
     keyboard = InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
     # html_text есть не у всякого сообщения (например, у подписи к медиа), а
     # ронять отмену клавиатуры из-за этого незачем.
