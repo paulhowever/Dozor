@@ -14,8 +14,12 @@ RUN apt-get update \
 
 WORKDIR /app
 
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# Ставится файл блокировки, а не requirements.txt: иначе транзитивные версии
+# брались бы свежими на момент сборки, и образы разных дней различались бы.
+# --no-deps и pip check — чтобы неполный файл блокировки ронял сборку, а не
+# доставлял недостающее молча и незакреплённым.
+COPY requirements.txt requirements.lock ./
+RUN pip install --no-cache-dir --no-deps -r requirements.lock && pip check
 
 COPY . .
 

@@ -94,3 +94,34 @@ def test_every_dependency_is_pinned_exactly():
     """
     loose = [n for n, (v, _) in _from_requirements().items() if not v]
     assert not loose, f"без точной версии: {loose}"
+
+
+def _from_lock() -> dict:
+    """Пакет → версия из requirements.lock. Строка без == — ошибка, а не пропуск."""
+    pins = {}
+    for line in (ROOT / "requirements.lock").read_text(encoding="utf-8").splitlines():
+        line = line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        assert "==" in line, f"в файле блокировки незакреплённая строка: {line!r}"
+        name, version = line.split("==", 1)
+        pins[name.split("[")[0].strip().lower().replace("_", "-")] = version.strip()
+    return pins
+
+
+def test_the_lock_pins_every_direct_dependency_at_the_same_version():
+    """
+    Файл блокировки (P-40) закрепляет и транзитивные версии: без него сборки
+    в разные дни давали разное — замер 11 октября, aiohttp 3.9.5 на маке против
+    3.14.5 в бою. Прямые зависимости в нём обязаны совпадать с
+    requirements.txt версия в версию: иначе правка requirements.txt без
+    пересборки файла блокировки молча не поедет в образ.
+    """
+    lock = _from_lock()
+    for name, (version, _extras) in _from_requirements().items():
+        key = name.lower().replace("_", "-")
+        assert key in lock, f"{name} нет в requirements.lock — пересоберите его"
+        assert lock[key] == version, (
+            f"{name}: в requirements.txt {version}, в requirements.lock {lock[key]} — "
+            f"пересоберите файл блокировки"
+        )

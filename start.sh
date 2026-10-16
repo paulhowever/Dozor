@@ -21,14 +21,14 @@ if [ ! -x "$PYTHON" ]; then
     python3 -m venv "$VENV" || die "Не удалось создать venv. Нужен Python 3.11+."
 fi
 
-# Зависимости переустанавливаем только когда requirements.txt поменялся:
+# Зависимости переустанавливаем только когда файл блокировки поменялся:
 # сверяем его хеш с сохранённым от прошлой установки.
 STAMP="$VENV/.requirements-hash"
-CURRENT="$(shasum requirements.txt | cut -d' ' -f1)"
+CURRENT="$(shasum requirements.lock | cut -d' ' -f1)"
 if [ ! -f "$STAMP" ] || [ "$(cat "$STAMP")" != "$CURRENT" ]; then
     say "Ставлю зависимости..."
     "$PYTHON" -m pip install --quiet --upgrade pip
-    "$PYTHON" -m pip install --quiet -r requirements.txt || die "Не удалось поставить зависимости."
+    "$PYTHON" -m pip install --quiet -r requirements.lock || die "Не удалось поставить зависимости."
     echo "$CURRENT" > "$STAMP"
 fi
 
