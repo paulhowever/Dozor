@@ -25,7 +25,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pip install pytest pytest-timeout pyflakes
+          pip install pytest pytest-timeout ruff==0.17.0 pre-commit
 
       # Секреты не нужны: tests/conftest.py подставляет заглушки BOT_TOKEN и
       # TELEGRAM_CHANNEL, а сеть тесты не трогают — парсеры проверяются на
@@ -33,8 +33,11 @@ jobs:
       - name: Тесты
         run: pytest -q
 
-      - name: Статический анализ
-        run: pyflakes app tests scripts
+      # Ruff (линт и формат) и механические проверки — .env в коммите,
+      # хвостовые пробелы, крупные файлы. Те же хуки, что перед коммитом на
+      # машине: одно определение, а не два, которые однажды разъедутся.
+      - name: Линт, формат и механические проверки
+        run: pre-commit run --all-files --show-diff-on-failure
 
       - name: Импорт приложения
         env:

@@ -1526,13 +1526,13 @@ def test_a_debt_is_cleared_per_item_not_per_batch(run_with_db, monkeypatch):
                         await session.execute(
                             select(NewsItem).where(
                                 NewsItem.is_strict == True,  # noqa: E712
-                                NewsItem.alert_pending == False,
+                                NewsItem.alert_pending == False,  # noqa: E712
                             )
                         )
                     )
                     .scalars()
                     .all()
-                )  # noqa: E712
+                )
             seen.append(len(closed))
             self.sent.append(url)
             return True
@@ -1591,10 +1591,10 @@ def test_one_failed_send_does_not_clear_the_others_debt(run_with_db, monkeypatch
         )
         async with maker() as session:
             rows = (
-                (await session.execute(select(NewsItem).where(NewsItem.is_strict == True)))
+                (await session.execute(select(NewsItem).where(NewsItem.is_strict == True)))  # noqa: E712
                 .scalars()
                 .all()
-            )  # noqa: E712
+            )
         return {r.url: r.alert_pending for r in rows}
 
     debts = run_with_db(scenario)
@@ -2036,10 +2036,10 @@ def test_a_digest_part_never_exceeds_the_telegram_limit(run_with_db, monkeypatch
         await _Parser().save_items("Championat", ordinary)
         async with maker() as session:
             items = (
-                (await session.execute(select(NewsItem).where(NewsItem.in_digest == False)))
+                (await session.execute(select(NewsItem).where(NewsItem.in_digest == False)))  # noqa: E712
                 .scalars()
                 .all()
-            )  # noqa: E712
+            )
         service = digest_module.DigestService()
         scored = [(i, *digest_module.importance.score(i.title)) for i in items]
         scored.sort(key=lambda t: -t[1])
@@ -2086,10 +2086,10 @@ def test_an_oversized_highlight_block_is_trimmed(run_with_db, monkeypatch):
         )
         async with maker() as session:
             items = (
-                (await session.execute(select(NewsItem).where(NewsItem.in_digest == False)))
+                (await session.execute(select(NewsItem).where(NewsItem.in_digest == False)))  # noqa: E712
                 .scalars()
                 .all()
-            )  # noqa: E712
+            )
         service = digest_module.DigestService()
         scored = [(i, *digest_module.importance.score(i.title)) for i in items]
         scored.sort(key=lambda t: -t[1])
@@ -2541,10 +2541,10 @@ def test_collapse_returns_the_representative_and_its_duplicates(run_with_db):
             await session.commit()
 
             items = (
-                (await session.execute(select(NewsItem).where(NewsItem.in_digest == False)))
+                (await session.execute(select(NewsItem).where(NewsItem.in_digest == False)))  # noqa: E712
                 .scalars()
                 .all()
-            )  # noqa: E712
+            )
             scored = [(i, *importance.score(i.title)) for i in items]
             scored.sort(key=lambda t: -t[1])
             return await dedup.collapse(scored, session)

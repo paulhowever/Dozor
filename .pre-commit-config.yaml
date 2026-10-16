@@ -1,0 +1,37 @@
+# Проверки перед коммитом (P-41). Те же проверки гоняет CI —
+# `pre-commit run --all-files`, — так что хук на машине удобство, а не защита:
+# забыть `pre-commit install` нельзя испортить main.
+#
+# Версия ruff закреплена той же, что в pyproject (dev) и в CI: код
+# отформатирован ruff 0.17.0, и другая версия форматтера переписала бы его заново.
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.0
+    hooks:
+      - id: ruff-check
+      - id: ruff-format
+
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+        # Два пробела в конце строки markdown — перенос строки, а не мусор.
+        args: [--markdown-linebreak-ext=md]
+      - id: end-of-file-fixer
+      # Корпуса и словари — до сотен килобайт; полмегабайта — уже повод
+      # спросить, точно ли это должно лежать в git.
+      - id: check-added-large-files
+        args: [--maxkb=500]
+      - id: check-merge-conflict
+      - id: detect-private-key
+
+  - repo: local
+    hooks:
+      # .env держит боевой токен и id админов. В .gitignore он есть, но
+      # `git add -f` или переименование в .env.prod обходят игнор молча.
+      - id: no-env-files
+        name: файлы .env не коммитятся
+        entry: "В .env лежат токен и id админов — в git им не место. Пример настроек — .env.example."
+        language: fail
+        files: '(^|/)\.env(\.[^/]+)?$'
+        exclude: '(^|/)\.env\.example$'

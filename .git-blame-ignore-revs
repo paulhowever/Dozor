@@ -1,0 +1,4 @@
+# Чисто форматирующие коммиты — git blame их пропускает:
+#   git config blame.ignoreRevsFile .git-blame-ignore-revs
+# P-41: ruff format
+cc5f8dc2303c1689fb81f7774c4bdbb59ccb4114
