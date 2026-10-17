@@ -29,6 +29,7 @@ import pytz
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from sqlalchemy import func, select
 
+from app.core import profile
 from app.core.config import settings
 from app.core.database import NewsItem, async_session
 from app.core.loader import bot
@@ -165,7 +166,7 @@ def render(date: str, data: dict) -> str:
     lines = [
         f"🗳 <b>Итоги дня, {human}</b>",
         "",
-        f"Найдено о «Зените»: {data.get('found', 0)}",
+        f"Найдено {profile.text('about')}: {data.get('found', 0)}",
         f"🔥 Срочными: {data.get('alerts', 0)}",
         f"📰 В дайджестах: {data.get('digested', 0)}",
     ]

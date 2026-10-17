@@ -13,6 +13,7 @@ import pytz
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from sqlalchemy import select, update
 
+from app.core import profile
 from app.core.config import settings
 from app.core.constants import clip_title, escape_attr, escape_html, get_source_emoji
 from app.core.database import DigestHistory, NewsItem, async_session
@@ -267,7 +268,7 @@ class DigestService:
         shown = sum(1 for part in parts for _, item in part if item is not None) + len(highlights)
         for n, part in enumerate(parts, 1):
             items = [item for _, item in part if item is not None]
-            head = ["📰 <b>Дайджест новостей о Зените</b>"]
+            head = [f"📰 <b>{profile.text('digest_title')}</b>"]
             keyboard = None
             if n == 1:
                 items = [item for item, _, _ in highlights] + items
@@ -293,7 +294,7 @@ class DigestService:
                 tail = [f"📊 Всего: {len(items)} новостей"]
             if n == total and deferred:
                 tail.append(f"➕ Ещё {len(deferred)} — в следующем выпуске")
-            tail.append("#Digest #Zenit")
+            tail.append(profile.text("hashtags"))
 
             text = "\n".join(head + [line for line, _ in part] + tail)
             if len(text) > self.TELEGRAM_LIMIT:
@@ -434,7 +435,7 @@ class DigestService:
                 await session.commit()
 
                 if not items:
-                    self.log.info("No Zenit-relevant items for digest.")
+                    self.log.info("No relevant items for digest.")
                     return DigestOutcome.NOTHING
 
                 if not force and self._still_accumulating(items):
@@ -533,7 +534,7 @@ class DigestService:
                     return DigestOutcome.FAILED
 
                 self.log.info(
-                    f"Digest sent with {len(sent_items)} Zenit items "
+                    f"Digest sent with {len(sent_items)} relevant items "
                     f"in {len(parts)} message(s), {len(deferred)} deferred."
                 )
                 return DigestOutcome.SENT

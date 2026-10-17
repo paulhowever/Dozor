@@ -6,7 +6,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from app.bot.handlers import admin, daily_review, feedback, label, start
-from app.core import instance_lock
+from app.core import instance_lock, profile
 from app.core.config import settings
 from app.core.database import engine, init_db
 from app.core.loader import bot, dp
@@ -78,7 +78,7 @@ def check_tariffs():
 
 
 async def on_startup():
-    logging.info("Starting Zenit Watcher v2...")
+    logging.info(f"Starting {profile.text('name')} (profile {profile.directory().name})...")
     if not settings.ADMIN_IDS:
         lost = "" if settings.ALERT_CHAT_ID else ", и тревоги о молчащих источниках не придут"
         logging.warning(

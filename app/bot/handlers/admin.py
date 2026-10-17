@@ -8,6 +8,7 @@ from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from sqlalchemy import func, select
 
+from app.core import profile
 from app.core.config import settings
 from app.core.constants import SOURCE_SWITCHES, get_source_emoji
 from app.core.database import DigestHistory, NewsItem, async_session
@@ -111,7 +112,7 @@ async def build_admin_panel() -> tuple[str, InlineKeyboardMarkup]:
         "🔧 <b>Панель администратора</b>",
         "",
         "📊 <b>Сегодня</b>",
-        f"• Найдено о «Зените»: {day['found']}",
+        f"• Найдено {profile.text('about')}: {day['found']}",
         f"• 🔥 Ушло срочными: {day['alerts']}",
         f"• 📰 В дайджестах: {day['digested']}",
     ]
@@ -246,7 +247,7 @@ def _labels_lines(blind: dict | None, marks: dict) -> list[str]:
             f"🎯 <b>Вслепую:</b> {blind['rated']}/{MIN_EXAMPLES}, "
             f"важных {blind['important']}/{MIN_POSITIVES} "
             f"(ниже порога алерта — {blind['important_low']}) · "
-            f"не про «Зенит» {blind['not_zenit']} · не знаю {blind['skipped']}"
+            f"{profile.text('not_about')} {blind['not_zenit']} · не знаю {blind['skipped']}"
         )
     return [
         gate,

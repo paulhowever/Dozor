@@ -2,6 +2,7 @@ from aiogram import Router
 from aiogram.filters import CommandStart
 from aiogram.types import Message
 
+from app.core import profile
 from app.core.config import settings
 from app.core.constants import SOURCE_SWITCHES
 
@@ -20,8 +21,8 @@ async def cmd_start(message: Message):
     # молчит только автодайджест, а срочная новость прилетит в канал и в три
     # часа ночи. Это сообщение читают и подписчики, и владелец.
     text = (
-        "⚽ <b>Zenit Watcher</b>\n\n"
-        "Я слежу за новостями о ФК «Зенит» и отправляю их в канал.\n\n"
+        f"⚽ <b>{profile.text('name')}</b>\n\n"
+        f"Я слежу за новостями о {profile.text('subject')} и отправляю их в канал.\n\n"
         "📢 Подписывайтесь на канал, чтобы не пропустить важные новости!\n\n"
         "🔔 <b>Что я умею:</b>\n"
         f"• Слежу за источниками: {_enabled_sources()}\n"

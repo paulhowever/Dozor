@@ -398,7 +398,7 @@ class BaseParser(ABC):
                 session.add(item)
                 seen_in_batch.add(normalized_link)
                 saved_count += 1
-                self.log.info(f"✅ New Zenit news: {title[:60]}...")
+                self.log.info(f"✅ New relevant news: {title[:60]}...")
 
                 if owes_alert:
                     # Сам объект, а не его id: идентификатор появится только

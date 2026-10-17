@@ -34,6 +34,7 @@ from aiogram.types import (
 from sqlalchemy import select
 
 from app.bot.handlers.admin import is_admin
+from app.core import profile
 from app.core.config import settings
 from app.core.constants import IMPORTANCE_SCALE
 from app.core.database import Subscriber, async_session
@@ -148,7 +149,7 @@ async def cmd_subscribe(message: Message):
     # всех и не говорит, кому начислять), сверка суммы с тарифом и защита от
     # воспроизведения. До тех пор EXTERNAL_PAY_URL не используется.
     await message.answer(
-        "Лента новостей о «Зените» в личку, тридцать дней.\n\n"
+        f"Лента новостей {profile.text('about')} в личку, тридцать дней.\n\n"
         "Тариф — это минимальная важность новости, с которой она вам придёт.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
     )
@@ -171,7 +172,7 @@ async def cb_buy(callback: CallbackQuery):
     await bot.send_invoice(
         chat_id=callback.from_user.id,
         title=f"Подписка: {NAMES.get(level, level)}",
-        description="Новости о «Зените» в личку, 30 дней",
+        description=f"Новости {profile.text('about')} в личку, 30 дней",
         payload=f"tier:{level}",
         currency="XTR",
         prices=[LabeledPrice(label="30 дней", amount=price)],

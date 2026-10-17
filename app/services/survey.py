@@ -45,6 +45,7 @@ import pytz
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from sqlalchemy import select
 
+from app.core import profile
 from app.core.config import settings
 from app.core.constants import clip_title, escape_attr, escape_html, get_source_emoji
 from app.core.database import NewsItem, async_session
@@ -306,6 +307,11 @@ def render_done(card: Card, verdict: str) -> str:
     return f"{MARKS[verdict]} <a href='{escape_attr(card.url)}'>{_title(card)}</a>"
 
 
+def _capitalized(text: str) -> str:
+    """«не про «Зенит»» → «Не про «Зенит»»: str.capitalize() опустил бы «Зенит»."""
+    return text[:1].upper() + text[1:]
+
+
 def card_keyboard(card: Card) -> InlineKeyboardMarkup:
     """
     Те же слова и тот же порядок, что под алертом, плюс верхний ряд.
@@ -320,7 +326,10 @@ def card_keyboard(card: Card) -> InlineKeyboardMarkup:
 
     return InlineKeyboardMarkup(
         inline_keyboard=[
-            [button("🚫 Не про «Зенит»", "x"), button("🤷 Не знаю", "s")],
+            [
+                button("🚫 " + _capitalized(profile.text("not_about")), "x"),
+                button("🤷 Не знаю", "s"),
+            ],
             [button("✅ Важно", "y"), button("❌ Не важно", "n")],
         ]
     )
