@@ -427,7 +427,7 @@ class DigestService:
                 # Keep Zenit-relevant news, retire the rest in the same pass
                 items = []
                 for item in all_items:
-                    if relevance.is_zenit_relevant(item.title):
+                    if relevance.is_relevant(item.title):
                         items.append(item)
                     else:
                         item.in_digest = True

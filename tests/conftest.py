@@ -30,7 +30,7 @@ sys.path.insert(0, str(REPO_ROOT))
 
 @pytest.fixture(autouse=True)
 def _run_from_repo_root(monkeypatch):
-    """relevance.py читает data/*.txt по путям относительно CWD."""
+    """Скрипты и корпус читают data/ по путям относительно CWD."""
     monkeypatch.chdir(REPO_ROOT)
 
 

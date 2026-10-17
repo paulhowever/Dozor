@@ -179,10 +179,10 @@ class Settings(BaseSettings):
     # что прошло фильтр.
     ENABLE_CORPUS_RECORDING: bool = True
 
-    # Markers
-    MARKERS_MEN_FILE: str = "data/players_men.txt"
-    MARKERS_WOMEN_FILE: str = "data/players_women.txt"
-    MARKERS_EXTRA_FILE: str = "data/markers_extra.txt"
+    # Профиль: словари и тексты — см. app/core/profile.py. PROFILE_DIR, если
+    # задан, побеждает: так подключается профиль, лежащий вне репозитория.
+    PROFILE: str = "zenit"
+    PROFILE_DIR: str = ""
 
     # Paths (relative to CWD; set in env for deployment)
     DATA_DIR: str = "data"

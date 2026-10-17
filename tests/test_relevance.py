@@ -1,7 +1,7 @@
 """
 Тесты сервиса релевантности.
 
-Это ядро продукта: is_zenit_relevant решает, попадёт ли новость в БД, а
+Это ядро продукта: is_relevant решает, попадёт ли новость в БД, а
 calculate_importance/should_alert — уйдёт ли мгновенный алерт в канал.
 Регрессия здесь либо заваливает канал спамом, либо молча теряет новости.
 """
@@ -11,7 +11,7 @@ import pytest
 from app.core.config import settings
 from app.services import relevance
 
-# ---------- is_zenit_relevant ----------
+# ---------- is_relevant ----------
 
 
 @pytest.mark.parametrize(
@@ -24,7 +24,7 @@ from app.services import relevance
     ],
 )
 def test_relevant_titles(title):
-    assert relevance.is_zenit_relevant(title) is True
+    assert relevance.is_relevant(title) is True
 
 
 @pytest.mark.parametrize(
@@ -35,18 +35,18 @@ def test_relevant_titles(title):
     ],
 )
 def test_irrelevant_titles(title):
-    assert relevance.is_zenit_relevant(title) is False
+    assert relevance.is_relevant(title) is False
 
 
 @pytest.mark.parametrize("title", ["", "   ", None])
 def test_empty_title_is_not_relevant(title):
     """Парсеры иногда отдают пустой заголовок — падать нельзя."""
-    assert relevance.is_zenit_relevant(title) is False
+    assert relevance.is_relevant(title) is False
 
 
 def test_blocklist_wins_over_zenit_keyword():
     """Блоклист проверяется первым: баскетбольный «Зенит» нам не нужен."""
-    assert relevance.is_zenit_relevant("Зенит баскетбол уступил в матче") is False
+    assert relevance.is_relevant("Зенит баскетбол уступил в матче") is False
 
 
 @pytest.mark.parametrize(
@@ -62,7 +62,7 @@ def test_blocklist_catches_inflected_forms(title):
     Раньше блоклист сравнивал подстроку и склонения не ловил: 'хоккей' не
     входит в 'хоккею'. Сравнение лемм это закрывает.
     """
-    assert relevance.is_zenit_relevant(title) is False
+    assert relevance.is_relevant(title) is False
 
 
 # ---------- calculate_importance ----------
@@ -143,7 +143,7 @@ def test_keyword_loaders_are_non_empty():
 #
 # Фамилия сама по себе — слабый сигнал, а часть ростера вдобавок совпадает с
 # чужими людьми и обычными словами. Такие засчитываются только вместе с клубным
-# маркером. Список — data/players_ambiguous.txt.
+# маркером. Список — profiles/zenit/players_ambiguous.txt.
 
 
 @pytest.mark.parametrize(
@@ -161,7 +161,7 @@ def test_ambiguous_surname_alone_is_not_enough(title):
     Александр Мостовой — эксперт, Жоао Педро играет за «Челси», Андреева — из
     тенниса. Без клубного маркера такие заголовки в канал не идут.
     """
-    assert relevance.is_zenit_relevant(title) is False
+    assert relevance.is_relevant(title) is False
 
 
 @pytest.mark.parametrize(
@@ -174,7 +174,7 @@ def test_ambiguous_surname_alone_is_not_enough(title):
 )
 def test_ambiguous_surname_with_a_club_marker_counts(title):
     """Рядом с клубным маркером неоднозначность исчезает."""
-    assert relevance.is_zenit_relevant(title) is True
+    assert relevance.is_relevant(title) is True
 
 
 @pytest.mark.parametrize(
@@ -189,7 +189,7 @@ def test_unambiguous_surname_is_enough_on_its_own(title):
     Полноту это правило снижать не должно: фамилии, которых нет в списке
     неоднозначных, по-прежнему работают сами по себе.
     """
-    assert relevance.is_zenit_relevant(title) is True
+    assert relevance.is_relevant(title) is True
 
 
 def test_ambiguous_list_matches_the_roster():
@@ -223,11 +223,11 @@ def test_both_spellings_of_an_ambiguous_name_are_weak(cyrillic, latin):
 
 def test_a_foreign_club_does_not_make_a_roster_name_irrelevant():
     """
-    Зарубежные клубы сознательно НЕ внесены в data/other_clubs.txt: «Зенит»
+    Зарубежные клубы сознательно НЕ внесены в profiles/zenit/other_clubs.txt: «Зенит»
     играет в еврокубках, и «Глушенков забил «Бенфике»» — своя новость, а не
     чужая. Замер показал, что прироста точности такое внесение не даёт.
     """
-    assert relevance.is_zenit_relevant("Глушенков забил «Бенфике» в Лиге чемпионов") is True
+    assert relevance.is_relevant("Глушенков забил «Бенфике» в Лиге чемпионов") is True
 
 
 # ---------- экс-игроки и воспитанники ----------
@@ -252,7 +252,7 @@ def test_former_players_are_relevant(title):
     ошибками фильтра, которых он не совершал: precision на объединённом корпусе
     вырос с 0.94 до 1.00 после одной лишь переразметки.
     """
-    assert relevance.is_zenit_relevant(title) is True
+    assert relevance.is_relevant(title) is True
 
 
 @pytest.mark.xfail(
@@ -272,7 +272,7 @@ def test_a_comparison_with_the_club_is_not_news_about_it():
     title = (
         "Слуцкий раскрыл, что необходимо ЦСКА, чтобы претендовать на статус клуба уровня «Зенита»"
     )
-    assert relevance.is_zenit_relevant(title) is False
+    assert relevance.is_relevant(title) is False
 
 
 def test_a_missing_dictionary_is_loud(caplog, tmp_path):
@@ -301,7 +301,7 @@ def test_an_existing_dictionary_is_quiet(caplog):
     import logging
 
     with caplog.at_level(logging.WARNING):
-        relevance._load_from_files(["data/other_clubs.txt"])
+        relevance._load_from_files([relevance.OTHER_CLUBS_FILE])
     assert not [r for r in caplog.records if "not found" in r.message]
 
 
@@ -322,14 +322,14 @@ def test_a_strong_surname_loses_to_a_rival_club():
         "образец не должен быть в списке неоднозначных"
     )
 
-    assert relevance.is_zenit_relevant("Глушенков перешёл в «Спартак»") is False
+    assert relevance.is_relevant("Глушенков перешёл в «Спартак»") is False
     # И обратное: без чужого клуба сильная фамилия проходит.
-    assert relevance.is_zenit_relevant("Глушенков забил победный гол") is True
+    assert relevance.is_relevant("Глушенков забил победный гол") is True
 
 
 def test_a_rival_club_does_not_veto_when_zenit_is_named():
     """Вето снимается клубным маркером: «Глушенков забил „Спартаку"» — про нас."""
-    assert relevance.is_zenit_relevant("Глушенков из «Зенита» забил «Спартаку»") is True
+    assert relevance.is_relevant("Глушенков из «Зенита» забил «Спартаку»") is True
 
 
 # --- Женская фамилия против мужской в косвенном падеже -----------------------
@@ -355,7 +355,7 @@ def test_a_male_surname_in_an_oblique_case_is_not_a_zenit_player(title):
     засчитываются только рядом с клубным маркером. Замер на 3082 заголовках
     корпуса: ни один вердикт не изменился, то есть полнота не пострадала.
     """
-    assert relevance.is_zenit_relevant(title) is False
+    assert relevance.is_relevant(title) is False
 
 
 @pytest.mark.parametrize("surname", ["хохлова", "сорокина", "трофимова", "селихова"])
@@ -363,7 +363,7 @@ def test_the_collided_surnames_are_conditioned_not_deleted(surname):
     """
     Имя не выброшено из ростера, а обусловлено клубным маркером.
 
-    Прежняя версия этой проверки была пустой: она звала is_zenit_relevant на
+    Прежняя версия этой проверки была пустой: она звала is_relevant на
     заголовках со словом «Зенит», а клубного маркера достаточно самого по себе.
     Проверено — тест оставался зелёным и с откаченной правкой, и с полностью
     опустошённым players_women.txt.
@@ -379,8 +379,8 @@ def test_the_collided_surnames_are_conditioned_not_deleted(surname):
 
 def test_the_womens_roster_still_counts_beside_a_zenit_marker():
     """Обусловленная фамилия рядом с клубом по-прежнему проходит."""
-    assert relevance.is_zenit_relevant("Хохлова забила за «Зенит»") is True
-    assert relevance.is_zenit_relevant("Сорокина — о победе «Зенита» в дерби") is True
+    assert relevance.is_relevant("Хохлова забила за «Зенит»") is True
+    assert relevance.is_relevant("Сорокина — о победе «Зенита» в дерби") is True
 
 
 def test_every_roster_surname_of_the_colliding_shape_is_ambiguous():
@@ -406,5 +406,5 @@ def test_every_roster_surname_of_the_colliding_shape_is_ambiguous():
     leaked = sorted(n for n in risky if n in strong)
     assert not leaked, (
         "фамилии совпадают с родительным падежом мужских, но засчитываются "
-        f"без клубного маркера: {leaked}. Добавить в data/players_ambiguous.txt"
+        f"без клубного маркера: {leaked}. Добавить в profiles/zenit/players_ambiguous.txt"
     )

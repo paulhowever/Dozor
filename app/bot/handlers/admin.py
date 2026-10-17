@@ -94,9 +94,7 @@ async def build_admin_panel() -> tuple[str, InlineKeyboardMarkup]:
     # копия строки выше: в базу и так попадает только прошедшее фильтр. Разница
     # появляется ровно тогда, когда между вставкой и показом правили словари, —
     # вот её и показываем, и только когда она есть.
-    dropped_by_rules = sum(
-        1 for item in pending_items if not relevance.is_zenit_relevant(item.title)
-    )
+    dropped_by_rules = sum(1 for item in pending_items if not relevance.is_relevant(item.title))
 
     marks_today = {"total": day["labeled"], "important": day["labeled_important"]}
     marks = feedback.stats()

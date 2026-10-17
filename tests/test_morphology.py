@@ -34,7 +34,7 @@ def test_lemmatize_keeps_all_parses_for_surnames():
     """
     lemmas = relevance.lemmatize("Бубнов о Семаке")
     assert "семак" in lemmas[-1]
-    assert relevance.is_zenit_relevant("Бубнов — о Семаке: фартовый тренер") is True
+    assert relevance.is_relevant("Бубнов — о Семаке: фартовый тренер") is True
 
 
 def test_lemmatize_handles_empty_input():
@@ -53,7 +53,7 @@ def test_lemmatize_handles_empty_input():
     ],
 )
 def test_substring_false_positives_are_gone(title, note):
-    assert relevance.is_zenit_relevant(title) is False, note
+    assert relevance.is_relevant(title) is False, note
 
 
 @pytest.mark.parametrize(
@@ -84,7 +84,7 @@ def test_importance_is_not_triggered_by_word_fragments(title):
     ],
 )
 def test_inflected_club_name_still_matches(title):
-    assert relevance.is_zenit_relevant(title) is True
+    assert relevance.is_relevant(title) is True
 
 
 def test_inflected_importance_keyword_matches():
@@ -103,12 +103,12 @@ def test_multiword_phrase_does_not_span_a_sentence_break():
     первым, поэтому заголовок с прямым упоминанием «Зенит» молча отбрасывался.
     """
     title = "Зенит объявил: наша позиция была единая. Лига Европы важна для команды"
-    assert relevance.is_zenit_relevant(title) is True
+    assert relevance.is_relevant(title) is True
 
 
 def test_real_multiword_blocklist_entry_still_matches():
     """Починка границ не должна ослабить сам блоклист."""
-    assert relevance.is_zenit_relevant("Зенит в Единой лиге ВТБ уступил") is False
+    assert relevance.is_relevant("Зенит в Единой лиге ВТБ уступил") is False
 
 
 def test_lemmatize_marks_sentence_boundaries():
@@ -119,7 +119,7 @@ def test_lemmatize_marks_sentence_boundaries():
 
 def test_multiword_keyword_still_matches_inside_one_sentence():
     """«газпром арена» — двусловный ключевик, он обязан работать."""
-    assert relevance.is_zenit_relevant("На Газпром Арене прошёл матч") is True
+    assert relevance.is_relevant("На Газпром Арене прошёл матч") is True
 
 
 # ---------- сброс кэшей ----------
@@ -128,7 +128,7 @@ def test_multiword_keyword_still_matches_inside_one_sentence():
 def test_reset_caches_clears_derived_phrases():
     """Фразы выводятся из словарей — сброс обязан чистить и их."""
     relevance.get_blocklist()
-    relevance.is_zenit_relevant("Зенит подписал контракт")
+    relevance.is_relevant("Зенит подписал контракт")
     assert relevance._phrase_sets
 
     relevance.reset_caches()
@@ -174,7 +174,7 @@ def test_reset_caches_returns_every_module_cache_to_its_start():
         "Зенит подписал контракт с нападающим",
         "Вендел получил травму на тренировке «Зенита»",
     ):
-        relevance.is_zenit_relevant(title)
+        relevance.is_relevant(title)
         relevance.calculate_importance(title)
 
     cold = empty & set(caches())
@@ -192,17 +192,17 @@ def test_player_surname_with_rival_club_is_rejected():
     Соболев есть в ростере «Зенита», но заголовок — про однофамильца из
     «Торпедо». Единственный сигнал — фамилия, рядом назван чужой клуб.
     """
-    assert relevance.is_zenit_relevant("Леонид Соболев рассказал о стадионе «Торпедо»") is False
+    assert relevance.is_relevant("Леонид Соболев рассказал о стадионе «Торпедо»") is False
 
 
 def test_club_marker_beats_the_homonym_rule():
     """Если «Зенит» назван прямо, чужой клуб в заголовке ничего не отменяет."""
-    assert relevance.is_zenit_relevant("Соболев забил за Зенит в ворота Спартака") is True
+    assert relevance.is_relevant("Соболев забил за Зенит в ворота Спартака") is True
 
 
 def test_player_surname_alone_is_still_relevant():
     """Без чужого клуба фамилия игрока остаётся достаточным сигналом."""
-    assert relevance.is_zenit_relevant("Латышенок получил травму и выбыл на месяц") is True
+    assert relevance.is_relevant("Латышенок получил травму и выбыл на месяц") is True
 
 
 def test_club_markers_exclude_player_names():
@@ -244,8 +244,8 @@ def test_a_surname_is_matched_in_oblique_cases():
     фамилия теперь ловится, но рядом назван чужой клуб, и решает уже правило
     омонимии. Написать сюда его значило бы приписать правке чужую заслугу.
     """
-    assert relevance.is_zenit_relevant("Тренер похвалил Венделу после матча") is True
-    assert relevance.is_zenit_relevant("Венделу продлили контракт до 2029 года") is True
+    assert relevance.is_relevant("Тренер похвалил Венделу после матча") is True
+    assert relevance.is_relevant("Венделу продлили контракт до 2029 года") is True
 
 
 def test_the_dictionary_form_of_a_surname_is_reachable_from_its_inflections():
@@ -269,8 +269,8 @@ def test_an_ambiguous_surname_still_needs_a_club_marker():
     равно не проходит без клубного маркера, потому что Александр Мостовой
     комментирует чужие матчи. Замер: 23 таких отказа на корпусе, все верные.
     """
-    assert relevance.is_zenit_relevant("Мостовой назвал фаворитов «Золотого мяча»") is False
-    assert relevance.is_zenit_relevant("«Зенит» продлил контракт с Мостовым") is True
+    assert relevance.is_relevant("Мостовой назвал фаворитов «Золотого мяча»") is False
+    assert relevance.is_relevant("«Зенит» продлил контракт с Мостовым") is True
 
 
 def test_a_keyword_is_not_widened_by_a_wrong_parse():
@@ -283,4 +283,4 @@ def test_a_keyword_is_not_widened_by_a_wrong_parse():
     его разборы, — и эта защита обязана уцелеть.
     """
     assert "голый" not in relevance._canonical("гол")
-    assert relevance.is_zenit_relevant("Команда осталась голым составом") is False
+    assert relevance.is_relevant("Команда осталась голым составом") is False

@@ -39,7 +39,7 @@ def alerts_as_the_bot_sends_them(title: str) -> bool:
     Мы полгода считали важность хуже, чем она есть, и по этой заниженной цифре
     решали, что чинить. Меряем то, что работает.
     """
-    return relevance.is_zenit_relevant(title) and importance.should_alert(title)
+    return relevance.is_relevant(title) and importance.should_alert(title)
 
 
 def load(paths):
@@ -173,7 +173,7 @@ def main():
 
     report(
         "РЕЛЕВАНТНОСТЬ (про Зенит?)",
-        score(rows, "relevant", relevance.is_zenit_relevant),
+        score(rows, "relevant", relevance.is_relevant),
         args.errors,
     )
     report(

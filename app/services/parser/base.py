@@ -198,9 +198,7 @@ class BaseParser(ABC):
 
         # Релевантность — чистая функция от заголовка: считаем до всякой базы.
         wanted = {
-            normalize_url(i[0])
-            for i in undated
-            if relevance.is_zenit_relevant(self.clean_title(i[1]))
+            normalize_url(i[0]) for i in undated if relevance.is_relevant(self.clean_title(i[1]))
         }
         wanted -= set(_resolved_dates)
 
@@ -340,7 +338,7 @@ class BaseParser(ABC):
                 corpus.record(source, normalized_link, title, dt)
 
                 # Check Zenit relevance
-                if not relevance.is_zenit_relevant(title):
+                if not relevance.is_relevant(title):
                     skipped_irrelevant += 1
                     # Кадровый факт у соперника по РПЛ — не про «Зенит», но
                     # нужен дайджесту (P-44). В свою таблицу, а не в news_items:

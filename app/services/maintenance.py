@@ -51,7 +51,7 @@ async def _pages():
 
 def _doomed(rows) -> list:
     """Идентификаторы строк, которые не про «Зенит»."""
-    return [row_id for row_id, title in rows if not relevance.is_zenit_relevant(title)]
+    return [row_id for row_id, title in rows if not relevance.is_relevant(title)]
 
 
 async def count_irrelevant() -> int:

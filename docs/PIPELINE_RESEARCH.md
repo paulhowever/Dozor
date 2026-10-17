@@ -9,7 +9,7 @@
 ## 1. Что представляет собой пайплайн сейчас
 
 ```
-источник → poll() → (url, title, dt) → is_zenit_relevant(title) → БД
+источник → poll() → (url, title, dt) → is_relevant(title) → БД
                                               ↓
                                     importance.score(title)
                                     (правила + место под модель)
@@ -25,9 +25,9 @@
 
 | Словарь | Размер | Источник |
 |---|---|---|
-| Зенит-ключевики | 124 | `markers_extra.txt` + `players_*.txt` + `ZENIT_CORE` |
+| Зенит-ключевики | 124 | `markers_extra.txt` + `players_*.txt` + `core.txt` |
 | Фамилии игроков | 104 | `players_men.txt`, `players_women.txt` |
-| Ключевики важности | 72 | `_BASE_IMPORTANCE_KEYWORDS` + `importance_extra.txt` |
+| Ключевики важности | 72 | `importance_base.txt` + `importance_extra.txt` |
 | Блоклист | 82 | `blocklist.txt` |
 
 Скоринг важности — комбинаторика четырёх булевых признаков: есть ключевик

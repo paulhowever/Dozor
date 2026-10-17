@@ -33,8 +33,8 @@ OURS = "Зенит официально подписал контракт с н�
 def test_the_sample_headlines_still_behave_as_the_test_assumes():
     """Иначе тест ниже проверяет не то, что думает."""
     assert importance.should_alert(NOT_OURS), "образец перестал проходить порог важности"
-    assert not relevance.is_zenit_relevant(NOT_OURS), "образец стал релевантным"
-    assert relevance.is_zenit_relevant(OURS) and importance.should_alert(OURS)
+    assert not relevance.is_relevant(NOT_OURS), "образец стал релевантным"
+    assert relevance.is_relevant(OURS) and importance.should_alert(OURS)
 
 
 def test_importance_is_measured_through_the_filter():

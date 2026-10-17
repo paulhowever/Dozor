@@ -11,17 +11,21 @@
 лишнее ждёт следующего (11.10). Только свершившееся: слухи и намерения сюда
 не идут.
 
-Факт — это клуб из data/rpl_clubs.txt, фраза из data/rival_facts.txt, ни
-одного слова из data/rival_noise.txt и ни одного глагола в будущем времени.
+Факт — это клуб из rpl_clubs.txt, фраза из rival_facts.txt, ни одного слова
+из rival_noise.txt (все три — файлы профиля) и ни одного глагола в будущем
+времени.
 Последнее — морфологией, а не словарём: по леммам «подписал» и «подпишет»
 неразличимы, а «Альба подпишет контракт с „Родиной“» — ещё не факт.
 """
 
+import logging
+import os
 import time
 from functools import cache
 
 from sqlalchemy import select, update
 
+from app.core import profile
 from app.core.constants import escape_attr, escape_html
 from app.core.database import RivalNews
 from app.services import dedup, relevance
@@ -29,9 +33,11 @@ from app.services import dedup, relevance
 # Решение владельца 11.10: блок не должен заслонять «Зенит».
 MAX_LINES = 3
 
-CLUBS_FILE = "data/rpl_clubs.txt"
-FACTS_FILE = "data/rival_facts.txt"
-NOISE_FILE = "data/rival_noise.txt"
+CLUBS_FILE = "rpl_clubs.txt"
+FACTS_FILE = "rival_facts.txt"
+NOISE_FILE = "rival_noise.txt"
+
+log = logging.getLogger(__name__)
 
 
 def reset_caches() -> None:
@@ -41,6 +47,14 @@ def reset_caches() -> None:
 
 @cache
 def _phrases(path: str) -> tuple:
+    """
+    Фразы словаря. Нет файла — пустой набор, и блок выключен: соперники — часть
+    профиля, а не движка. Падать нельзя — is_fact зовётся из save_items, и
+    FileNotFoundError терял бы всю пачку новостей, а не один блок.
+    """
+    if not os.path.exists(path):
+        log.warning(f"Rival dictionary {path} not found; the rivals block is off")
+        return ()
     lines = open(path, encoding="utf-8").read().splitlines()
     return tuple(
         relevance._phrase(line) for line in lines if line.strip() and not line.startswith("#")
@@ -58,13 +72,13 @@ def _has_future_verb(title: str) -> bool:
 
 def is_fact(title: str) -> bool:
     """Свершившийся кадровый факт у соперника по РПЛ, и не про «Зенит»."""
-    if not title or relevance.is_zenit_relevant(title):
+    if not title or relevance.is_relevant(title):
         return False
     lemmas = relevance.lemmatize(title)
     return (
-        relevance._matches_any(lemmas, _phrases(CLUBS_FILE))
-        and relevance._matches_any(lemmas, _phrases(FACTS_FILE))
-        and not relevance._matches_any(lemmas, _phrases(NOISE_FILE))
+        relevance._matches_any(lemmas, _phrases(profile.path(CLUBS_FILE)))
+        and relevance._matches_any(lemmas, _phrases(profile.path(FACTS_FILE)))
+        and not relevance._matches_any(lemmas, _phrases(profile.path(NOISE_FILE)))
         and not _has_future_verb(title)
     )
 

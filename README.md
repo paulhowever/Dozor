@@ -147,12 +147,20 @@ data/corpus/labeled-2026-09-09.jsonl   размеченное, версиони�
 
 ## Настройка фильтрации
 
+Словари — файлы профиля `profiles/<PROFILE>/` (по умолчанию `PROFILE=zenit`).
+Другой клуб — другой каталог рядом с тем же набором файлов, без правки кода;
+профиль вне репозитория подключается через `PROFILE_DIR`.
+
 | Файл | Что содержит |
 |---|---|
-| `data/markers_extra.txt` | маркеры принадлежности: клуб, стадион, тренеры, хэштеги |
-| `data/players_men.txt`, `players_women.txt` | фамилии игроков |
-| `data/importance_extra.txt` | слова, делающие новость **важной** (события) |
-| `data/blocklist.txt` | стоп-слова: другие виды спорта и т.п. |
+| `profiles/zenit/core.txt` | ядро: имена, при которых заголовок про клуб сам по себе; решает и подлежащее для важности |
+| `profiles/zenit/markers_extra.txt` | маркеры принадлежности: клуб, стадион, тренеры, хэштеги |
+| `profiles/zenit/players_men.txt`, `players_women.txt` | фамилии игроков |
+| `profiles/zenit/importance_extra.txt` | слова, делающие новость **важной** (события) |
+| `profiles/zenit/blocklist.txt` | стоп-слова: другие виды спорта и т.п. |
+| `profiles/zenit/importance_base.txt` | базовые слова важности |
+| `profiles/zenit/players_ambiguous.txt`, `other_clubs.txt` | фамилии с однофамильцами и чужие клубы для вето |
+| `profiles/zenit/rpl_clubs.txt`, `rival_facts.txt`, `rival_noise.txt` | блок «У соперников»; без этих файлов блок выключен |
 
 ⚠️ Не смешивайте маркеры принадлежности со словами важности: если «зенит»
 попадёт в `importance_extra.txt`, важной станет каждая новость и мгновенные

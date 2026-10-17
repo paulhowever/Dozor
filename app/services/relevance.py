@@ -9,6 +9,7 @@ import re
 import threading
 from functools import lru_cache
 
+from app.core import profile
 from app.core.config import settings
 from app.core.constants import importance_emoji
 
@@ -154,69 +155,44 @@ def _matches_any(lemmas: tuple, phrases) -> bool:
 
 # ============== CORE KEYWORDS ==============
 
-# Core Zenit identifiers (for subject detection)
-ZENIT_CORE = {"зенит", "zenit", "семак", "semak", "газпром арена"}
-
 # The club counts as the headline's subject when it is named in the opening.
 # Kept in characters, exactly as the substring implementation had it: counting
 # lemmas instead would shift the window on headlines full of short words.
 SUBJECT_ZONE_CHARS = 50
 
-# Base importance keywords (extended from markers_extra.txt)
-_BASE_IMPORTANCE_KEYWORDS = {
-    "трансфер",
-    "transfer",
-    "контракт",
-    "contract",
-    "подписал",
-    "signs",
-    "аренда",
-    "loan",
-    "официально",
-    "official",
-    "confirmed",
-    "срочно",
-    "молния",
-    "breaking",
-    "announced",
-    "травма",
-    "injury",
-    "выбыл",
-    "дисквалификация",
-    # «назначен» в одиночку срабатывало на судейство — «судья назначил
-    # пенальти». Формулировки назначения на должность вынесены в
-    # importance_extra.txt: одной фразы не хватает, их нужно несколько.
-    "отставка",
-    "уволен",
-    "appointed",
-    # «победа» убрана: это состояние, а не объявление о событии. В замере
-    # 11 сентября она дала четыре ложные тревоги из двадцати восьми —
-    # «Семаку нужна победа», «одной победы над «Зенитом» не хватит».
-    "гол",
-    "goal",
-    "дебют",
-    "debut",
-    "win",
-}
+# Словари — файлы профиля (app/core/profile.py), здесь только их имена.
+# Путь собирается при загрузке, а не при импорте: подменённый в тестах
+# профиль должен читаться без перезагрузки модуля.
 
-# Additional files
-BLOCKLIST_FILE = "data/blocklist.txt"
+# Ядро: имена, при которых заголовок про предмет профиля сам по себе. Решает
+# и подлежащее для важности — поэтому отдельно от маркеров.
+CORE_FILE = "core.txt"
+
+# Базовые ключевики важности; importance_extra.txt их расширяет.
+IMPORTANCE_BASE_FILE = "importance_base.txt"
+
+BLOCKLIST_FILE = "blocklist.txt"
 
 # Optional user-supplied importance words (one per line, '#' for comments).
 # Must contain only words that make a news item *important* — never club names,
 # player names or other identity markers, see get_importance_keywords().
-IMPORTANCE_EXTRA_FILE = "data/importance_extra.txt"
+IMPORTANCE_EXTRA_FILE = "importance_extra.txt"
 
 # Rival clubs, used to tell a Zenit player from his namesake elsewhere.
-OTHER_CLUBS_FILE = "data/other_clubs.txt"
+OTHER_CLUBS_FILE = "other_clubs.txt"
 
 # Фамилии из ростера, которые сами по себе ничего не доказывают: распространённые
 # фамилии, одиночные имена бразильцев, однофамильцы из мира футбола. Засчитываются
-# только вместе с клубным маркером — см. is_zenit_relevant().
-AMBIGUOUS_PLAYERS_FILE = "data/players_ambiguous.txt"
+# только вместе с клубным маркером — см. is_relevant().
+AMBIGUOUS_PLAYERS_FILE = "players_ambiguous.txt"
+
+MARKERS_EXTRA_FILE = "markers_extra.txt"
+PLAYERS_MEN_FILE = "players_men.txt"
+PLAYERS_WOMEN_FILE = "players_women.txt"
 
 # ============== CACHES ==============
 
+_core_cache = None
 _player_names_cache = None
 _importance_keywords_cache = None
 _blocklist_cache = None
@@ -230,7 +206,7 @@ def reset_caches():
     Сбросить все кэши словарей, включая производные фразы из лемм.
 
     Существует ради тестов: из app/ её не зовёт никто. Горячей перезагрузки
-    словарей нет — работающий бот читает их один раз, и правка файла в data/
+    словарей нет — работающий бот читает их один раз, и правка файла профиля
     вступает в силу только с перезапуском процесса (`scripts/deploy.sh`).
     Имя не должно читаться как обещание обратного.
 
@@ -240,7 +216,8 @@ def reset_caches():
     """
     global _player_names_cache, _importance_keywords_cache
     global _blocklist_cache, _club_markers_cache, _rival_clubs_cache
-    global _ambiguous_players_cache
+    global _ambiguous_players_cache, _core_cache
+    _core_cache = None
     _player_names_cache = None
     _importance_keywords_cache = None
     _blocklist_cache = None
@@ -262,7 +239,8 @@ def _load_from_files(file_paths: list, longer_than: int = 2) -> set:
     ложными, а причина — невидима.
     """
     keywords = set()
-    for fpath in file_paths:
+    for name in file_paths:
+        fpath = profile.path(name)
         if not os.path.exists(fpath):
             log.warning(
                 f"Dictionary {fpath} not found (cwd={os.getcwd()}); "
@@ -306,15 +284,16 @@ def get_club_markers() -> set:
     """
     global _club_markers_cache
     if _club_markers_cache is None:
-        _club_markers_cache = ZENIT_CORE | _load_from_files(
-            [settings.MARKERS_EXTRA_FILE], longer_than=2
-        )
+        _club_markers_cache = get_core() | _load_from_files([MARKERS_EXTRA_FILE], longer_than=2)
     return _club_markers_cache
 
 
-def _zenit_core() -> set:
-    """ZENIT_CORE as a loader, so _phrases() can memoise it like the others."""
-    return ZENIT_CORE
+def get_core() -> set:
+    """Ядро профиля (кэш) — см. CORE_FILE."""
+    global _core_cache
+    if _core_cache is None:
+        _core_cache = _load_from_files([CORE_FILE], longer_than=2)
+    return _core_cache
 
 
 def get_ambiguous_players() -> set:
@@ -350,8 +329,8 @@ def get_player_names() -> set:
     if _player_names_cache is None:
         _player_names_cache = _load_from_files(
             [
-                settings.MARKERS_MEN_FILE,
-                settings.MARKERS_WOMEN_FILE,
+                PLAYERS_MEN_FILE,
+                PLAYERS_WOMEN_FILE,
             ],
             longer_than=3,
         )
@@ -360,7 +339,7 @@ def get_player_names() -> set:
 
 def get_importance_keywords() -> set:
     """
-    Get importance keywords - base + optional data/importance_extra.txt (cached).
+    Get importance keywords - importance_base.txt + importance_extra.txt (cached).
 
     NOTE: markers_extra.txt is deliberately NOT loaded here. It holds identity
     markers ("зенит", "газпром арена", "семак"), so mixing it in made every
@@ -370,15 +349,16 @@ def get_importance_keywords() -> set:
     """
     global _importance_keywords_cache
     if _importance_keywords_cache is None:
-        _importance_keywords_cache = _BASE_IMPORTANCE_KEYWORDS.copy()
-        _importance_keywords_cache.update(_load_from_files([IMPORTANCE_EXTRA_FILE], longer_than=2))
+        _importance_keywords_cache = _load_from_files(
+            [IMPORTANCE_BASE_FILE, IMPORTANCE_EXTRA_FILE], longer_than=2
+        )
     return _importance_keywords_cache
 
 
 # ============== RELEVANCE CHECKS ==============
 
 
-def is_zenit_relevant(title: str) -> bool:
+def is_relevant(title: str) -> bool:
     """
     Check if news is related to Zenit (for parsing/saving).
     1. Must contain Zenit keyword.
@@ -434,7 +414,7 @@ def calculate_importance(title: str) -> tuple[int, str]:
         return 0, importance_emoji(0)
 
     lemmas = lemmatize(title)
-    zenit_core = _phrases(_zenit_core)
+    zenit_core = _phrases(get_core)
 
     has_keyword = _matches_any(lemmas, _phrases(get_importance_keywords))
     # "Subject" means the club is what the headline is about, so look only at
