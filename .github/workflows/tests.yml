@@ -44,3 +44,24 @@ jobs:
           BOT_TOKEN: "123456789:AAEciPlaceholderTokenForImportCheck"
           TELEGRAM_CHANNEL: "@placeholder"
         run: python -c "import app.main"
+
+  # Каждый объект истории и каждое сообщение коммита — без данных
+  # развёртывания, трейлеров соавторов, публичных IP, личных почт и приглашений
+  # в закрытые чаты. Удалённая строка остаётся в истории навсегда, поэтому
+  # смотрится вся история, а не последнее дерево.
+  scrub:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Неглубокий клон показал бы один коммит — проверка была бы пустой.
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Проверка истории
+        run: python scripts/check_scrub.py
