@@ -49,7 +49,7 @@
 
 set -eu
 
-DATA="${DATA:-/home/bot/dozor/data}"
+DATA="${DATA:-$HOME/dozor/data}"
 ALIVE="$DATA/alive.json"
 # HC_UUID остаётся рабочим: у кого сторож уже заведён, у того ничего не
 # ломается от переименования. Новый адрес имеет приоритет.
