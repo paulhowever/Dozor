@@ -11,7 +11,9 @@
 
 from scripts import check_env
 
-PROD = f"{check_env.PROD_BOT_ID}:AAFakeSecretPartNotARealTokenAtAll00"
+# Номер «боевого» бота выдуманный: настоящий задаётся в окружении развёртывания.
+PROD_ID = "7000000001"
+PROD = f"{PROD_ID}:AAFakeSecretPartNotARealTokenAtAll00"
 DEV = "123456789:AAFakeSecretPartNotARealTokenAtAll00"
 
 
@@ -20,30 +22,30 @@ def _values(token):
 
 
 def test_prod_token_is_refused_by_default():
-    problems, _ = check_env.check(_values(PROD), allow_prod=False)
+    problems, _ = check_env.check(_values(PROD), allow_prod=False, prod_bot_id=PROD_ID)
     assert any("боевого бота" in p for p in problems)
 
 
 def test_prod_token_passes_with_explicit_permission():
-    problems, _ = check_env.check(_values(PROD), allow_prod=True)
+    problems, _ = check_env.check(_values(PROD), allow_prod=True, prod_bot_id=PROD_ID)
     assert problems == []
 
 
 def test_other_bot_is_not_mistaken_for_prod():
-    problems, _ = check_env.check(_values(DEV), allow_prod=False)
+    problems, _ = check_env.check(_values(DEV), allow_prod=False, prod_bot_id=PROD_ID)
     assert problems == []
 
 
 def test_quotes_and_spaces_do_not_hide_the_prod_token():
     """dotenv снимает кавычки сам, но пробелы по краям остаются на нас."""
-    problems, _ = check_env.check(_values(f"  {PROD} "), allow_prod=False)
+    problems, _ = check_env.check(_values(f"  {PROD} "), allow_prod=False, prod_bot_id=PROD_ID)
     assert any("боевого бота" in p for p in problems)
 
 
 def test_prod_id_as_a_prefix_of_another_id_is_not_prod():
     """Сравнивается номер целиком, а не начало строки."""
-    token = f"{check_env.PROD_BOT_ID}1:AAFakeSecretPartNotARealTokenAtAll00"
-    problems, _ = check_env.check(_values(token), allow_prod=False)
+    token = f"{PROD_ID}1:AAFakeSecretPartNotARealTokenAtAll00"
+    problems, _ = check_env.check(_values(token), allow_prod=False, prod_bot_id=PROD_ID)
     assert problems == []
 
 
@@ -52,6 +54,7 @@ def test_existing_checks_survive_the_move():
     problems, warnings = check_env.check(
         {"BOT_TOKEN": "", "TELEGRAM_CHANNEL": "https://t.me/x", "ADMIN_IDS": ""},
         allow_prod=False,
+        prod_bot_id=PROD_ID,
     )
     assert any("BOT_TOKEN" in p for p in problems)
     assert any("TELEGRAM_CHANNEL должен быть" in p for p in problems)
@@ -61,9 +64,30 @@ def test_existing_checks_survive_the_move():
 def test_cli_exit_code_and_output(tmp_path, monkeypatch, capsys):
     env = tmp_path / ".env.x"
     env.write_text(f'BOT_TOKEN="{PROD}"\nTELEGRAM_CHANNEL=@test\nADMIN_IDS=1\n')
-    monkeypatch.delenv("ZENIT_ALLOW_PROD", raising=False)
+    monkeypatch.setenv("PROD_BOT_ID", PROD_ID)
+    monkeypatch.delenv("ALLOW_PROD", raising=False)
     assert check_env.main([str(env)]) == 1
     assert "FAIL" in capsys.readouterr().out
 
-    monkeypatch.setenv("ZENIT_ALLOW_PROD", "1")
+    monkeypatch.setenv("ALLOW_PROD", "1")
     assert check_env.main([str(env)]) == 0
+
+
+def test_without_a_configured_prod_id_the_guard_is_off():
+    """
+    Номер боевого бота — свойство развёртывания, а не движка: в коде его нет.
+    Не задан — защищать нечего, и любой токен проходит.
+    """
+    problems, _ = check_env.check(_values(PROD), allow_prod=False, prod_bot_id="")
+    assert problems == []
+
+
+def test_the_prod_id_can_live_in_the_env_file_itself(tmp_path, monkeypatch, capsys):
+    """Удобнее всего держать номер рядом с токеном — в том же .env."""
+    env = tmp_path / ".env.x"
+    env.write_text(
+        f'BOT_TOKEN="{PROD}"\nPROD_BOT_ID={PROD_ID}\nTELEGRAM_CHANNEL=@test\nADMIN_IDS=1\n'
+    )
+    monkeypatch.delenv("PROD_BOT_ID", raising=False)
+    monkeypatch.delenv("ALLOW_PROD", raising=False)
+    assert check_env.main([str(env)]) == 1

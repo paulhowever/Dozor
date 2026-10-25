@@ -18,13 +18,13 @@ import sys
 
 from dotenv import dotenv_values
 
-# Номер боевого бота — часть токена до двоеточия. Не секрет: он печатается в
-# каждой строке «Run polling for bot … id=…» и открыт любому, кто знает имя
-# бота. Секретна часть после двоеточия, её здесь нет.
-PROD_BOT_ID = "0000000000"
+# Номер боевого бота — часть токена до двоеточия — задаётся развёртыванием:
+# PROD_BOT_ID в окружении или в том же .env. Не секрет: он печатается в каждой
+# строке «Run polling for bot … id=…». Секретна часть после двоеточия, её здесь
+# нет. Не задан — проверка выключена: защищать нечего.
 
 
-def check(values: dict, allow_prod: bool) -> tuple[list[str], list[str]]:
+def check(values: dict, allow_prod: bool, prod_bot_id: str = "") -> tuple[list[str], list[str]]:
     problems, warnings = [], []
 
     for key in ("BOT_TOKEN", "TELEGRAM_CHANNEL"):
@@ -41,12 +41,12 @@ def check(values: dict, allow_prod: bool) -> tuple[list[str], list[str]]:
         warnings.append("ADMIN_IDS пуст — команда /admin работать не будет.")
 
     bot_id = (values.get("BOT_TOKEN") or "").strip().split(":", 1)[0]
-    if bot_id == PROD_BOT_ID and not allow_prod:
+    if prod_bot_id and bot_id == prod_bot_id and not allow_prod:
         problems.append(
             "BOT_TOKEN — от боевого бота, а он работает на сервере. Второй "
             "экземпляр продублирует алерты и выпуски в канал.\n"
             "Локально — тестовый бот: ENV_FILE=.env.dev ./start.sh\n"
-            "Если сервер точно остановлен: ZENIT_ALLOW_PROD=1 ./start.sh"
+            "Если сервер точно остановлен: ALLOW_PROD=1 ./start.sh"
         )
 
     return problems, warnings
@@ -54,7 +54,11 @@ def check(values: dict, allow_prod: bool) -> tuple[list[str], list[str]]:
 
 def main(argv: list[str]) -> int:
     path = argv[0] if argv else ".env"
-    problems, warnings = check(dotenv_values(path), allow_prod=os.getenv("ZENIT_ALLOW_PROD") == "1")
+    values = dotenv_values(path)
+    prod_bot_id = (values.get("PROD_BOT_ID") or os.getenv("PROD_BOT_ID") or "").strip()
+    problems, warnings = check(
+        values, allow_prod=os.getenv("ALLOW_PROD") == "1", prod_bot_id=prod_bot_id
+    )
     # Префикс на КАЖДОЙ строке: start.sh отбирает вывод построчно по началу.
     for text in warnings:
         for line in text.splitlines():
