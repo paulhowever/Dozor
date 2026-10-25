@@ -8,7 +8,7 @@
 !.env.example
 
 # Состояние среды выполнения: у контейнера своё
-data/zenit.db
+data/dozor.db
 data/bot.lock
 data/alive.json
 data/source_watch.json

@@ -129,7 +129,7 @@ def test_the_corpus_keeps_what_the_filter_rejects(tmp_path, monkeypatch, run_wit
     корпус в копию базы.
 
     `run_with_db` здесь обязателен: `save_items` открывает сессию. Без него
-    тест работал с боевой `data/zenit.db` — зелёный на маке, красный на чистом
+    тест работал с боевой `data/dozor.db` — зелёный на маке, красный на чистом
     клоне в CI.
     """
     from datetime import datetime, timezone

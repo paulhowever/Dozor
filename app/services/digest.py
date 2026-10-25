@@ -425,7 +425,7 @@ class DigestService:
             async with async_session() as session:
                 all_items = await self._pending_items(session)
 
-                # Keep Zenit-relevant news, retire the rest in the same pass
+                # Keep relevant news, retire the rest in the same pass
                 items = []
                 for item in all_items:
                     if relevance.is_relevant(item.title):

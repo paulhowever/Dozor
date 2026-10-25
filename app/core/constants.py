@@ -1,5 +1,5 @@
 """
-Shared constants for Zenit Watcher (digest, admin panel, etc.).
+Shared constants for Dozor (digest, admin panel, etc.).
 """
 
 # Source name -> emoji for digest and admin stats

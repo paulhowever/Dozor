@@ -91,7 +91,7 @@ class BaseParser(ABC):
     # источников ответили ровно так же, как под Chrome, — тот же код, тот же
     # объём. Ссылка в представлении нужна, чтобы источник мог узнать, кто к
     # нему ходит, и написать нам вместо того, чтобы блокировать молча.
-    USER_AGENT = "ZenitWatcherBot/1.0 (+https://github.com/paulhowever/dozor)"
+    USER_AGENT = "DozorBot/1.0 (+https://github.com/paulhowever/Dozor)"
 
     HEADERS = {"User-Agent": USER_AGENT}
 

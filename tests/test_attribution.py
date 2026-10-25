@@ -30,7 +30,7 @@ def test_the_bot_introduces_itself_honestly():
     """
     ua = base_module.BaseParser.USER_AGENT
     assert "Mozilla" not in ua and "Chrome" not in ua, f"бот всё ещё притворяется браузером: {ua}"
-    assert "ZenitWatcher" in ua, f"в представлении нет имени бота: {ua}"
+    assert "DozorBot" in ua, f"в представлении нет имени бота: {ua}"
     assert "http" in ua, f"нет ссылки, по которой источник может узнать, кто к нему ходит: {ua}"
 
 

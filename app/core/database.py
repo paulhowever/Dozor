@@ -88,7 +88,7 @@ class DigestHistory(Base):
 # SQLite needs the directory to exist. On a fresh deploy (or an empty mounted
 # volume) data/ may be missing and the engine would fail with "unable to open
 # database file" only at the first query.
-DB_PATH = Path(settings.DATA_DIR) / "zenit.db"
+DB_PATH = Path(settings.DATA_DIR) / "dozor.db"
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 
 engine = create_async_engine(

@@ -24,9 +24,9 @@ RUN pip install --no-cache-dir --no-deps -r requirements.lock && pip check
 COPY . .
 
 # Не от root: у процесса нет причин иметь право менять систему.
-RUN useradd --create-home --uid 10001 zenit \
+RUN useradd --create-home --uid 10001 dozor \
     && mkdir -p /app/data /app/logs \
-    && chown -R zenit:zenit /app
-USER zenit
+    && chown -R dozor:dozor /app
+USER dozor
 
 CMD ["python", "-m", "app.main"]

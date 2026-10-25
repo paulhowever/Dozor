@@ -31,7 +31,7 @@ set -euo pipefail
 if [ -f "$0" ]; then cd "$(dirname "$0")"; fi
 cd "$(git rev-parse --show-toplevel)"
 
-CONTAINER=zenit-watcher
+CONTAINER=dozor
 # Опрос стартует сразу при запуске процесса; три минуты — запас на медленный
 # источник, а не ожидаемое время.
 PULSE_TIMEOUT=${PULSE_TIMEOUT:-180}
@@ -87,7 +87,7 @@ if [ "$committed" -gt 0 ]; then
 fi
 
 echo "== запись в базу"
-docker exec "$CONTAINER" sh -c 'test -w /app/data/zenit.db && test -w /app/data' \
+docker exec "$CONTAINER" sh -c 'test -w /app/data/dozor.db && test -w /app/data' \
     || fail "пользователь контейнера ($(docker exec "$CONTAINER" id -u)) не может писать в data/ — HOST_UID в .env?"
 echo "база и каталог доступны на запись"
 

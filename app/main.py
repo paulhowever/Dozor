@@ -31,7 +31,7 @@ def setup_logging():
 
     # File handler with rotation (max 5MB, keep 3 backups)
     file_handler = RotatingFileHandler(
-        filename=os.path.join(log_dir, "zenit.log"),
+        filename=os.path.join(log_dir, "dozor.log"),
         maxBytes=5 * 1024 * 1024,  # 5 MB
         backupCount=3,
         encoding="utf-8",

@@ -190,7 +190,7 @@ class _NoRealDB:
 
     Тот же класс, что и поход в сеть, и найден он тем же способом. Подмена
     `async_session` жила ТОЛЬКО внутри фикстуры `run_with_db`, поэтому тест,
-    её не запросивший, молча работал с `data/zenit.db` владельца. На маке такой
+    её не запросивший, молча работал с `data/dozor.db` владельца. На маке такой
     тест зелёный — база есть; на чистом клоне в CI он падает с «no such table».
     Так и было: `test_the_corpus_keeps_what_the_filter_rejects` читал и писал
     настоящую базу, а CI на чистом checkout был красный.
@@ -208,7 +208,7 @@ class _NoRealDB:
 @pytest.fixture(autouse=True)
 def _no_real_db(monkeypatch):
     """
-    Ни один тест не трогает data/zenit.db.
+    Ни один тест не трогает data/dozor.db.
 
     Модули импортируют async_session по имени и держат свою ссылку, поэтому
     подменять надо в каждом — как и с bot. Фикстура `run_with_db` ставит

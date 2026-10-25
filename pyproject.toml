@@ -1,7 +1,7 @@
 [project]
-name = "zenit-watcher"
+name = "dozor"
 version = "2.0.0"
-description = "Telegram bot for Zenit FC news monitoring"
+description = "Telegram news watcher: Russian-morphology relevance filter, cross-source dedup, digests and instant alerts"
 requires-python = ">=3.11"
 dependencies = [
     # ЕДИНСТВЕННЫЙ источник правды по прямым зависимостям. requirements.txt

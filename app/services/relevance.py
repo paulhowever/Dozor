@@ -1,5 +1,5 @@
 """
-Unified Relevance Service - Single source of truth for Zenit-related keywords and scoring.
+Unified Relevance Service - Single source of truth for relevance and importance scoring; the keywords live in the profile.
 Used by AlertService, DigestService, and BaseParser.
 """
 

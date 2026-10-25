@@ -1,5 +1,5 @@
 """
-Core utilities for Zenit Watcher.
+Core utilities for Dozor.
 """
 
 from urllib.parse import urlparse, urlunparse

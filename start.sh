@@ -61,5 +61,5 @@ failures="$(printf '%s\n' "$env_check" | grep '^FAIL ' | sed 's/^FAIL //' || tru
 [ -n "$failures" ] && die "$failures"
 
 # --- запуск ------------------------------------------------------------------
-say "Запускаю Zenit Watcher. Остановить — Ctrl+C."
+say "Запускаю Дозор. Остановить — Ctrl+C."
 exec "$PYTHON" -m app.main
