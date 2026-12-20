@@ -2,11 +2,9 @@
 
 # Дозор
 
-**Следит за потоком новостей и поднимает тревогу, когда происходит важное.**
+**Одна новость в нескольких изданиях — одна строка в Telegram.**
 
-Telegram-бот на русской морфологии: собирает новости из нескольких изданий,
-отбирает то, что про ваш предмет, присылает срочное сразу, а остальное —
-дайджестом, где одна история из разных источников занимает одну строку.
+Бот отбирает новости по теме, учитывает русское словоизменение и объединяет дубли из разных источников. Срочные события приходят сразу, остальные попадают в дайджест.
 
 [![tests](https://github.com/paulhowever/Dozor/actions/workflows/tests.yml/badge.svg)](https://github.com/paulhowever/Dozor/actions/workflows/tests.yml)
 ![python](https://img.shields.io/badge/python-3.11-3776AB)
@@ -14,13 +12,11 @@ Telegram-бот на русской морфологии: собирает но�
 
 </div>
 
-> **In English.** Dozor (Russian for “watch”, as in *night watch*) is a Telegram
-> news watcher for Russian-language sources. It polls several outlets, keeps
-> only the headlines about one subject using Russian morphology — no neural
-> networks, no GPU — sends instant alerts for important news and periodic
-> digests in which the same story reported by different outlets takes one line.
-> Everything subject-specific lives in a *profile*; the bundled example follows
-> FC Zenit Saint Petersburg. The rest of this page is in Russian.
+[Быстрый старт](#быстрый-старт) · [Как устроен фильтр](app/services/relevance.py) · [Проверка качества](docs/BASELINE.md) · [Пример профиля](profiles/zenit/)
+
+**Проверка на свежих заголовках.** Для профиля ФК «Зенит» фильтр релевантности получил F1 **0,906** на 284 заголовках и **0,955** на другой выборке из 142 заголовков. Качество отбора срочных событий ещё предстоит проверить отдельно.
+
+> **English** · Dozor filters Russian news by topic, groups duplicate reports and delivers alerts or digests to Telegram. A profile holds the subject-specific vocabulary. The example follows FC Zenit.
 
 ## Что умеет
 
