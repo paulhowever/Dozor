@@ -1,0 +1,7 @@
+# Профиль для scripts/demo.py: клуб, лига, люди и издания выдуманы.
+name = "Asteroid Watcher"
+subject = "ФК «Астероид»"
+about = "об «Астероиде»"
+not_about = "не про «Астероид»"
+digest_title = "Дайджест новостей об «Астероиде»"
+hashtags = "#Digest #Asteroid"
