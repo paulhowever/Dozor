@@ -90,7 +90,7 @@ class Idf(NamedTuple):
 
 
 def tokens(title: str) -> frozenset:
-    """Значимые леммы заголовка. Берём лучшую форму каждого слова."""
+    """Значимые леммы заголовка. Из форм слова берём алфавитно первую (min)."""
     out = set()
     for forms in relevance.lemmatize(title):
         if not forms:

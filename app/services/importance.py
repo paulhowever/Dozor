@@ -80,7 +80,8 @@ def reset_model_cache():
 
 
 def features(title: str) -> set[str]:
-    """Признаки заголовка — мешок лемм. Та же нормализация, что в фильтре."""
+    """Признаки заголовка — мешок лемм: у каждого слова алфавитно первая
+    из его лемм (min). Та же лемматизация, что в фильтре."""
     return {min(forms) for forms in relevance.lemmatize(title) if forms}
 
 
