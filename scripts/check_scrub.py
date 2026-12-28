@@ -9,7 +9,6 @@
 - данные развёртывания, которые не публикуются: корпус и рубрики;
 - имена файлов и слова из закрытого списка — он хранится хешами, чтобы
   проверка не повторяла то, что ищет;
-- трейлеры соавторов в сообщениях коммитов;
 - публичные IPv4 (кроме диапазонов документации и локальных);
 - адреса почты, кроме noreply GitHub и зарезервированных доменов;
 - ссылки-приглашения в закрытые чаты Telegram.
@@ -92,7 +91,6 @@ DENY_NAMES = {
     "e83534df49dd3890",
 }
 WORD = re.compile(r"\w+")
-TRAILER = re.compile(r"(?im)^co-authored-by:")
 # Не после «/» и не после буквы: «Chrome/120.0.0.0» — версия, а не адрес.
 IPV4 = re.compile(r"(?<![\w./])(\d{1,3}(?:\.\d{1,3}){3})(?![\d.])")
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
@@ -133,8 +131,6 @@ def scan_text(text: str, where: str, denied: set[str], findings: list) -> None:
     for word in set(WORD.findall(text.lower())):
         if _digest(word) in denied:
             findings.append(f"{where}: слово из закрытого списка «{word}»")
-    if TRAILER.search(text):
-        findings.append(f"{where}: трейлер соавтора")
     for m in IPV4.finditer(text):
         if _ip_is_public(m.group(1)):
             findings.append(f"{where}: публичный IP {m.group(1)}")

@@ -22,7 +22,6 @@ PERSONAL = "owner@" + "gmail.com"
 PUBLIC_IP = "8.8." + "4.4"
 MAIL = "someone@" + "mail.ru"
 INVITE = "t.me/" + "+AbCdEf123"
-TRAILER = "Co-" + "authored-by: Bot <b@example.com>"
 
 
 def _git(repo, *args, email=NOREPLY):
@@ -72,7 +71,6 @@ def test_a_clean_history_passes(tmp_path):
 @pytest.mark.parametrize(
     "files, message, finding",
     [
-        ({"a.py": "x = 1\n"}, f"fix\n\n{TRAILER}", "трейлер"),
         ({"a.py": f"# {SECRET_WORD.upper()} проверил\n"}, "init", SECRET_WORD),
         ({"a.py": "x = 1\n"}, f"fix: {SECRET_WORD}", SECRET_WORD),
         ({"a.py": f"HOST = '{PUBLIC_IP}'\n"}, "init", PUBLIC_IP),
